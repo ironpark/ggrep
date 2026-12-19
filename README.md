@@ -24,7 +24,15 @@ See [docs/architecture.md](docs/architecture.md) for engine architecture, [docs/
 
 Prebuilt **`GOEXPERIMENT=simd`** binaries (with SHA-256 checksum verification) are available for **macOS** (`arm64`, `amd64`), **Linux** (`amd64`, `arm64`), and **Windows** (`amd64`, `arm64`) — no Go toolchain required.
 
-### macOS & Linux
+### Homebrew (macOS & Linux)
+
+```sh
+brew install ironpark/tap/ggrep
+```
+
+Installs the `gg` CLI, `man gg`, and bash/zsh/fish shell completions.
+
+### macOS & Linux (Install Script)
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.sh | sh
