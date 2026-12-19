@@ -973,8 +973,8 @@ func (t *Teddy) verifyVec16(haystack []byte, base int, cand archsimd.Uint8x16) (
 		for off := range 8 {
 			bmask := byte(lo >> (off * 8))
 			if bmask != 0 {
-				if patLen := t.verifyBuckets(haystack, base+off, bmask); patLen >= 0 {
-					return base + off, patLen
+				if mp, patLen := t.verifyBuckets(haystack, base+off, bmask); mp >= 0 {
+					return mp, patLen
 				}
 			}
 		}
@@ -983,8 +983,8 @@ func (t *Teddy) verifyVec16(haystack []byte, base int, cand archsimd.Uint8x16) (
 		for off := range 8 {
 			bmask := byte(hi >> (off * 8))
 			if bmask != 0 {
-				if patLen := t.verifyBuckets(haystack, base+8+off, bmask); patLen >= 0 {
-					return base + 8 + off, patLen
+				if mp, patLen := t.verifyBuckets(haystack, base+8+off, bmask); mp >= 0 {
+					return mp, patLen
 				}
 			}
 		}

@@ -572,8 +572,8 @@ func (t *Teddy) verifyVec32(haystack []byte, base int, cand archsimd.Uint8x32, b
 	cand.StoreArray(&buf)
 	for bitmask != 0 {
 		off := bits.TrailingZeros32(bitmask)
-		if patLen := t.verifyBuckets(haystack, base+off, buf[off]); patLen >= 0 {
-			return base + off, patLen
+		if mp, patLen := t.verifyBuckets(haystack, base+off, buf[off]); mp >= 0 {
+			return mp, patLen
 		}
 		bitmask &= bitmask - 1
 	}

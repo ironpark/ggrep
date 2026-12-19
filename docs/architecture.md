@@ -18,7 +18,7 @@ This document describes the internal architecture, SIMD search kernels, regex co
 - **Slim Teddy SIMD Multi-Pattern Matcher**:
   - 1-, 2-, and 3-byte nibble lookup tables supporting up to 64 patterns across 8 buckets.
   - Automatic UTF-8 continuation-byte offset selection (`pickTeddyOffsets`) to avoid high false-positive rates on multi-byte scripts such as Cyrillic or Greek (whose leading bytes are heavily clustered at `0xD0`/`0xD1`).
-  - Direct Unicode case-fold verification (`NewTeddyUnicodeFold`) without regex fallback.
+  - Fold-aware Unicode case-insensitive Teddy (`NewTeddyUnicodeFold`): instead of expanding case combinations, every same-length case variant of a rune is ORed into the nibble tables at its byte position, so lanes can sit on rare continuation bytes anywhere in the pattern (Cyrillic continuation bytes are ranked by letter frequency). Candidates are verified by comparing packed UTF-8 encodings. Variants of a different UTF-8 length (e.g. `о`/U+1C82, `s`/`ſ`, `k`/Kelvin sign) go to a reserved escape bucket whose lane 0 matches only their lead bytes, so the same SIMD scan flags them for full fold-aware matching at no extra cost per byte.
   - Automatic dense-DFA **Aho-Corasick** fallback when matching more than 64 patterns.
 
 ## 2. AST-Driven Regex Optimizer & Byte-Level Lazy DFA (`internal/matcher`, `internal/dfa`)

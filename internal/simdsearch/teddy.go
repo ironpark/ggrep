@@ -7,9 +7,10 @@ import (
 )
 
 type teddyEntry struct {
-	lit       []byte // exact or ASCII-lowercased bytes
-	utf8Fold  []rune // non-nil for Unicode case-folded verification
-	utf8First int    // pre-matched prefix bytes (optional optimization)
+	lit       []byte       // exact or ASCII-lowercased bytes
+	utf8Fold  []rune       // non-nil for Unicode case-folded verification
+	utf8First int          // pre-matched prefix bytes (optional optimization)
+	fold      *foldPattern // non-nil: fixed-layout case-insensitive pattern (see teddy_fold.go)
 }
 
 // Teddy implements Slim Teddy (1-byte, 2-byte, and 3-byte fingerprint SIMD multi-pattern search)
@@ -27,6 +28,14 @@ type Teddy struct {
 	minLen          int
 	caseInsensitive bool // ASCII case-folding
 	unicodeFold     bool // full UTF-8 SimpleFold verification
+
+	// Fixed-layout Unicode case folding (teddy_fold.go). When foldPats is set, the
+	// nibble tables accept every same-length case variant and verification compares
+	// bytes; variants of a different UTF-8 length are found via oddLeads.
+	foldPats    []*foldPattern
+	escapeBit   byte      // bucket bit reserved for different-length variants, or 0
+	oddLead     [256]bool // lead bytes of different-length variants
+	maxPatBytes int       // longest possible match in bytes
 }
 
 // pickTeddyOffsets selects up to fpLen byte offsets in [0, minLen) that maximize
@@ -175,127 +184,6 @@ func runeSimpleFolds(r rune) []rune {
 	return out
 }
 
-// NewTeddyUnicodeFold constructs a Slim Teddy matcher for Unicode case-insensitive literal(s).
-// It expands the leading runes of each pattern into exact UTF-8 byte fingerprints (selecting
-// non-lead continuation bytes automatically), and verifies full matches directly with
-// unicode.SimpleFold without invoking regexp.
-func NewTeddyUnicodeFold(patterns []string) *Teddy {
-	if len(patterns) == 0 || len(patterns) > 16 {
-		return nil
-	}
-
-	// Determine how many combinations per pattern we can expand (up to 64 total variants).
-	perPatLimit := 64 / len(patterns)
-	if perPatLimit < 2 {
-		return nil
-	}
-
-	type variant struct {
-		prefix   []byte
-		fullRune []rune
-		patIdx   int
-	}
-
-	var variants []variant
-	var allPrefixes [][]byte
-	minPrefixLen := 1 << 30
-	minByteLen := 1 << 30
-
-	for patIdx, pat := range patterns {
-		runes := []rune(pat)
-		if len(runes) == 0 {
-			return nil
-		}
-		// Compute minimum possible UTF-8 byte length for this pattern under case folding.
-		patMinBytes := 0
-		for _, r := range runes {
-			minR := utf8.RuneLen(r)
-			for _, f := range runeSimpleFolds(r) {
-				if l := utf8.RuneLen(f); l < minR {
-					minR = l
-				}
-			}
-			patMinBytes += minR
-		}
-		if patMinBytes < minByteLen {
-			minByteLen = patMinBytes
-		}
-
-		// Expand leading runes up to perPatLimit combinations (or 8 bytes).
-		acc := [][]byte{{}}
-		var tmp [utf8.UTFMax]byte
-		for _, r := range runes {
-			folds := runeSimpleFolds(r)
-			if len(acc)*len(folds) > perPatLimit {
-				break
-			}
-			next := make([][]byte, 0, len(acc)*len(folds))
-			for _, pfx := range acc {
-				for _, fr := range folds {
-					n := utf8.EncodeRune(tmp[:], fr)
-					comb := make([]byte, len(pfx)+n)
-					copy(comb, pfx)
-					copy(comb[len(pfx):], tmp[:n])
-					next = append(next, comb)
-				}
-			}
-			acc = next
-			if len(acc[0]) >= 8 {
-				break
-			}
-		}
-		if len(acc) == 0 || len(acc[0]) == 0 {
-			return nil
-		}
-		for _, pfx := range acc {
-			if len(pfx) < minPrefixLen {
-				minPrefixLen = len(pfx)
-			}
-			variants = append(variants, variant{prefix: pfx, fullRune: runes, patIdx: patIdx})
-			allPrefixes = append(allPrefixes, pfx)
-		}
-	}
-
-	if len(variants) == 0 || len(variants) > 64 {
-		return nil
-	}
-
-	fpLen := min(minPrefixLen, 3)
-	fpOff := pickTeddyOffsets(allPrefixes, minPrefixLen, fpLen, false)
-	maxOff := 0
-	for i := range fpLen {
-		if fpOff[i] > maxOff {
-			maxOff = fpOff[i]
-		}
-	}
-
-	t := &Teddy{
-		fpOff:          fpOff,
-		maxFPOff:       maxOff,
-		fingerprintLen: fpLen,
-		minLen:         minByteLen,
-		unicodeFold:    true,
-	}
-
-	// Assign each original pattern to a bucket (mod 8) so verification only checks the pattern once!
-	patAdded := make([]bool, len(patterns))
-	for _, v := range variants {
-		bucket := v.patIdx & 7
-		bit := byte(1 << bucket)
-		for lane := range fpLen {
-			b := v.prefix[fpOff[lane]]
-			t.loMasks[lane][b&0x0F] |= bit
-			t.hiMasks[lane][b>>4] |= bit
-		}
-		if !patAdded[v.patIdx] {
-			patAdded[v.patIdx] = true
-			t.buckets[bucket] = append(t.buckets[bucket], teddyEntry{utf8Fold: v.fullRune})
-		}
-	}
-
-	return t
-}
-
 // matchFoldUTF8Prefix checks whether s starts with patRunes under Unicode SimpleFold.
 // Returns the exact matched byte length in s, or -1 if no match.
 func matchFoldUTF8Prefix(s []byte, patRunes []rune) int {
@@ -339,6 +227,13 @@ func runesFoldEqual(a, b rune) bool {
 
 // Find returns (startIndex, matchLen) of the leftmost match in haystack, or (-1, 0) if none.
 func (t *Teddy) Find(haystack []byte) (int, int) {
+	if t.escapeBit != 0 {
+		return t.findWithEscape(haystack)
+	}
+	return t.findFixed(haystack)
+}
+
+func (t *Teddy) findFixed(haystack []byte) (int, int) {
 	if len(haystack) < t.minLen {
 		return -1, 0
 	}
@@ -352,14 +247,26 @@ func (t *Teddy) Find(haystack []byte) (int, int) {
 	}
 }
 
-func (t *Teddy) verifyBuckets(haystack []byte, pos int, bmask byte) int {
+// verifyBuckets checks the candidate buckets bmask at pos and returns the match start
+// and length, or (-1, 0). The start differs from pos only for the escape bucket
+// (teddy_fold.go), which is the highest bucket and so is tried last.
+func (t *Teddy) verifyBuckets(haystack []byte, pos int, bmask byte) (int, int) {
 	rem := len(haystack) - pos
 	for bmask != 0 {
 		bucket := bits.TrailingZeros8(bmask)
+		if byte(1<<bucket) == t.escapeBit {
+			return t.verifyEscape(haystack, pos)
+		}
 		for _, ent := range t.buckets[bucket] {
+			if ent.fold != nil {
+				if ml := ent.fold.matchFixed(haystack[pos:]); ml >= 0 {
+					return pos, ml
+				}
+				continue
+			}
 			if t.unicodeFold {
 				if ml := matchFoldUTF8Prefix(haystack[pos:], ent.utf8Fold); ml >= 0 {
-					return ml
+					return pos, ml
 				}
 				continue
 			}
@@ -367,18 +274,18 @@ func (t *Teddy) verifyBuckets(haystack []byte, pos int, bmask byte) int {
 			if len(p) <= rem {
 				if t.caseInsensitive {
 					if equalFoldASCII(haystack[pos:pos+len(p)], p) {
-						return len(p)
+						return pos, len(p)
 					}
 				} else {
 					if bytesEqual(haystack[pos:pos+len(p)], p) {
-						return len(p)
+						return pos, len(p)
 					}
 				}
 			}
 		}
 		bmask &= bmask - 1
 	}
-	return -1
+	return -1, 0
 }
 
 func (t *Teddy) findScalar(haystack []byte, start int) (int, int) {
@@ -408,8 +315,8 @@ func (t *Teddy) findScalar(haystack []byte, start int) (int, int) {
 				continue
 			}
 		}
-		if patLen := t.verifyBuckets(haystack, i, mask); patLen >= 0 {
-			return i, patLen
+		if mp, patLen := t.verifyBuckets(haystack, i, mask); mp >= 0 {
+			return mp, patLen
 		}
 	}
 	return -1, 0

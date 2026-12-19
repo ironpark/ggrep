@@ -209,10 +209,10 @@ Every single benchmark produced **100% identical line counts** between `rg` and 
 | `subtitles_ru_alternate` | 5 Cyrillic names | 691 | 0.325s | 0.270s | **0.042s** | **7.7×** |
 | `subtitles_ru_alternate` (`-n`) | 5 Cyrillic names | 691 | 0.348s | 0.268s | **0.047s** | **7.4×** |
 | `subtitles_ru_surrounding_words` | `\w+\s+Холмс\s+\w+` | 278 | 0.149s | 0.142s | **0.045s** | **3.3×** |
-| `subtitles_ru_alternate_casei` | `-ni` 5 Cyrillic names | 735 | 0.932s | 1.894s | **0.114s** | **8.2×** |
+| `subtitles_ru_alternate_casei` | `-ni` 5 Cyrillic names | 735 | 0.957s | **0.211s** | **0.046s** | **20.8×** |
 | `subtitles_ru_no_literal` | `\w{5}\s+...` (7×, Unicode) | 41 | 2.222s | **1.014s** | **0.102s** | **21.8×** |
 
-On a single core `ggrep` is ~2.2–2.4× faster than `rg` on the literal-free `no_literal` cases (lazy DFA), still slower on Cyrillic case-insensitive alternation (`ru_alternate_casei`, ~0.5×, Teddy), and roughly even (~0.9×) on plain literals without `-n`.
+On a single core `ggrep` is ~2.2–2.4× faster than `rg` on the literal-free `no_literal` cases (lazy DFA), ~4.5× faster on Cyrillic case-insensitive alternation (`ru_alternate_casei`, fold-aware Teddy), and roughly even (~0.9×) on plain literals without `-n`.
 
 #### 3. Linux Kernel Tree — `BurntSushi/linux` (79,353 files)
 
