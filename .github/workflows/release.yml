@@ -40,7 +40,7 @@ jobs:
             stage="dist/ggrep_${TAG}_${os}_${arch}"
             mkdir -p "$stage"
             echo "Building ${os}/${arch}..."
-            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags="$LDFLAGS" -o "${stage}/ggrep${ext}" ./cmd/ggrep
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags="$LDFLAGS" -o "${stage}/gg${ext}" ./cmd/gg
             cp README.md LICENSE "$stage/"
             if [ "$os" = "windows" ]; then
               (cd dist && zip -qr "ggrep_${TAG}_${os}_${arch}.zip" "ggrep_${TAG}_${os}_${arch}")

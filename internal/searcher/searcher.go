@@ -198,7 +198,7 @@ func (s *Searcher) searchPreprocessed(w *workerState, diskPath, displayPath stri
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		if !s.cfg.NoMessages && s.cfg.ErrWriter != nil {
-			fmt.Fprintf(s.cfg.ErrWriter, "ggrep: %s: preprocessor %s: %v\n", displayPath, s.cfg.Pre, err)
+			fmt.Fprintf(s.cfg.ErrWriter, "gg: %s: preprocessor %s: %v\n", displayPath, s.cfg.Pre, err)
 		}
 		return true
 	}
@@ -206,7 +206,7 @@ func (s *Searcher) searchPreprocessed(w *workerState, diskPath, displayPath stri
 	cmd.Stderr = &errBuf
 	if err := cmd.Start(); err != nil {
 		if !s.cfg.NoMessages && s.cfg.ErrWriter != nil {
-			fmt.Fprintf(s.cfg.ErrWriter, "ggrep: %s: preprocessor %s: %v\n", displayPath, s.cfg.Pre, err)
+			fmt.Fprintf(s.cfg.ErrWriter, "gg: %s: preprocessor %s: %v\n", displayPath, s.cfg.Pre, err)
 		}
 		return true
 	}
@@ -222,9 +222,9 @@ func (s *Searcher) searchPreprocessed(w *workerState, diskPath, displayPath stri
 		if !s.cfg.NoMessages && s.cfg.ErrWriter != nil {
 			msg := strings.TrimSpace(errBuf.String())
 			if msg != "" {
-				fmt.Fprintf(s.cfg.ErrWriter, "ggrep: %s: preprocessor %s failed: %s\n", displayPath, s.cfg.Pre, msg)
+				fmt.Fprintf(s.cfg.ErrWriter, "gg: %s: preprocessor %s failed: %s\n", displayPath, s.cfg.Pre, msg)
 			} else {
-				fmt.Fprintf(s.cfg.ErrWriter, "ggrep: %s: preprocessor %s failed: %v\n", displayPath, s.cfg.Pre, err)
+				fmt.Fprintf(s.cfg.ErrWriter, "gg: %s: preprocessor %s failed: %v\n", displayPath, s.cfg.Pre, err)
 			}
 		}
 	}
@@ -262,7 +262,7 @@ func (s *Searcher) searchReaderWithWorker(w *workerState, r io.Reader, displayPa
 		data, err := io.ReadAll(r)
 		if err != nil {
 			if !s.cfg.NoMessages && s.cfg.ErrWriter != nil {
-				fmt.Fprintf(s.cfg.ErrWriter, "ggrep: %s: %v\n", displayPath, err)
+				fmt.Fprintf(s.cfg.ErrWriter, "gg: %s: %v\n", displayPath, err)
 			}
 			return true
 		}

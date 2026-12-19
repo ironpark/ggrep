@@ -28,7 +28,7 @@ Every pattern is parsed via `regexp/syntax` and lowered to the fastest matching 
 - **Direct SIMD Bypass**: Pure literals (ASCII & UTF-8), literal alternations (including finite expansion of `regexp/syntax`-factored alternations), and Unicode case-folded literals/alternations bypass Go's `regexp` engine completely (`simd-memmem`, `simd-teddy`, `aho-corasick`).
 - **SIMD Prefilters**: Extracts prefix literals, required inner literals, alternation prefix sets, ASCII byte classes (`simd-asciiset`), or non-ASCII UTF-8 prefilters (e.g., `\p{Greek}` -> `simd-nonascii`) to narrow candidates before running full verification.
 - **ripgrep Semantics**: Supports Rust/ripgrep inline `(?-u)` / `(?u)` Unicode flags and Unicode `\w` / `-w` word boundaries.
-- Use `ggrep --debug <pattern>` to inspect the selected strategy and prefilter for any pattern.
+- Use `gg --debug <pattern>` to inspect the selected strategy and prefilter for any pattern.
 
 ### Byte-Level Lazy DFA (`internal/dfa`)
 For literal-free regexes (including full Unicode `\w`), `ggrep` compiles the pattern into a pure-Go UTF-8 **Byte-Level Lazy DFA**:

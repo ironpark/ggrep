@@ -110,7 +110,7 @@ func WalkFS(fsys fs.FS, cfg Config, visit func(workerID int, fsPath, displayPath
 		fi, err := fs.Stat(fsys, p)
 		if err != nil {
 			if !cfg.NoMessages && cfg.ErrWriter != nil {
-				fmt.Fprintf(cfg.ErrWriter, "ggrep: %s: %v\n", rawP, err)
+				fmt.Fprintf(cfg.ErrWriter, "gg: %s: %v\n", rawP, err)
 			}
 			continue
 		}
@@ -191,7 +191,7 @@ func processFSDir(
 	entries, err := fs.ReadDir(fsys, job.fsPath)
 	if err != nil {
 		if !cfg.NoMessages && cfg.ErrWriter != nil {
-			fmt.Fprintf(cfg.ErrWriter, "ggrep: %s: %v\n", job.fsPath, err)
+			fmt.Fprintf(cfg.ErrWriter, "gg: %s: %v\n", job.fsPath, err)
 		}
 		return
 	}

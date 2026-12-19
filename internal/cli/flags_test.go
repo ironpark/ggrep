@@ -16,12 +16,12 @@ func TestGenerateFlag(t *testing.T) {
 		kind   string
 		expect string
 	}{
-		{"man", ".TH GGREP 1"},
-		{"complete-bash", "complete -F _ggrep ggrep"},
-		{"complete-zsh", "#compdef ggrep"},
-		{"complete-fish", "complete -c ggrep"},
-		{"complete-powershell", "Register-ArgumentCompleter"},
-		{"complete-nushell", "export extern ggrep"},
+		{"man", ".TH GG 1"},
+		{"complete-bash", "complete -F _gg gg"},
+		{"complete-zsh", "#compdef gg"},
+		{"complete-fish", "complete -c gg"},
+		{"complete-powershell", "Register-ArgumentCompleter -Native -CommandName 'gg'"},
+		{"complete-nushell", "export extern gg"},
 	}
 	for _, tc := range kinds {
 		var out, errBuf bytes.Buffer

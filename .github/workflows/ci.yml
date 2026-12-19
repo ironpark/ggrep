@@ -72,17 +72,17 @@ jobs:
       - name: Build CLI & smoke test
         if: runner.os != 'Windows'
         run: |
-          go build -ldflags="-s -w" -o ggrep ./cmd/ggrep
-          ./ggrep --version
-          ./ggrep --debug -n "archsimd" internal/simdsearch
+          go build -ldflags="-s -w" -o gg ./cmd/gg
+          ./gg --version
+          ./gg --debug -n "archsimd" internal/simdsearch
 
       - name: Build CLI & smoke test (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          go build -ldflags="-s -w" -o ggrep.exe ./cmd/ggrep
-          ./ggrep.exe --version
-          ./ggrep.exe --debug -n "archsimd" internal/simdsearch
+          go build -ldflags="-s -w" -o gg.exe ./cmd/gg
+          ./gg.exe --version
+          ./gg.exe --debug -n "archsimd" internal/simdsearch
 
   cross-build:
     name: Cross-compile all SIMD & OS backends

@@ -39,7 +39,7 @@ func resolvedVersion() string {
 func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	opts, err := ParseArgs(argv)
 	if err != nil {
-		fmt.Fprintf(stderr, "ggrep: %v\n", err)
+		fmt.Fprintf(stderr, "gg: %v\n", err)
 		return 2
 	}
 
@@ -48,16 +48,16 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if opts.ShowVer {
-		fmt.Fprintf(stdout, "ggrep %s (%s, Go %s)\n", resolvedVersion(), simdsearch.SIMDBackend, runtime.Version())
+		fmt.Fprintf(stdout, "gg %s (ggrep, %s, Go %s)\n", resolvedVersion(), simdsearch.SIMDBackend, runtime.Version())
 		return 0
 	}
 	if opts.ShowPCRE2Ver {
-		fmt.Fprintln(stderr, "PCRE2 is not available in this build of ggrep (uses linear-time SIMD + Lazy DFA + Go RE2 engine).")
+		fmt.Fprintln(stderr, "PCRE2 is not available in this build of gg/ggrep (uses linear-time SIMD + Lazy DFA + Go RE2 engine).")
 		return 1
 	}
 	if opts.Generate != "" {
 		if err := generateOutput(opts.Generate, stdout); err != nil {
-			fmt.Fprintf(stderr, "ggrep: %v\n", err)
+			fmt.Fprintf(stderr, "gg: %v\n", err)
 			return 2
 		}
 		return 0
@@ -65,7 +65,7 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if opts.CacheClear {
 		removed, freed, dir, err := clearCache(opts.CacheDir)
 		if err != nil {
-			fmt.Fprintf(stderr, "ggrep: cache-clear %s: %v\n", dir, err)
+			fmt.Fprintf(stderr, "gg: cache-clear %s: %v\n", dir, err)
 			return 2
 		}
 		fmt.Fprintf(stdout, "cleared %d cache file(s) (%d bytes) from %s\n", removed, freed, dir)
@@ -74,7 +74,7 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	hyperlinkCfg, err := printer.NewHyperlinkConfig(opts.HyperlinkFormat, opts.HostnameBin)
 	if err != nil {
-		fmt.Fprintf(stderr, "ggrep: %v\n", err)
+		fmt.Fprintf(stderr, "gg: %v\n", err)
 		return 2
 	}
 
@@ -85,7 +85,7 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	for _, addSpec := range opts.TypeAdd {
 		if err := types.ApplyTypeAdd(typeReg, addSpec); err != nil {
-			fmt.Fprintf(stderr, "ggrep: %v\n", err)
+			fmt.Fprintf(stderr, "gg: %v\n", err)
 			return 2
 		}
 	}
@@ -96,7 +96,7 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	typeFilter, err := types.Build(typeReg, opts.Types, opts.TypesNot)
 	if err != nil {
-		fmt.Fprintf(stderr, "ggrep: %v\n", err)
+		fmt.Fprintf(stderr, "gg: %v\n", err)
 		return 2
 	}
 
@@ -185,7 +185,7 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		Replace:         opts.Replace,
 	})
 	if err != nil {
-		fmt.Fprintf(stderr, "ggrep: %v\n", err)
+		fmt.Fprintf(stderr, "gg: %v\n", err)
 		return 2
 	}
 
@@ -481,13 +481,13 @@ func hasSuffixStr(s, suffix string) bool {
 	return len(s) >= len(suffix) && s[len(s)-len(suffix):] == suffix
 }
 
-const helpText = `ggrep - fast SIMD-accelerated drop-in replacement for ripgrep (Go 1.27+ GOEXPERIMENT=simd)
+const helpText = `gg (ggrep) - fast SIMD-accelerated drop-in replacement for ripgrep (Go 1.27+ GOEXPERIMENT=simd)
 
 USAGE:
-  ggrep [OPTIONS] PATTERN [PATH ...]
-  ggrep [OPTIONS] -e PATTERN ... [PATH ...]
-  ggrep [OPTIONS] -f PATTERNFILE ... [PATH ...]
-  ggrep [OPTIONS] --files [PATH ...]
+  gg [OPTIONS] PATTERN [PATH ...]
+  gg [OPTIONS] -e PATTERN ... [PATH ...]
+  gg [OPTIONS] -f PATTERNFILE ... [PATH ...]
+  gg [OPTIONS] --files [PATH ...]
 
 SEARCH OPTIONS:
   -e, --regexp=PATTERN       A pattern to search for (repeatable)

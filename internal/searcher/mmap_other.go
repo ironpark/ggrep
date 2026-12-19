@@ -59,7 +59,7 @@ func (s *Searcher) searchFilePlatform(w *workerState, diskPath, displayPath stri
 	f, err := os.Open(diskPath)
 	if err != nil {
 		if !s.cfg.NoMessages && s.cfg.ErrWriter != nil {
-			fmt.Fprintf(s.cfg.ErrWriter, "ggrep: %s: %v\n", diskPath, err)
+			fmt.Fprintf(s.cfg.ErrWriter, "gg: %s: %v\n", diskPath, err)
 		}
 		return true
 	}

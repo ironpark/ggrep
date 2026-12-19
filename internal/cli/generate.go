@@ -61,7 +61,7 @@ func generateOutput(kind string, w io.Writer) error {
 		var lines strings.Builder
 		for _, f := range completionLongFlags {
 			name := strings.TrimPrefix(f, "--")
-			fmt.Fprintf(&lines, "complete -c ggrep -l %s\n", name)
+			fmt.Fprintf(&lines, "complete -c gg -l %s\n", name)
 		}
 		_, err := io.WriteString(w, lines.String())
 		return err
@@ -74,7 +74,7 @@ func generateOutput(kind string, w io.Writer) error {
 		return err
 	case "complete-nushell":
 		var lines strings.Builder
-		lines.WriteString("export extern ggrep [\n")
+		lines.WriteString("export extern gg [\n")
 		for _, f := range completionLongFlags {
 			fmt.Fprintf(&lines, "  %s\n", f)
 		}
@@ -86,23 +86,23 @@ func generateOutput(kind string, w io.Writer) error {
 	}
 }
 
-const manPageTemplate = `.TH GGREP 1 "" "ggrep %s" "User Commands"
+const manPageTemplate = `.TH GG 1 "" "gg %s" "User Commands"
 .SH NAME
-ggrep \- fast SIMD-accelerated drop-in replacement for ripgrep
+gg \- fast SIMD-accelerated drop-in replacement for ripgrep (ggrep)
 .SH SYNOPSIS
-.B ggrep
+.B gg
 [\fIOPTIONS\fR] \fIPATTERN\fR [\fIPATH\fR ...]
 .br
-.B ggrep
+.B gg
 [\fIOPTIONS\fR] \fB\-e\fR \fIPATTERN\fR ... [\fIPATH\fR ...]
 .br
-.B ggrep
+.B gg
 [\fIOPTIONS\fR] \fB\-f\fR \fIPATTERNFILE\fR ... [\fIPATH\fR ...]
 .br
-.B ggrep
+.B gg
 [\fIOPTIONS\fR] \fB\-\-files\fR [\fIPATH\fR ...]
 .SH DESCRIPTION
-.B ggrep
+.B gg
 recursively searches the current directory for a regex pattern while respecting
 gitignore rules and automatically skipping hidden and binary files. It uses Go 1.27+
 hardware SIMD instructions (ARM64 NEON / AMD64 AVX2) when built with
@@ -174,7 +174,7 @@ No matches were found.
 An error occurred.
 `
 
-const bashCompletionTemplate = `_ggrep() {
+const bashCompletionTemplate = `_gg() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
     if [[ "$cur" == -* ]]; then
         COMPREPLY=( $(compgen -W "%s" -- "$cur") )
@@ -182,20 +182,20 @@ const bashCompletionTemplate = `_ggrep() {
     fi
     COMPREPLY=( $(compgen -f -- "$cur") )
 }
-complete -F _ggrep ggrep
+complete -F _gg gg
 `
 
-const zshCompletionTemplate = `#compdef ggrep
-_ggrep() {
+const zshCompletionTemplate = `#compdef gg
+_gg() {
   local -a opts
   opts=(
 %s  )
   _arguments -s $opts '*:file:_files'
 }
-_ggrep "$@"
+_gg "$@"
 `
 
-const powershellCompletionTemplate = `Register-ArgumentCompleter -Native -CommandName 'ggrep' -ScriptBlock {
+const powershellCompletionTemplate = `Register-ArgumentCompleter -Native -CommandName 'gg' -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
     $flags = @(%s)
     $flags | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {

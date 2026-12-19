@@ -1,0 +1,216 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 934.0" width="960" height="934.0" role="img" aria-label="ggrep/regexp vs Go Regex Ecosystem Benchmark">
+<defs>
+  <linearGradient id="ggrepBar" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0%" stop-color="#1d4ed8"/>
+    <stop offset="100%" stop-color="#3b82f6"/>
+  </linearGradient>
+</defs>
+<style>
+  .title { font: 700 18px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #0f172a; }
+  .subtitle { font: 400 12px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #475569; }
+  .legend { font: 600 11.5px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #334155; }
+  .axis { font: 500 10.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #64748b; }
+  .wname { font: 700 12px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #0f172a; }
+  .wpat { font: 400 10px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #64748b; }
+  .wbadge { font: 700 10px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1d4ed8; }
+  .val-hero { font: 700 10px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #1e40af; }
+  .val { font: 400 9.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #475569; }
+  .val-na { font: 400 9.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #94a3b8; }
+  .note { font: 400 10.5px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #64748b; }
+</style>
+<rect x="0.5" y="0.5" width="959" height="933.0" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<text x="24" y="34" class="title">ggrep/regexp vs Go Regex Ecosystem — Throughput (MB/s, log₁₀ scale)</text>
+<text x="24" y="54" class="subtitle">Apple M5 Ultra (darwin/arm64) · Go 1.27.4 GOEXPERIMENT=simd · Single Core · Higher is better</text>
+<rect x="24" y="67" width="12" height="10" rx="2.5" fill="url(#ggrepBar)"/>
+<text x="41" y="76" class="legend">ggrep/regexp</text>
+<rect x="156" y="67" width="12" height="10" rx="2.5" fill="#f59e0b"/>
+<text x="173" y="76" class="legend">coregex v0.12</text>
+<rect x="284" y="67" width="12" height="10" rx="2.5" fill="#10b981"/>
+<text x="301" y="76" class="legend">wasilibs/go-re2</text>
+<rect x="430" y="67" width="12" height="10" rx="2.5" fill="#8b5cf6"/>
+<text x="447" y="76" class="legend">grafana/regexp</text>
+<rect x="566" y="67" width="12" height="10" rx="2.5" fill="#64748b"/>
+<text x="583" y="76" class="legend">stdlib regexp</text>
+<rect x="690" y="67" width="12" height="10" rx="2.5" fill="#ec4899"/>
+<text x="707" y="76" class="legend">dlclark/regexp2</text>
+<line x1="24" y1="96" x2="936" y2="96" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="16" y="128.0" width="928" height="75.0" rx="6" fill="#f8fafc"/>
+<rect x="16" y="278.0" width="928" height="75.0" rx="6" fill="#f8fafc"/>
+<rect x="16" y="428.0" width="928" height="75.0" rx="6" fill="#f8fafc"/>
+<rect x="16" y="578.0" width="928" height="75.0" rx="6" fill="#f8fafc"/>
+<rect x="16" y="728.0" width="928" height="75.0" rx="6" fill="#f8fafc"/>
+<line x1="264.0" y1="122" x2="264.0" y2="882.0" stroke="#cbd5e1" stroke-width="1"/>
+<text x="264.0" y="116" text-anchor="middle" class="axis">10 MB/s</text>
+<text x="264.0" y="896.0" text-anchor="middle" class="axis">10 MB/s</text>
+<line x1="399.5" y1="122" x2="399.5" y2="882.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="399.5" y="116" text-anchor="middle" class="axis">100 MB/s</text>
+<text x="399.5" y="896.0" text-anchor="middle" class="axis">100 MB/s</text>
+<line x1="535.0" y1="122" x2="535.0" y2="882.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="535.0" y="116" text-anchor="middle" class="axis">1 GB/s</text>
+<text x="535.0" y="896.0" text-anchor="middle" class="axis">1 GB/s</text>
+<line x1="670.6" y1="122" x2="670.6" y2="882.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="670.6" y="116" text-anchor="middle" class="axis">10 GB/s</text>
+<text x="670.6" y="896.0" text-anchor="middle" class="axis">10 GB/s</text>
+<line x1="806.1" y1="122" x2="806.1" y2="882.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="806.1" y="116" text-anchor="middle" class="axis">100 GB/s</text>
+<text x="806.1" y="896.0" text-anchor="middle" class="axis">100 GB/s</text>
+<text x="250" y="154.5" text-anchor="end" class="wname">1. Match literal</text>
+<text x="250" y="169.5" text-anchor="end" class="wpat">Sherlock Holmes</text>
+<rect x="149.0" y="176.5" width="101.0" height="15" rx="7.5" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.75"/>
+<text x="199.5" y="187.0" text-anchor="middle" class="wbadge">1.03× vs stdlib</text>
+<rect x="264" y="135.0" width="546.7" height="8.5" rx="2" fill="url(#ggrepBar)"/>
+<text x="816.7" y="142.5" class="val-hero">108,229</text>
+<rect x="264" y="145.5" width="435.0" height="8.5" rx="2" fill="#f59e0b"/>
+<text x="705.0" y="153.0" class="val">16,204</text>
+<rect x="264" y="156.0" width="385.9" height="8.5" rx="2" fill="#10b981"/>
+<text x="655.9" y="163.5" class="val">7,038</text>
+<rect x="264" y="166.5" width="543.7" height="8.5" rx="2" fill="#8b5cf6"/>
+<text x="813.7" y="174.0" class="val">102,781</text>
+<rect x="264" y="177.0" width="545.0" height="8.5" rx="2" fill="#64748b"/>
+<text x="815.0" y="184.5" class="val">105,069</text>
+<rect x="264" y="187.5" width="269.5" height="8.5" rx="2" fill="#ec4899"/>
+<text x="539.5" y="195.0" class="val">974</text>
+<text x="250" y="229.5" text-anchor="end" class="wname">2. Match case-i</text>
+<text x="250" y="244.5" text-anchor="end" class="wpat">(?i)Sherlock Holmes</text>
+<rect x="154.8" y="251.5" width="95.2" height="15" rx="7.5" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.75"/>
+<text x="202.4" y="262.0" text-anchor="middle" class="wbadge">45× vs coregex</text>
+<rect x="264" y="210.0" width="479.6" height="8.5" rx="2" fill="url(#ggrepBar)"/>
+<text x="749.6" y="217.5" class="val-hero">34,591</text>
+<rect x="264" y="220.5" width="255.7" height="8.5" rx="2" fill="#f59e0b"/>
+<text x="525.7" y="228.0" class="val">770</text>
+<rect x="264" y="231.0" width="230.5" height="8.5" rx="2" fill="#10b981"/>
+<text x="500.5" y="238.5" class="val">502</text>
+<rect x="264" y="241.5" width="111.9" height="8.5" rx="2" fill="#8b5cf6"/>
+<text x="381.9" y="249.0" class="val">67</text>
+<rect x="264" y="252.0" width="113.7" height="8.5" rx="2" fill="#64748b"/>
+<text x="383.7" y="259.5" class="val">69</text>
+<rect x="264" y="262.5" width="254.7" height="8.5" rx="2" fill="#ec4899"/>
+<text x="524.7" y="270.0" class="val">757</text>
+<text x="250" y="304.5" text-anchor="end" class="wname">3. FindIndex alt</text>
+<text x="250" y="319.5" text-anchor="end" class="wpat">PANIC|FATAL|ERROR|CRASH</text>
+<rect x="154.8" y="326.5" width="95.2" height="15" rx="7.5" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.75"/>
+<text x="202.4" y="337.0" text-anchor="middle" class="wbadge">19× vs coregex</text>
+<rect x="264" y="285.0" width="428.7" height="8.5" rx="2" fill="url(#ggrepBar)"/>
+<text x="698.7" y="292.5" class="val-hero">14,577</text>
+<rect x="264" y="295.5" width="254.8" height="8.5" rx="2" fill="#f59e0b"/>
+<text x="524.8" y="303.0" class="val">759</text>
+<rect x="264" y="306.0" width="230.9" height="8.5" rx="2" fill="#10b981"/>
+<text x="500.9" y="313.5" class="val">506</text>
+<rect x="264" y="316.5" width="73.7" height="8.5" rx="2" fill="#8b5cf6"/>
+<text x="343.7" y="324.0" class="val">35</text>
+<rect x="264" y="327.0" width="73.7" height="8.5" rx="2" fill="#64748b"/>
+<text x="343.7" y="334.5" class="val">35</text>
+<rect x="264" y="337.5" width="160.2" height="8.5" rx="2" fill="#ec4899"/>
+<text x="430.2" y="345.0" class="val">152</text>
+<text x="250" y="379.5" text-anchor="end" class="wname">4. FindIndex prefix</text>
+<text x="250" y="394.5" text-anchor="end" class="wpat">func [A-Za-z_]+\(</text>
+<rect x="143.2" y="401.5" width="106.8" height="15" rx="7.5" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.75"/>
+<text x="196.6" y="412.0" text-anchor="middle" class="wbadge">1.05× vs grafana</text>
+<rect x="264" y="360.0" width="546.3" height="8.5" rx="2" fill="url(#ggrepBar)"/>
+<text x="816.3" y="367.5" class="val-hero">107,493</text>
+<rect x="264" y="370.5" width="403.3" height="8.5" rx="2" fill="#f59e0b"/>
+<text x="673.3" y="378.0" class="val">9,457</text>
+<rect x="264" y="381.0" width="384.8" height="8.5" rx="2" fill="#10b981"/>
+<text x="654.8" y="388.5" class="val">6,906</text>
+<rect x="264" y="391.5" width="543.7" height="8.5" rx="2" fill="#8b5cf6"/>
+<text x="813.7" y="399.0" class="val">102,871</text>
+<rect x="264" y="402.0" width="543.5" height="8.5" rx="2" fill="#64748b"/>
+<text x="813.5" y="409.5" class="val">102,524</text>
+<rect x="264" y="412.5" width="259.5" height="8.5" rx="2" fill="#ec4899"/>
+<text x="529.5" y="420.0" class="val">822</text>
+<text x="250" y="454.5" text-anchor="end" class="wname">5. FindIndex inner</text>
+<text x="250" y="469.5" text-anchor="end" class="wpat">[A-Za-z]+ Holmes</text>
+<rect x="143.2" y="476.5" width="106.8" height="15" rx="7.5" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.75"/>
+<text x="196.6" y="487.0" text-anchor="middle" class="wbadge">12.5× vs coregex</text>
+<rect x="264" y="435.0" width="505.1" height="8.5" rx="2" fill="url(#ggrepBar)"/>
+<text x="775.1" y="442.5" class="val-hero">53,379</text>
+<rect x="264" y="445.5" width="356.4" height="8.5" rx="2" fill="#f59e0b"/>
+<text x="626.4" y="453.0" class="val">4,265</text>
+<rect x="264" y="456.0" width="230.9" height="8.5" rx="2" fill="#10b981"/>
+<text x="500.9" y="463.5" class="val">506</text>
+<rect x="264" y="466.5" width="113.7" height="8.5" rx="2" fill="#8b5cf6"/>
+<text x="383.7" y="474.0" class="val">69</text>
+<rect x="264" y="477.0" width="111.1" height="8.5" rx="2" fill="#64748b"/>
+<text x="381.1" y="484.5" class="val">66</text>
+<rect x="264" y="487.5" width="46.4" height="8.5" rx="2" fill="#ec4899"/>
+<text x="316.4" y="495.0" class="val">22</text>
+<text x="250" y="529.5" text-anchor="end" class="wname">6. Match no-lit (1-line)</text>
+<text x="250" y="544.5" text-anchor="end" class="wpat">[A-Z]{5} [a-z]{4} [A-Za-z]{16}</text>
+<rect x="149.0" y="551.5" width="101.0" height="15" rx="7.5" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.75"/>
+<text x="199.5" y="562.0" text-anchor="middle" class="wbadge">2.1× vs coregex</text>
+<rect x="264" y="510.0" width="315.8" height="8.5" rx="2" fill="url(#ggrepBar)"/>
+<text x="585.8" y="517.5" class="val-hero">2,140</text>
+<rect x="264" y="520.5" width="272.1" height="8.5" rx="2" fill="#f59e0b"/>
+<text x="542.1" y="528.0" class="val">1,019</text>
+<rect x="264" y="531.0" width="230.1" height="8.5" rx="2" fill="#10b981"/>
+<text x="500.1" y="538.5" class="val">499</text>
+<rect x="264" y="541.5" width="131.9" height="8.5" rx="2" fill="#8b5cf6"/>
+<text x="401.9" y="549.0" class="val">94</text>
+<rect x="264" y="552.0" width="130.6" height="8.5" rx="2" fill="#64748b"/>
+<text x="400.6" y="559.5" class="val">92</text>
+<rect x="264" y="562.5" width="152.7" height="8.5" rx="2" fill="#ec4899"/>
+<text x="422.7" y="570.0" class="val">134</text>
+<text x="250" y="604.5" text-anchor="end" class="wname">7. Match no-lit (\s+)</text>
+<text x="250" y="619.5" text-anchor="end" class="wpat">\w{5}\s+\w{5}\s+\w{5}\s+\w{5}</text>
+<rect x="154.8" y="626.5" width="95.2" height="15" rx="7.5" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.75"/>
+<text x="202.4" y="637.0" text-anchor="middle" class="wbadge">2.2× vs go-re2</text>
+<rect x="264" y="585.0" width="275.1" height="8.5" rx="2" fill="url(#ggrepBar)"/>
+<text x="545.1" y="592.5" class="val-hero">1,071</text>
+<rect x="264" y="595.5" width="203.8" height="8.5" rx="2" fill="#f59e0b"/>
+<text x="473.8" y="603.0" class="val">319</text>
+<rect x="264" y="606.0" width="229.4" height="8.5" rx="2" fill="#10b981"/>
+<text x="499.4" y="613.5" class="val">493</text>
+<rect x="264" y="616.5" width="80.1" height="8.5" rx="2" fill="#8b5cf6"/>
+<text x="350.1" y="624.0" class="val">39</text>
+<rect x="264" y="627.0" width="78.6" height="8.5" rx="2" fill="#64748b"/>
+<text x="348.6" y="634.5" class="val">38</text>
+<rect x="264" y="637.5" width="51.5" height="8.5" rx="2" fill="#ec4899"/>
+<text x="321.5" y="645.0" class="val">24</text>
+<text x="250" y="679.5" text-anchor="end" class="wname">8. FindSubmatch</text>
+<text x="250" y="694.5" text-anchor="end" class="wpat">ERROR func ([A-Za-z_]+)\(([^)]+)\)</text>
+<rect x="125.8" y="701.5" width="124.2" height="15" rx="7.5" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.75"/>
+<text x="187.9" y="712.0" text-anchor="middle" class="wbadge">~1.0× (bytes.Index)</text>
+<rect x="264" y="660.0" width="540.9" height="8.5" rx="2" fill="url(#ggrepBar)"/>
+<text x="810.9" y="667.5" class="val-hero">97,952</text>
+<rect x="264" y="670.5" width="123.8" height="8.5" rx="2" fill="#f59e0b"/>
+<text x="393.8" y="678.0" class="val">82</text>
+<rect x="264" y="681.0" width="226.8" height="8.5" rx="2" fill="#10b981"/>
+<text x="496.8" y="688.5" class="val">472</text>
+<rect x="264" y="691.5" width="541.9" height="8.5" rx="2" fill="#8b5cf6"/>
+<text x="811.9" y="699.0" class="val">99,775</text>
+<rect x="264" y="702.0" width="540.1" height="8.5" rx="2" fill="#64748b"/>
+<text x="810.1" y="709.5" class="val">96,719</text>
+<rect x="264" y="712.5" width="268.4" height="8.5" rx="2" fill="#ec4899"/>
+<text x="538.4" y="720.0" class="val">957</text>
+<text x="250" y="754.5" text-anchor="end" class="wname">9. FindAllIndex (1,100)</text>
+<text x="250" y="769.5" text-anchor="end" class="wpat">[0-9]+\.[0-9]+ms</text>
+<rect x="149.0" y="776.5" width="101.0" height="15" rx="7.5" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.75"/>
+<text x="199.5" y="787.0" text-anchor="middle" class="wbadge">2.2× vs coregex</text>
+<rect x="264" y="735.0" width="348.7" height="8.5" rx="2" fill="url(#ggrepBar)"/>
+<text x="618.7" y="742.5" class="val-hero">3,745</text>
+<rect x="264" y="745.5" width="302.6" height="8.5" rx="2" fill="#f59e0b"/>
+<text x="572.6" y="753.0" class="val">1,709</text>
+<rect x="264" y="756.0" width="201.1" height="8.5" rx="2" fill="#10b981"/>
+<text x="471.1" y="763.5" class="val">305</text>
+<rect x="264" y="766.5" width="120.9" height="8.5" rx="2" fill="#8b5cf6"/>
+<text x="390.9" y="774.0" class="val">78</text>
+<rect x="264" y="777.0" width="119.4" height="8.5" rx="2" fill="#64748b"/>
+<text x="389.4" y="784.5" class="val">76</text>
+<text x="270" y="795.0" class="val-na">— (N/A)</text>
+<text x="250" y="829.5" text-anchor="end" class="wname">10. ReplaceAll (1,100)</text>
+<text x="250" y="844.5" text-anchor="end" class="wpat">user=[a-z]+</text>
+<rect x="149.0" y="851.5" width="101.0" height="15" rx="7.5" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.75"/>
+<text x="199.5" y="862.0" text-anchor="middle" class="wbadge">2.4× vs coregex</text>
+<rect x="264" y="810.0" width="314.1" height="8.5" rx="2" fill="url(#ggrepBar)"/>
+<text x="584.1" y="817.5" class="val-hero">2,077</text>
+<rect x="264" y="820.5" width="263.6" height="8.5" rx="2" fill="#f59e0b"/>
+<text x="533.6" y="828.0" class="val">882</text>
+<rect x="264" y="831.0" width="212.4" height="8.5" rx="2" fill="#10b981"/>
+<text x="482.4" y="838.5" class="val">369</text>
+<rect x="264" y="841.5" width="210.2" height="8.5" rx="2" fill="#8b5cf6"/>
+<text x="480.2" y="849.0" class="val">356</text>
+<rect x="264" y="852.0" width="206.0" height="8.5" rx="2" fill="#64748b"/>
+<text x="476.0" y="859.5" class="val">331</text>
+<text x="270" y="870.0" class="val-na">— (N/A)</text>
+<text x="24" y="920.0" class="note">Workloads #1–#8: 1.01 MB realistic log buffer (1 match at end). #9–#10: 101 KB buffer (1,100 dense matches). Values in MB/s (log₁₀ scale).</text>
+</svg>

@@ -26,7 +26,7 @@ func (s *Searcher) searchFileEntryPlatform(w *workerState, ent *walker.FileEntry
 	fd, err := openEntryRO(w, ent)
 	if err != nil {
 		if !s.cfg.NoMessages && s.cfg.ErrWriter != nil {
-			fmt.Fprintf(s.cfg.ErrWriter, "ggrep: %s: %v\n", ent.DiskPath(), err)
+			fmt.Fprintf(s.cfg.ErrWriter, "gg: %s: %v\n", ent.DiskPath(), err)
 		}
 		return true
 	}
@@ -43,7 +43,7 @@ func (s *Searcher) searchFileEntryPlatform(w *workerState, ent *walker.FileEntry
 		if rerr != nil {
 			_ = syscall.Close(fd)
 			if !s.cfg.NoMessages && s.cfg.ErrWriter != nil {
-				fmt.Fprintf(s.cfg.ErrWriter, "ggrep: %s: %v\n", ent.DiskPath(), rerr)
+				fmt.Fprintf(s.cfg.ErrWriter, "gg: %s: %v\n", ent.DiskPath(), rerr)
 			}
 			return true
 		}
@@ -136,7 +136,7 @@ func (s *Searcher) searchFilePlatform(w *workerState, diskPath, displayPath stri
 	fd, err := openRO(diskPath)
 	if err != nil {
 		if !s.cfg.NoMessages && s.cfg.ErrWriter != nil {
-			fmt.Fprintf(s.cfg.ErrWriter, "ggrep: %s: %v\n", diskPath, err)
+			fmt.Fprintf(s.cfg.ErrWriter, "gg: %s: %v\n", diskPath, err)
 		}
 		return true
 	}
@@ -145,7 +145,7 @@ func (s *Searcher) searchFilePlatform(w *workerState, diskPath, displayPath stri
 	if err := syscall.Fstat(fd, &st); err != nil {
 		_ = syscall.Close(fd)
 		if !s.cfg.NoMessages && s.cfg.ErrWriter != nil {
-			fmt.Fprintf(s.cfg.ErrWriter, "ggrep: %s: %v\n", diskPath, err)
+			fmt.Fprintf(s.cfg.ErrWriter, "gg: %s: %v\n", diskPath, err)
 		}
 		return true
 	}
@@ -202,7 +202,7 @@ func (s *Searcher) searchFilePlatform(w *workerState, diskPath, displayPath stri
 			}
 			_ = syscall.Close(fd)
 			if !s.cfg.NoMessages && s.cfg.ErrWriter != nil {
-				fmt.Fprintf(s.cfg.ErrWriter, "ggrep: %s: %v\n", diskPath, rerr)
+				fmt.Fprintf(s.cfg.ErrWriter, "gg: %s: %v\n", diskPath, rerr)
 			}
 			return true
 		}
@@ -355,7 +355,7 @@ func (s *Searcher) searchFileStd(w *workerState, diskPath, displayPath string) b
 	f, err := os.Open(diskPath)
 	if err != nil {
 		if !s.cfg.NoMessages && s.cfg.ErrWriter != nil {
-			fmt.Fprintf(s.cfg.ErrWriter, "ggrep: %s: %v\n", diskPath, err)
+			fmt.Fprintf(s.cfg.ErrWriter, "gg: %s: %v\n", diskPath, err)
 		}
 		return true
 	}

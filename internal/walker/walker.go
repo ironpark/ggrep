@@ -181,7 +181,7 @@ func WalkFast(cfg Config, visit func(workerID int, ent *FileEntry) bool) {
 				if rules, err := ignore.ParseFile(igPath, cfg.IgnoreFileCaseInsens); err == nil {
 					globalRules = append(globalRules, rules...)
 				} else if !cfg.NoMessages && cfg.ErrWriter != nil {
-					fmt.Fprintf(cfg.ErrWriter, "ggrep: %s: %v\n", igPath, err)
+					fmt.Fprintf(cfg.ErrWriter, "gg: %s: %v\n", igPath, err)
 				}
 			}
 		}
@@ -233,7 +233,7 @@ func WalkFast(cfg Config, visit func(workerID int, ent *FileEntry) bool) {
 		}
 		if err != nil {
 			if !cfg.NoMessages && cfg.ErrWriter != nil {
-				fmt.Fprintf(cfg.ErrWriter, "ggrep: %s: %v\n", p, err)
+				fmt.Fprintf(cfg.ErrWriter, "gg: %s: %v\n", p, err)
 			}
 			continue
 		}
@@ -348,7 +348,7 @@ func processDirRaw(
 			cfg.OnErr(job.diskPath, err)
 		}
 		if !cfg.NoMessages && cfg.ErrWriter != nil {
-			fmt.Fprintf(cfg.ErrWriter, "ggrep: %s: %v\n", job.diskPath, err)
+			fmt.Fprintf(cfg.ErrWriter, "gg: %s: %v\n", job.diskPath, err)
 		}
 		return
 	}

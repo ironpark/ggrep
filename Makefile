@@ -1,18 +1,24 @@
 GOEXPERIMENT ?= simd
-BINARY ?= ggrep
+BINARY ?= gg
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS ?= -s -w -X github.com/ironpark/ggrep/internal/cli.Version=$(VERSION)
 
-.PHONY: build test bench install clean check-amd64 benchsuite-download benchsuite-linux benchsuite-subtitles benchsuite-all
+.PHONY: build test bench bench-regexp-ecosystem bench-charts install clean check-amd64 benchsuite-download benchsuite-linux benchsuite-subtitles benchsuite-all
 
 build:
-	GOEXPERIMENT=$(GOEXPERIMENT) go build -ldflags="$(LDFLAGS)" -o $(BINARY) ./cmd/ggrep
+	GOEXPERIMENT=$(GOEXPERIMENT) go build -ldflags="$(LDFLAGS)" -o $(BINARY) ./cmd/gg
 
 test:
 	GOEXPERIMENT=$(GOEXPERIMENT) go test -v ./...
 
 bench:
-	GOEXPERIMENT=$(GOEXPERIMENT) go test -bench=. -benchmem ./internal/simdsearch ./internal/matcher
+	GOEXPERIMENT=$(GOEXPERIMENT) go test -run=^$$ -bench=. -benchmem ./internal/simdsearch ./internal/matcher ./internal/dfa ./regexp
+
+bench-regexp-ecosystem:
+	cd bench/regexp && GOEXPERIMENT=$(GOEXPERIMENT) go test -run=^$$ -bench=. -benchmem
+
+bench-charts:
+	python3 bench/gen_svgs.py
 
 benchsuite-download:
 	python3 benchsuite/benchsuite --download all
@@ -30,7 +36,7 @@ check-amd64:
 	GOOS=linux GOARCH=amd64 GOEXPERIMENT=$(GOEXPERIMENT) go build ./...
 
 install:
-	GOEXPERIMENT=$(GOEXPERIMENT) go install -ldflags="$(LDFLAGS)" ./cmd/ggrep
+	GOEXPERIMENT=$(GOEXPERIMENT) go install -ldflags="$(LDFLAGS)" ./cmd/gg
 
 clean:
 	rm -f $(BINARY)

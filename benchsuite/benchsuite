@@ -29,7 +29,7 @@ SUBTITLES_RU_URL = 'https://object.pouta.csc.fi/OPUS-OpenSubtitles/v2016/mono/ru
 LINUX_DIR = 'linux'
 LINUX_CLONE = 'https://github.com/BurntSushi/linux'
 
-GGREP_BIN = path.abspath(path.join(path.dirname(__file__), '..', 'ggrep'))
+GGREP_BIN = path.abspath(path.join(path.dirname(__file__), '..', 'gg'))
 
 
 def ggrep_cmd(*args):
