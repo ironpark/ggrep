@@ -4,17 +4,17 @@ Complete benchmark methodology, hardware environment, and reproducible results c
 
 ## Machine & Environment
 
-| Item | Spec |
-|---|---|
-| **Machine** | Mac Studio (`Mac17,15`) |
-| **CPU** | Apple M5 Ultra — 30 cores (10 Super + 20 Performance), ARM64 NEON |
-| **Memory** | 96 GB Unified Memory |
-| **OS** | macOS 27.3 (Build `26C62`, Darwin 27.3.0 `arm64`, APFS) |
-| **Go Toolchain** | `go1.27.4 darwin/arm64` (`GOEXPERIMENT=simd`) |
-| **CLI Baseline** | `ripgrep 16.0.0` (`+pcre2`, `simd(compile):+NEON`, `simd(runtime):+NEON`) |
-| **Methodology** | [`BurntSushi/ripgrep/benchsuite`](https://github.com/BurntSushi/ripgrep/tree/master/benchsuite) — 1 warmup + 3 timed runs (mean in seconds, warm page cache) |
+| Item | macOS (ARM64 NEON) | Windows (AMD64 AVX2) |
+|---|---|---|
+| **Machine** | Mac Studio (`Mac17,15`) | Workstation (x86-64) |
+| **CPU** | Apple M5 Ultra — 30 cores (10 Super + 20 Performance), ARM64 NEON | AMD Ryzen Threadripper PRO 7965WX — 24 cores / 48 threads, AMD64 AVX2 |
+| **Memory** | 96 GB Unified Memory | 255.5 GB |
+| **OS** | macOS 27.3 (Build `26C62`, Darwin 27.3.0 `arm64`, APFS) | Windows 11 Pro (`10.0.26300`, `amd64`, NTFS) |
+| **Go Toolchain** | `go1.27.4 darwin/arm64` (`GOEXPERIMENT=simd`) | `go1.27.1 windows/amd64` (`GOEXPERIMENT=simd`) |
+| **CLI Baseline** | `ripgrep 16.0.0` (`+pcre2`, `simd(compile):+NEON`, `simd(runtime):+NEON`) | `ripgrep 16.0.0` (`+pcre2`, `simd(compile):+SSE2,-SSSE3,-AVX2`, `simd(runtime):+SSE2,+SSSE3,+AVX2`) |
+| **Methodology** | [`BurntSushi/ripgrep/benchsuite`](https://github.com/BurntSushi/ripgrep/tree/master/benchsuite) — 1 warmup + 3 timed runs (mean in seconds, warm page cache) | Same — 1 warmup + 3 timed runs (mean in seconds, warm page cache) |
 
-Every single CLI benchmark produced **100% identical line counts** between `rg` and `ggrep`.
+Every single CLI benchmark on both platforms produced **100% identical line counts** between `rg` and `ggrep` (including `ggrep -j1` and `ggrep --cache`). Sections 1–5 show the **macOS ARM64 (Apple M5 Ultra)** baseline; Section 6 adds the **Windows AMD64 (Threadripper PRO 7965WX)** results.
 
 ![ggrep vs ripgrep 16.0.0 Corpus Benchmarks](assets/bench-cli-vs-ripgrep.svg)
 
@@ -135,6 +135,106 @@ Workloads #1–#8 run on a 1.01 MB realistic log buffer (1 match at end); #9–#
 | `MemmemCaseFold` (ASCII `-i` SIMD) | **35.7 GB/s** |
 | `Teddy` (3-byte multi-pattern SIMD) | **14.6 GB/s** |
 | `LazyDFA` (`\w{5}\s+...`, ASCII / Unicode) | **2.14 GB/s / 2.12 GB/s** (~55× Go `regexp`) |
+
+---
+
+## 6. Windows x86-64 Results (AMD Ryzen Threadripper PRO 7965WX, AVX2 / AVX-512)
+
+Measured on Windows 11 Pro (`10.0.26300`, NTFS), Go `1.27.1 windows/amd64` (`GOEXPERIMENT=simd`, runtime AVX-512 with automatic AVX2/SSE2/scalar fallback), against `ripgrep 16.0.0` (Windows MSVC, runtime AVX2). Includes Windows read-only `MapViewOfFile` mmap for both file search and the trigram index (immutable generation files + atomic `.head` pointer), per-directory `ReadDir` batch `RefreshStrict` scanning on NTFS (with slash-normalized `FileTable` sorting), and runtime AVX-512 byte-search kernels. *(Sections 6.1–6.2 were measured with AVX2 at `33a9b5e`; Sections 6.3 `--cache`/`RefreshStrict`, 6.4, and 6.5 reflect the batch `RefreshStrict` + AVX-512 updates.)*
+
+Every CLI benchmark produced **100% identical line counts** across `rg 16.0.0`, `ggrep -j1`, `ggrep`, and `ggrep --cache`.
+
+### 6.1 OpenSubtitles English — `en.sample.txt` (1.51 GiB, 55,000,000 lines)
+
+| Benchmark | Pattern | Lines | `rg 16.0.0` | `ggrep -j1` (1 core) | `ggrep` (all cores) | vs `rg` |
+|---|---|---:|---:|---:|---:|---:|
+| `subtitles_en_literal` | `Sherlock Holmes` | 830 | 0.543s | 0.562s | **0.283s** | **1.9×** |
+| `subtitles_en_literal` (`-n`) | `Sherlock Holmes` | 830 | 0.576s | 0.593s | **0.291s** | **2.0×** |
+| `subtitles_en_literal_casei` | `-i 'Sherlock Holmes'` | 871 | 0.646s | 0.588s | **0.274s** | **2.4×** |
+| `subtitles_en_literal_casei` (`-n`) | `-ni 'Sherlock Holmes'` | 871 | 0.679s | 0.628s | **0.281s** | **2.4×** |
+| `subtitles_en_literal_word` | `-nw 'Sherlock Holmes'` | 830 | 0.580s | 0.591s | **0.286s** | **2.0×** |
+| `subtitles_en_alternate` | 5 Sherlock names | 1,094 | 0.642s | 0.676s | **0.272s** | **2.4×** |
+| `subtitles_en_alternate` (`-n`) | 5 Sherlock names | 1,094 | 0.677s | 0.709s | **0.286s** | **2.4×** |
+| `subtitles_en_alternate_casei` | `-ni` 5 Sherlock names | 1,136 | 0.897s | 0.865s | **0.289s** | **3.1×** |
+| `subtitles_en_surrounding_words` | `\w+\s+Holmes\s+\w+` | 483 | 0.590s | 0.606s | **0.291s** | **2.0×** |
+| `subtitles_en_no_literal` | `\w{5}\s+...` (7×, Unicode) | 22 | 2.510s | 1.302s | **0.325s** | **7.7×** |
+| `subtitles_en_no_literal` (ASCII) | `(?-u)\w{5}\s+...` (7×) | 22 | 2.509s | 1.252s | **0.312s** | **8.0×** |
+
+### 6.2 OpenSubtitles Russian — `ru.txt` (1.60 GiB, UTF-8 Cyrillic)
+
+| Benchmark | Pattern | Lines | `rg 16.0.0` | `ggrep -j1` (1 core) | `ggrep` (all cores) | vs `rg` |
+|---|---|---:|---:|---:|---:|---:|
+| `subtitles_ru_literal` | `Шерлок Холмс` | 583 | 0.574s | 0.597s | **0.299s** | **1.9×** |
+| `subtitles_ru_literal` (`-n`) | `Шерлок Холмс` | 583 | 0.612s | 0.624s | **0.306s** | **2.0×** |
+| `subtitles_ru_literal_casei` | `-i 'Шерлок Холмс'` | 604 | 0.751s | 0.706s | **0.288s** | **2.6×** |
+| `subtitles_ru_literal_casei` (`-n`) | `-ni 'Шерлок Холмс'` | 604 | 0.789s | 0.744s | **0.302s** | **2.6×** |
+| `subtitles_ru_literal_word` | `-nw 'Шерлок Холмс'` | 579 | 0.624s | 0.624s | **0.309s** | **2.0×** |
+| `subtitles_ru_alternate` | 5 Cyrillic names | 691 | 0.799s | 0.740s | **0.290s** | **2.8×** |
+| `subtitles_ru_alternate` (`-n`) | 5 Cyrillic names | 691 | 0.836s | 0.784s | **0.300s** | **2.8×** |
+| `subtitles_ru_surrounding_words` | `\w+\s+Холмс\s+\w+` | 278 | 0.634s | 0.630s | **0.302s** | **2.1×** |
+| `subtitles_ru_alternate_casei` | `-ni` 5 Cyrillic names | 735 | 1.534s | 0.755s | **0.311s** | **4.9×** |
+| `subtitles_ru_no_literal` | `\w{5}\s+...` (7×, Unicode) | 41 | 2.615s | 2.182s | **0.381s** | **6.9×** |
+
+On Windows, single-file mmap scans for both `rg` and `ggrep` include ~0.25–0.55s of NT page-table setup/teardown overhead on 1.5–1.6 GiB files. With intra-file parallelism, `ggrep` beats `rg 16.0.0` across all 21 English and Russian benchmarks (**1.9×–8.0×**), and even on a single core (`-j1`) beats `rg` on case-insensitive literals, Cyrillic alternations (~2.0× on `ru_alternate_casei`), and literal-free regexes (~1.9–2.0× on English `no_literal`).
+
+### 6.3 Linux Kernel Tree — `BurntSushi/linux` (79,350 files on NTFS)
+
+> Extracted via `git archive` skipping the 3 Windows reserved device names (`drivers/gpu/drm/nouveau/nvkm/subdev/i2c/aux.c`, `aux.h`, `include/soc/arc/aux.h`) and symlinks; `rg --files` and `gg --files` both report **79,350** files identically.
+
+Without cache, `ggrep` beats `rg 16.0.0` on all 13 benchmarks (**1.13×–1.37×**). With batched per-directory `ReadDir` `RefreshStrict` (~**58.9 ms** for 79,350 files + 5,130 dirs on NTFS — down from `344.9 ms` with per-file `lstat`, beating macOS APFS `61–79 ms`), **`ggrep --cache` beats `rg 16.0.0` on all 13/13 benchmarks** (**3.67×–5.09×** on queries with ≥ 3-byte literals, **1.02×–1.21×** even on non-pruned queries).
+
+| Index Metric (`BurntSushi/linux`, `v2`, Windows `mmap`) | Measured |
+|---|---|
+| **Build Time** (`--cache-rebuild`, warm OS cache) | **5.39s** (79,350 files) |
+| **On-Disk Index Size** (`.g*.idx`, `0600`) | **146.9 MiB** (153,995,688 bytes; 241,826 trigrams) |
+| **`Open` (`MapViewOfFile` + snapshot)** | **1.13 ms** (~8 KB/open alloc; zero heap copy) |
+| **`Refresh(strict)`** (5,130 dirs batched `ReadDir` covering 79,350 files, NTFS) | **58.9 ms** *(down from 344.9 ms per-file `lstat`)* |
+| **In-process `RefreshManual` search (`acpi_suspend_lowlevel`)** | **1.35 ms** (14 matches) |
+
+| Benchmark | Pattern | Lines | `rg 16.0.0` | `ggrep` | `ggrep --cache` | Speedup (uncached / cached) |
+|---|---|---:|---:|---:|---:|---:|
+| `linux_literal_default` | `PM_RESUME` | 39 | 0.573s | 0.506s | **0.119s** | **1.13×** / **4.82×** |
+| `linux_literal` | `-n PM_RESUME` | 39 | 0.577s | 0.499s | **0.115s** | **1.16×** / **5.02×** |
+| `linux_literal_casei` | `-ni PM_RESUME` | 536 | 0.576s | 0.499s | **0.118s** | **1.15×** / **4.88×** |
+| `linux_re_literal_suffix` | `[A-Z]+_RESUME` | 2,160 | 0.576s | 0.505s | **0.157s** | **1.14×** / **3.67×** |
+| `linux_word` | `-nw PM_RESUME` | 9 | 0.575s | 0.499s | **0.113s** | **1.15×** / **5.09×** |
+| `linux_unicode_greek` | `\p{Greek}` | 105 | 0.682s | **0.502s** | 0.566s | **1.36×** / **1.20×** |
+| `linux_unicode_greek_casei` | `-i \p{Greek}` | 245 | 0.684s | **0.499s** | 0.566s | **1.37×** / **1.21×** |
+| `linux_unicode_word` (Unicode) | `\wAh` | 247 | 0.573s | **0.497s** | 0.563s | **1.15×** / **1.02×** |
+| `linux_unicode_word` (ASCII) | `(?-u)\wAh` | 233 | 0.576s | **0.499s** | 0.563s | **1.15×** / **1.02×** |
+| `linux_no_literal` (Unicode) | `\w{5}\s+...` (5×) | 721 | 0.686s | **0.575s** | 0.603s | **1.19×** / **1.14×** |
+| `linux_no_literal` (ASCII) | `(?-u)\w{5}\s+...` (5×) | 720 | 0.680s | **0.513s** | 0.587s | **1.33×** / **1.16×** |
+| `linux_alternates` | 4 PCI literal alternates | 140 | 0.574s | 0.501s | **0.139s** | **1.15×** / **4.13×** |
+| `linux_alternates_casei` | `-i` 4 PCI alternates | 241 | 0.587s | 0.498s | **0.132s** | **1.18×** / **4.45×** |
+
+### 6.4 `github.com/ironpark/ggrep/regexp` vs Go Regex Ecosystem (runtime AVX-512, 1 core)
+
+Same workloads and library versions as Section 4, run on Windows 11 / Threadripper PRO 7965WX (`-benchtime=250ms`). Throughput in **MB/s** (higher is better):
+
+| # | Workload (Pattern) | **`ggrep/regexp`** | `coregex` | `go-re2` | `grafana` | `stdlib` | `regexp2` | vs Best Other |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| 1 | `Match` literal (`Sherlock Holmes`) | **105,862** | 54,348 | 6,089 | 101,745 | 101,057 | 799 | **~1.0×** (`grafana`) |
+| 2 | `Match` case-insensitive (`(?i)Sherlock Holmes`) | **54,754** | 15,338 | 502 | 52 | 52 | 778 | **3.57×** (`coregex`) |
+| 3 | `FindIndex` alternation (`PANIC\|FATAL\|ERROR\|CRASH`) | **27,883** | 15,267 | 535 | 27 | 25 | 162 | **1.83×** (`coregex`) |
+| 4 | `FindIndex` prefixed regex (`func [A-Za-z_]+\(`) | **105,123** | 78,446 | 6,205 | 99,107 | 98,894 | 681 | **1.06×** (`grafana`) |
+| 5 | `FindIndex` inner literal (`[A-Za-z]+ Holmes`) | **67,509** | 2,345 | 530 | 55 | 54 | 19 | **28.8×** (`coregex`) |
+| 6 | `Match` literal-free single-line (`[A-Z]{5} [a-z]{4} [A-Za-z]{16}`) | **1,852** | 668 | 498 | 74 | 76 | 137 | **2.77×** (`coregex`) |
+| 7 | `Match` literal-free `\s+` (`\w{5}\s+\w{5}\s+\w{5}\s+\w{5}`) | **1,024** | 295 | 505 | 31 | 30 | 22 | **2.03×** (`go-re2`) |
+| 8 | `FindSubmatch` log parse (`ERROR func ([A-Za-z_]+)\(([^)]+)\)`) | **94,350** | 61 | 513 | 93,914 | 94,623 | 855 | **~1.0×** (`stdlib`) |
+| 9 | `FindAllIndex` dense 1,100 hits (`[0-9]+\.[0-9]+ms`) | **1,679** | 1,036 | 270 | 52 | 64 | — | **1.62×** (`coregex`) |
+| 10 | `ReplaceAllString` 1,100 repls (`user=[a-z]+`) | **1,659** | 167 | 102 | 84 | 83 | — | **9.93×** (`coregex`) |
+
+### 6.5 Single-Core SIMD & Lazy DFA Microbenchmarks (1 MB buffer, runtime AVX-512)
+
+| Kernel | Throughput | vs AVX2 / stdlib |
+|---|---|---|
+| `IndexByte` (AVX-512 ZMM, 128B unroll) | **145.3 GB/s** | +19.0% (vs stdlib 125.5 GB/s) |
+| `CountByte` (AVX-512 ZMM + `POPCNTQ`) | **135.5 GB/s** | +52.6% (vs stdlib 88.8 GB/s) |
+| `PrefilterRegex` (`func [A-Za-z_]+\(`) | **71.0 GB/s** | +33.0% (vs AVX2 53.4 GB/s) |
+| `Memmem` (two-rare-bytes AVX-512) | **67.5 GB/s** | +65.9% (vs AVX2 40.7 GB/s) |
+| `MemmemCaseFold` (ASCII `-i` AVX-512) | **55.5 GB/s** | +35.7% (vs AVX2 40.9 GB/s) |
+| `Teddy` (3-byte multi-pattern AVX-512) | **28.6 GB/s** | +19.2% (vs AVX2 24.0 GB/s) |
+| `LazyDFA` (`\w{5}\s+...`, ASCII / Unicode) | **1.93 GB/s / 1.91 GB/s** | (~59× Go `regexp` ASCII `32.5 MB/s`) |
 
 ---
 
