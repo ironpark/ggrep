@@ -16,6 +16,9 @@ type Options struct {
 	Paths       []string
 	InputFiles  []string
 	InputFiles0 []string
+	// StdinConsumed is set when -f - or --in - read stdin, so it must not
+	// also be searched when no path is given.
+	StdinConsumed bool
 
 	// Search options
 	FixedStrings    bool
@@ -232,6 +235,9 @@ func ParseArgs(argv []string) (Options, error) {
 
 	// Load patterns from -f files
 	for _, pf := range opts.PatternFiles {
+		if pf == "-" {
+			opts.StdinConsumed = true
+		}
 		pats, err := readPatternFile(pf)
 		if err != nil {
 			return opts, fmt.Errorf("failed to read pattern file %s: %w", pf, err)
@@ -258,6 +264,9 @@ func ParseArgs(argv []string) (Options, error) {
 
 	// Append paths from --in / --in0
 	for _, inPath := range opts.InputFiles {
+		if inPath == "-" {
+			opts.StdinConsumed = true
+		}
 		ps, err := readPatternFile(inPath)
 		if err != nil {
 			return opts, err

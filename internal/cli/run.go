@@ -76,7 +76,6 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	defer outBuf.Flush()
 
 	isOutTTY := isTTY(stdout)
-	isInTTY := isTTY(stdin)
 
 	// Handle --files mode (list files that would be searched)
 	if opts.Files {
@@ -136,11 +135,8 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "DEBUG: backend=%s strategy=%s threads=%d\n", simdsearch.SIMDBackend, m.StrategyName(), threads)
 	}
 
-	// Decide whether we are reading from stdin (no paths given and stdin is piped, or explicit "-")
-	readStdin := false
-	if len(opts.Paths) == 0 && !isInTTY && stdin != nil {
-		readStdin = true
-	}
+	// With no paths, search stdin if it looks like real input; otherwise search ".".
+	readStdin := len(opts.Paths) == 0 && !opts.StdinConsumed && isReadableStdin(stdin)
 
 	// Resolve ripgrep-compatible output defaults
 	pCfg := buildPrinterConfig(opts, m, isOutTTY, readStdin)
@@ -361,6 +357,30 @@ func isTTY(v any) bool {
 		return false
 	}
 	return (fi.Mode() & os.ModeCharDevice) != 0
+}
+
+// isReadableStdin mirrors ripgrep's heuristic for searching stdin when no path is
+// given: stdin must be a regular file, a FIFO or a socket. A terminal, /dev/null or
+// another device, a directory or a closed descriptor means "search the current
+// directory" instead. Readers that are not files (embedding, tests) count as input.
+//
+// Like ripgrep, this cannot tell a pipe that will never be written or closed (as some
+// process launchers leave behind) from a slow producer, so such a pipe is still read;
+// pass a path or redirect stdin from /dev/null in that case.
+func isReadableStdin(r io.Reader) bool {
+	if r == nil {
+		return false
+	}
+	f, ok := r.(*os.File)
+	if !ok {
+		return true
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	m := fi.Mode()
+	return m.IsRegular() || m&os.ModeNamedPipe != 0 || m&os.ModeSocket != 0
 }
 
 func isRegularFile(path string) bool {
