@@ -1,4 +1,7 @@
-# ggrep
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/header.svg#still">
+  <img src="docs/assets/header.svg" alt="ggrep — Go fast. Grep faster.">
+</picture>
 
 **ggrep** (`gg`) is a fast, SIMD-accelerated drop-in replacement for [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`), built with **Go 1.27+ `GOEXPERIMENT=simd`** (`simd` & `simd/archsimd`).
 

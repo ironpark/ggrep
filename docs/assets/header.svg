@@ -1,0 +1,132 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="960" height="200" viewBox="0 0 960 200" role="img" aria-labelledby="title desc">
+  <title id="title">ggrep — Go fast. Grep faster.</title>
+  <desc id="desc">Source files spin away after hitting the vibrating GG logo as speed lines trail behind it.</desc>
+  <style>
+    svg { color: #161b22; fill: currentColor; }
+    @media (prefers-color-scheme: dark) {
+      svg { color: #f0f6fc; }
+    }
+    #still:target, #still:target * { animation: none; }
+    @keyframes stretch {
+      0%, 100% { transform: scaleX(.82); }
+      34% { transform: scaleX(1.1); }
+      72% { transform: scaleX(.95); }
+    }
+    @keyframes rush {
+      from { transform: translateX(0); opacity: 0; }
+      15%, 55% { opacity: 1; }
+      to { transform: translateX(-96px); opacity: 0; }
+    }
+    @keyframes shake {
+      0%, 100% { transform: translate(-1px, .4px) rotate(-.1deg); }
+      9%  { transform: translate(.5px, -1.4px) rotate(.14deg); }
+      18% { transform: translate(1.6px, .8px) rotate(.04deg); }
+      26% { transform: translate(-.6px, -.5px) rotate(-.16deg); }
+      38% { transform: translate(1px, 1.5px) rotate(.12deg); }
+      46% { transform: translate(-1.8px, -.4px) rotate(.18deg); }
+      57% { transform: translate(.4px, .8px) rotate(-.08deg); }
+      65% { transform: translate(-.7px, -1.6px) rotate(.06deg); }
+      76% { transform: translate(1.3px, .3px) rotate(-.18deg); }
+      84% { transform: translate(-.4px, 1.2px) rotate(.08deg); }
+      93% { transform: translate(.8px, -.8px) rotate(.16deg); }
+    }
+    .file, .impact { opacity: 0; }
+    .file { transform-box: fill-box; transform-origin: center; }
+    .upper { transform: translate(506px, 60px); --mid: 115px, -33px; --exit: 206px, -108px; --spin: -1turn; }
+    .lower { transform: translate(488px, 118px); --mid: 52px, 45px; --exit: 80px, 138px; --spin: 1turn; }
+    @keyframes bounce {
+      0% { transform: translateX(480px); opacity: 1; }
+      5% { transform: translate(0, 0) rotate(0turn) scale(1); opacity: 1; }
+      8.5% { transform: translate(var(--mid)) rotate(var(--spin)) scale(.72); opacity: 1; }
+      12%, 100% { transform: translate(var(--exit)) rotate(calc(2 * var(--spin))) scale(.48); opacity: 0; }
+    }
+    @keyframes burst {
+      0%, 4.95%, 7.5%, 100% { opacity: 0; }
+      5% { opacity: 1; transform: scale(.85); }
+      7.5% { transform: scale(1.35); }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .file { animation: bounce 6.4s linear var(--delay) infinite; }
+      .impact { animation: burst 6.4s linear var(--delay) infinite; }
+      .camera { transform-origin: 364px 100px; animation: shake .83s linear infinite; }
+      .trail { animation: stretch .38s linear infinite; }
+      .dash { animation: rush .36s linear infinite; }
+      .middle { animation-delay: -.23s; }
+      .bottom { animation-delay: -.11s; }
+    }
+  </style>
+  <defs>
+    <path id="g" d="M26 0H124L117 29H38L33 34V77L38 82H89V69H59V49H124V89L103 110H20L0 90V25Z"/>
+    <g id="page" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+      <path d="M1 -13H14L21 -6V13H1Z M14 -13V-6H21"/>
+      <path d="M6 0H16M6 5H13"/>
+    </g>
+    <path id="rays" d="M-2 -19L-6 -38L-10 -36Z M9 -17L24 -31L20 -34Z M-3 19L-9 37L-5 38Z M9 17L20 34L24 31Z"/>
+  </defs>
+  <g id="still" class="camera">
+    <g transform="translate(364 100) skewX(-16) translate(-129 -55)">
+      <use xlink:href="#g"/>
+      <use xlink:href="#g" x="134"/>
+      <g transform="scale(.7 1)">
+        <path class="trail" d="M-106 24L-12 19V29Z"/>
+        <path class="trail middle" d="M-154 55L-12 49V61Z"/>
+        <path class="trail bottom" d="M-82 86L-12 81V91Z"/>
+        <path class="dash" d="M-156 24L-120 22V26Z"/>
+        <path class="dash middle" d="M-230 55L-172 52V58Z"/>
+        <path class="dash bottom" d="M-131 86L-96 84V88Z"/>
+      </g>
+    </g>
+    <!-- Each file and its impact share a clock and a contact point on the G. -->
+    <g font-family="ui-monospace, Menlo, Consolas, monospace" font-size="20" font-weight="600">
+      <g class="upper" style="--delay: -0.16s">
+        <g class="file"><use xlink:href="#page"/><text x="31" y="7">main.go</text></g>
+        <use class="impact" xlink:href="#rays"/>
+      </g>
+      <g class="lower" style="--delay: 0.64s">
+        <g class="file"><use xlink:href="#page"/><text x="31" y="7">app.py</text></g>
+        <use class="impact" xlink:href="#rays"/>
+      </g>
+      <!-- Two files, 140 ms apart. -->
+      <g class="upper" style="--delay: 1.44s">
+        <g class="file"><use xlink:href="#page"/><text x="31" y="7">lib.rs</text></g>
+        <use class="impact" xlink:href="#rays"/>
+      </g>
+      <g class="lower" style="--delay: 1.58s">
+        <g class="file"><use xlink:href="#page"/><text x="31" y="7">util.c</text></g>
+        <use class="impact" xlink:href="#rays"/>
+      </g>
+      <g class="upper" style="--delay: 2.24s">
+        <g class="file"><use xlink:href="#page"/><text x="31" y="7">index.ts</text></g>
+        <use class="impact" xlink:href="#rays"/>
+      </g>
+      <g class="lower" style="--delay: 3.04s">
+        <g class="file"><use xlink:href="#page"/><text x="31" y="7">api.rb</text></g>
+        <use class="impact" xlink:href="#rays"/>
+      </g>
+      <g class="upper" style="--delay: 3.84s">
+        <g class="file"><use xlink:href="#page"/><text x="31" y="7">view.js</text></g>
+        <use class="impact" xlink:href="#rays"/>
+      </g>
+      <!-- Three files, 140 ms apart. -->
+      <g class="lower" style="--delay: 4.64s">
+        <g class="file"><use xlink:href="#page"/><text x="31" y="7">cli.go</text></g>
+        <use class="impact" xlink:href="#rays"/>
+      </g>
+      <g class="upper" style="--delay: 4.78s">
+        <g class="file"><use xlink:href="#page"/><text x="31" y="7">io.rs</text></g>
+        <use class="impact" xlink:href="#rays"/>
+      </g>
+      <g class="lower" style="--delay: 4.92s">
+        <g class="file"><use xlink:href="#page"/><text x="31" y="7">db.py</text></g>
+        <use class="impact" xlink:href="#rays"/>
+      </g>
+      <g class="upper" style="--delay: 5.44s">
+        <g class="file"><use xlink:href="#page"/><text x="31" y="7">run.sh</text></g>
+        <use class="impact" xlink:href="#rays"/>
+      </g>
+    </g>
+  </g>
+  <text x="930" y="173" text-anchor="end" font-family="Helvetica Neue, Arial, sans-serif"
+        font-size="30" font-weight="700" letter-spacing="-1">Go fast. Grep faster.</text>
+</svg>
