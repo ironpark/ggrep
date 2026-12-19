@@ -13,7 +13,7 @@
   - **Vectorized `IndexByte` / `IndexByte2` / `IndexByte3` / `LastIndexByte` / `CountByte` / `IndexRange` / `IndexNonASCII` / `ASCIISet`** (~110+ GB/s single-core)
 - **AST-Driven Regex Optimizer + Pure-Go Byte-Level Lazy DFA (`internal/matcher`, `internal/dfa`)**:
   - Analyzes regexes via `regexp/syntax`: bypasses Go's `regexp` engine completely for pure literals (ASCII & UTF-8), literal alternations, and Unicode case-folded literals/alternations; automatically extracts prefix literals, required inner literals, alternation prefix sets, ASCII byte classes, or non-ASCII UTF-8 prefilters (`\p{Greek}`).
-  - Compiles literal-free regexes (including full Unicode `\w`) into a UTF-8 **Byte-Level Lazy DFA** with compressed byte equivalence classes, DAG deduplication, absorbing-sentinel 4× unrolled branchless transitions (~690 MB/s single-core, ~19× faster than Go stdlib `regexp`), and per-worker pooled state caches.
+  - Compiles literal-free regexes (including full Unicode `\w`) into a UTF-8 **Byte-Level Lazy DFA** with compressed byte equivalence classes, DAG deduplication, a class-major transition table whose per-byte dependency chain is a single register-offset load, absorbing-sentinel 4× unrolled transitions, two interleaved scan streams (two line-aligned halves of each 256 KB window advanced in one loop so their load chains overlap; matches still reported in order), and per-worker pooled state caches (~2.1 GB/s single-core, ~55× faster than Go stdlib `regexp`).
   - Supports Rust/ripgrep inline `(?-u)` / `(?u)` flags and Unicode `\w` / `-w` word boundaries.
 - **Intra-File Parallel Search (`internal/searcher`)**:
   - Files ≥ 8 MB are split into line-aligned chunks and searched on all cores, then stitched back in order; output (line numbers, byte offsets, headings, colors, `-o`, `-r`, `--vimgrep`, `-c`, `-l`, `-q`) is byte-identical to a sequential search.
@@ -118,8 +118,8 @@ Every single benchmark produced **100% identical line counts** between `rg` and 
 | `subtitles_en_alternate` (`-n`) | 5 Sherlock names | 1,094 | 0.259s | 0.211s | **0.047s** | **5.5×** |
 | `subtitles_en_alternate_casei` | `-ni` 5 Sherlock names | 1,136 | 0.432s | 0.231s | **0.047s** | **9.2×** |
 | `subtitles_en_surrounding_words` | `\w+\s+Holmes\s+\w+` | 483 | 0.174s | 0.142s | **0.047s** | **3.7×** |
-| `subtitles_en_no_literal` | `\w{5}\s+...` (7×, Unicode) | 22 | 2.087s | 2.565s | **0.139s** | **15.0×** |
-| `subtitles_en_no_literal` (ASCII) | `(?-u)\w{5}\s+...` (7×) | 22 | 1.976s | 2.550s | **0.129s** | **15.3×** |
+| `subtitles_en_no_literal` | `\w{5}\s+...` (7×, Unicode) | 22 | 2.134s | **0.883s** | **0.085s** | **25.1×** |
+| `subtitles_en_no_literal` (ASCII) | `(?-u)\w{5}\s+...` (7×) | 22 | 2.024s | **0.862s** | **0.074s** | **27.4×** |
 
 #### 2. OpenSubtitles Russian — `ru.txt` (1.6 GB, UTF-8 Cyrillic)
 
@@ -134,9 +134,9 @@ Every single benchmark produced **100% identical line counts** between `rg` and 
 | `subtitles_ru_alternate` (`-n`) | 5 Cyrillic names | 691 | 0.348s | 0.268s | **0.047s** | **7.4×** |
 | `subtitles_ru_surrounding_words` | `\w+\s+Холмс\s+\w+` | 278 | 0.149s | 0.142s | **0.045s** | **3.3×** |
 | `subtitles_ru_alternate_casei` | `-ni` 5 Cyrillic names | 735 | 0.932s | 1.894s | **0.114s** | **8.2×** |
-| `subtitles_ru_no_literal` | `\w{5}\s+...` (7×, Unicode) | 41 | 2.178s | 2.654s | **0.154s** | **14.1×** |
+| `subtitles_ru_no_literal` | `\w{5}\s+...` (7×, Unicode) | 41 | 2.222s | **1.014s** | **0.102s** | **21.8×** |
 
-On a single core `ggrep` is still slower than `rg` on the literal-free (`no_literal`, ~0.8×) and Cyrillic case-insensitive alternation (`ru_alternate_casei`, ~0.5×) cases, and roughly even (~0.9×) on plain literals without `-n`.
+On a single core `ggrep` is ~2.2–2.4× faster than `rg` on the literal-free `no_literal` cases (lazy DFA), still slower on Cyrillic case-insensitive alternation (`ru_alternate_casei`, ~0.5×, Teddy), and roughly even (~0.9×) on plain literals without `-n`.
 
 #### 3. Linux Kernel Tree — `BurntSushi/linux` (79,435 files)
 
@@ -154,7 +154,7 @@ Both tools already use every core here (one file per thread), and both are bound
 | `linux_unicode_word` | `\wAh` (Unicode / ASCII) | 247 / 233 | 0.831s / 0.831s | 0.861s / 0.844s | 0.97× / 0.98× |
 | `linux_alternates` | 4 PCI literal alternates | 140 | 0.817s | 0.848s | 0.96× |
 | `linux_alternates_casei` | `-i` 4 PCI alternates | 241 | 0.848s | **0.848s** | **1.00×** |
-| `linux_no_literal` | `\w{5}\s+...` (Unicode / ASCII) | 721 / 720 | 0.904s / 0.880s | **1.015s / 0.960s** | **0.89× / 0.92×** |
+| `linux_no_literal` | `\w{5}\s+...` (Unicode / ASCII) | 721 / 720 | 0.912s / 0.888s | **0.897s / 0.900s** | **1.02× / 0.99×** |
 
 #### 4. Single-Core SIMD & Lazy DFA Microbenchmarks (1 MB buffer)
 
@@ -166,7 +166,7 @@ Both tools already use every core here (one file per thread), and both are bound
 | `Memmem` (two-rare-bytes SIMD) | **54.5 GB/s** |
 | `MemmemCaseFold` (ASCII `-i` SIMD) | **36.0 GB/s** |
 | `Teddy` (3-byte multi-pattern SIMD) | **14.8 GB/s** |
-| `LazyDFA` (`\w{5}\s+...`, ASCII / Unicode) | **691 MB/s / 689 MB/s** (~19× Go `regexp`) |
+| `LazyDFA` (`\w{5}\s+...`, ASCII / Unicode) | **2.14 GB/s / 2.18 GB/s** (~55× Go `regexp`) |
 
 ## License
 

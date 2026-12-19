@@ -9,26 +9,34 @@ import (
 	"github.com/ironpark/ggrep/internal/simdsearch"
 )
 
-// Special sentinel state IDs are multiples of stride so they can be indexed safely
-// in branchless 4x-unrolled transitions:
-//   row 0 (sid = 0)        = stateUnknown (all entries -> 0)
-//   row 1 (sid = stride)   = stateMatch   (all entries -> stride)
-//   row 2 (sid = 2*stride) = stateDead    (all entries -> 2*stride)
-//   row 3+ (sid >= 3*stride) = normal compiled DFA states (startState = 3*stride)
+// State IDs are byte offsets into a transition-table column: sid = stateIdx * 8.
+// The transition table is class-major: trans[cls*colCap + stateIdx]. For each input
+// byte the column address base + colOff[byte] does not depend on the current state,
+// so it is computed off the critical path, and the state-to-state dependency chain
+// is a single register-offset load per byte (LDR next, [column, sid]).
+//
+// The first three states are absorbing sentinels, so the 4x-unrolled loop can run
+// branch-free and check for them once per 4 bytes:
+//
+//	sid 0  = stateUnknown (transition not computed yet; zeroed memory)
+//	sid 8  = stateMatch
+//	sid 16 = stateDead
+//	sid 24 = startState; real states follow
 const (
 	defaultMaxStates = 4096
+	initialColCap    = 64
+	sidShift         = 3
+
+	stateUnknown uint64 = 0
+	stateMatch   uint64 = 1 << sidShift
+	stateDead    uint64 = 2 << sidShift
+	startState   uint64 = 3 << sidShift
 )
 
 // LazyDFA is an immutable, thread-safe compiled byte-level NFA ready for
 // on-demand Lazy DFA execution via per-worker Cache instances.
 type LazyDFA struct {
 	nfa          *byteNFA
-	stride       uint32
-	strideShift  uint32
-	stateUnknown uint32 // 0
-	stateMatch   uint32 // stride
-	stateDead    uint32 // 2 * stride
-	startState   uint32 // 3 * stride
 	classRep     [256]byte
 	startClosure []uint32
 	cachePool    sync.Pool
@@ -37,9 +45,11 @@ type LazyDFA struct {
 // Cache holds mutable Lazy DFA transition tables for a single worker goroutine (zero lock contention).
 type Cache struct {
 	dfa      *LazyDFA
-	trans    []uint32 // flat table: trans[sid + uint32(cls)]
-	endMatch []bool   // indexed by stateIdx = sid >> strideShift
-	numState uint32   // next free state index (starts at 1; 0 is unused sentinel)
+	trans    []uint64     // class-major: trans[cls*colCap + stateIdx] = next sid
+	colCap   uint32       // states per column; grows by doubling up to defaultMaxStates
+	colOff   [256]uintptr // byte -> byte offset of its class column (cls*colCap*8)
+	endMatch []bool       // indexed by stateIdx
+	numState uint32       // next free state index
 	flushes  int
 
 	// Arena for storing NFA state sets per DFA state
@@ -63,14 +73,6 @@ func Compile(re *syntax.Regexp, lineTerm byte) (*LazyDFA, error) {
 		return nil, err
 	}
 
-	// Compute power-of-2 stride >= max(4, numClasses)
-	stride := uint32(4)
-	shift := uint32(2)
-	for int(stride) < nfa.classes.numClasses {
-		stride <<= 1
-		shift++
-	}
-
 	var rep [256]byte
 	var haveRep [256]bool
 	for b := 0; b < 256; b++ {
@@ -82,14 +84,8 @@ func Compile(re *syntax.Regexp, lineTerm byte) (*LazyDFA, error) {
 	}
 
 	d := &LazyDFA{
-		nfa:          nfa,
-		stride:       stride,
-		strideShift:  shift,
-		stateUnknown: 0,
-		stateMatch:   stride,
-		stateDead:    2 * stride,
-		startState:   3 * stride, // stateIdx = 3
-		classRep:     rep,
+		nfa:      nfa,
+		classRep: rep,
 	}
 	d.startClosure = d.computeStartClosure()
 	d.cachePool.New = func() any {
@@ -135,16 +131,18 @@ func (d *LazyDFA) computeStartClosure() []uint32 {
 func (d *LazyDFA) NewCache() *Cache {
 	c := &Cache{
 		dfa:      d,
-		trans:    make([]uint32, 0, 256*int(d.stride)),
-		endMatch: make([]bool, 0, 256),
+		colCap:   initialColCap,
+		trans:    make([]uint64, d.nfa.classes.numClasses*initialColCap),
+		endMatch: make([]bool, 0, initialColCap),
 		setArena: make([]uint32, 0, 2048),
-		setOffs:  make([]uint32, 0, 256),
-		setLens:  make([]uint32, 0, 256),
-		stateMap: make(map[uint64][]uint32, 256),
+		setOffs:  make([]uint32, 0, initialColCap),
+		setLens:  make([]uint32, 0, initialColCap),
+		stateMap: make(map[uint64][]uint32, initialColCap),
 		seen:     make([]uint32, len(d.nfa.insts)),
 		stack:    make([]uint32, 0, 64),
 		nextSet:  make([]uint32, 0, 64),
 	}
+	c.updateColOff()
 	c.initStart()
 	return c
 }
@@ -159,32 +157,53 @@ func (d *LazyDFA) PutCache(c *Cache) {
 	d.cachePool.Put(c)
 }
 
+func (c *Cache) updateColOff() {
+	cls := &c.dfa.nfa.classes.table
+	for b := range 256 {
+		c.colOff[b] = uintptr(cls[b]) * uintptr(c.colCap) * 8
+	}
+}
+
+// idx returns the trans index of (stateIdx, cls).
+func (c *Cache) idx(stateIdx uint32, cls uint8) int {
+	return int(cls)*int(c.colCap) + int(stateIdx)
+}
+
+// grow doubles the column capacity, copying each class column. Sids are offsets
+// within a column, so stored transitions stay valid.
+func (c *Cache) grow() {
+	oldCap := int(c.colCap)
+	newCap := oldCap * 2
+	numClasses := c.dfa.nfa.classes.numClasses
+	nt := make([]uint64, numClasses*newCap)
+	for cls := range numClasses {
+		copy(nt[cls*newCap:cls*newCap+oldCap], c.trans[cls*oldCap:(cls+1)*oldCap])
+	}
+	c.trans = nt
+	c.colCap = uint32(newCap)
+	c.updateColOff()
+}
+
 func (c *Cache) initStart() {
-	c.trans = c.trans[:0]
+	clear(c.trans)
 	c.endMatch = c.endMatch[:0]
 	c.setArena = c.setArena[:0]
 	c.setOffs = c.setOffs[:0]
 	c.setLens = c.setLens[:0]
 	clear(c.stateMap)
 
-	d := c.dfa
-	stride := int(d.stride)
-
-	// Allocate 3 absorbing sentinel rows (0=unknown, 1=match, 2=dead)
-	// so branchless 4x-unrolled transitions stay trapped in their sentinel row!
-	c.trans = append(c.trans, make([]uint32, 3*stride)...)
-	for k := 0; k < stride; k++ {
-		c.trans[k] = d.stateUnknown
-		c.trans[stride+k] = d.stateMatch
-		c.trans[2*stride+k] = d.stateDead
+	// Absorbing sentinel rows (unknown stays 0 from clear).
+	for cls := range c.dfa.nfa.classes.numClasses {
+		c.trans[c.idx(1, uint8(cls))] = stateMatch
+		c.trans[c.idx(2, uint8(cls))] = stateDead
 	}
 	c.endMatch = append(c.endMatch, false, false, false)
 	c.setOffs = append(c.setOffs, 0, 0, 0)
 	c.setLens = append(c.setLens, 0, 0, 0)
 	c.numState = 3
 
-	// Intern startState as stateIdx = 3 (sid = 3*stride).
-	c.internSet(d.startClosure)
+	// Intern startState as stateIdx = 3.
+	c.internSet(c.dfa.startClosure)
 }
 
 func (c *Cache) reset() {
@@ -201,7 +220,7 @@ func hashU32Slice(s []uint32) uint64 {
 	return h
 }
 
-func (c *Cache) internSet(set []uint32) uint32 {
+func (c *Cache) internSet(set []uint32) uint64 {
 	h := hashU32Slice(set)
 	if cands, ok := c.stateMap[h]; ok {
 		for _, sIdx := range cands {
@@ -217,14 +236,17 @@ func (c *Cache) internSet(set []uint32) uint32 {
 					}
 				}
 				if eq {
-					return sIdx << c.dfa.strideShift
+					return uint64(sIdx) << sidShift
 				}
 			}
 		}
 	}
 
-	if c.numState >= defaultMaxStates {
-		return c.dfa.stateUnknown // signals caller to flush cache
+	if c.numState >= maxStates {
+		return stateUnknown // signals caller to flush cache
+	}
+	if c.numState >= c.colCap {
+		c.grow()
 	}
 
 	sIdx := c.numState
@@ -242,24 +264,8 @@ func (c *Cache) internSet(set []uint32) uint32 {
 	}
 	c.endMatch = append(c.endMatch, em)
 
-	// Grow transition table by stride zeroed entries (stateUnknown = 0)
-	oldLen := len(c.trans)
-	stride := int(c.dfa.stride)
-	if cap(c.trans) < oldLen+stride {
-		newCap := cap(c.trans) * 2
-		if newCap < oldLen+stride {
-			newCap = oldLen + stride
-		}
-		nt := make([]uint32, oldLen+stride, newCap)
-		copy(nt, c.trans)
-		c.trans = nt
-	} else {
-		c.trans = c.trans[:oldLen+stride]
-		clear(c.trans[oldLen:])
-	}
-
 	c.stateMap[h] = append(c.stateMap[h], sIdx)
-	return sIdx << c.dfa.strideShift
+	return uint64(sIdx) << sidShift
 }
 
 func (c *Cache) canReachEndMatch(set []uint32) bool {
@@ -296,22 +302,20 @@ func (c *Cache) canReachEndMatch(set []uint32) bool {
 	return false
 }
 
-// computeTransition lazily computes and caches trans[prevSid + cls].
+// computeTransition lazily computes and caches the transition of prevSid on cls.
 // Returns (nextSid, cacheFlushed).
-func (c *Cache) computeTransition(prevSid uint32, cls uint8) (uint32, bool) {
+func (c *Cache) computeTransition(prevSid uint64, cls uint8) (uint64, bool) {
 	d := c.dfa
 	nfa := d.nfa
-	prevIdx := prevSid >> d.strideShift
+	prevIdx := uint32(prevSid >> sidShift)
 
 	// Line terminator class resets cleanly to startState (or matches immediately if endMatch).
 	if cls == nfa.classes.nlClass {
-		var next uint32
+		next := startState
 		if c.endMatch[prevIdx] {
-			next = d.stateMatch
-		} else {
-			next = d.startState
+			next = stateMatch
 		}
-		c.trans[prevSid+uint32(cls)] = next
+		c.trans[c.idx(prevIdx, cls)] = next
 		return next, false
 	}
 
@@ -353,8 +357,8 @@ func (c *Cache) computeTransition(prevSid uint32, cls uint8) (uint32, bool) {
 		inst := insts[id]
 		switch inst.op {
 		case opMatch:
-			c.trans[prevSid+uint32(cls)] = d.stateMatch
-			return d.stateMatch, false
+			c.trans[c.idx(prevIdx, cls)] = stateMatch
+			return stateMatch, false
 		case opSplit:
 			c.stack = append(c.stack, inst.out, inst.out1)
 		default:
@@ -363,8 +367,8 @@ func (c *Cache) computeTransition(prevSid uint32, cls uint8) (uint32, bool) {
 	}
 
 	if len(c.nextSet) == 0 {
-		c.trans[prevSid+uint32(cls)] = d.stateDead
-		return d.stateDead, false
+		c.trans[c.idx(prevIdx, cls)] = stateDead
+		return stateDead, false
 	}
 
 	// Insertion sort (faster than sort.Slice for typical small NFA state sets)
@@ -380,14 +384,247 @@ func (c *Cache) computeTransition(prevSid uint32, cls uint8) (uint32, bool) {
 	}
 
 	nextSid := c.internSet(ns)
-	if nextSid == d.stateUnknown {
+	if nextSid == stateUnknown {
 		// Cache full: flush and re-intern just the start state; caller will restart current line.
 		c.reset()
-		return d.stateUnknown, true
+		return stateUnknown, true
 	}
 
-	c.trans[prevSid+uint32(cls)] = nextSid
+	// internSet may have grown the table, so index after it.
+	c.trans[c.idx(prevIdx, cls)] = nextSid
 	return nextSid, false
+}
+
+// Interleaved scanning. One DFA scan is bound by load latency: every byte's
+// transition depends on the previous one. FindNextMatchingLine therefore splits the
+// remaining input into windows of two line-aligned halves (A then B) and advances
+// both in the same loop, so the two independent load chains overlap in the CPU.
+// A match in A always wins over one in B, so matches are still found in order.
+var (
+	// pairWindow is the span covered by one A+B window.
+	pairWindow = 256 << 10
+	// pairMinRemaining is the least input worth splitting in two.
+	pairMinRemaining = 16 << 10
+)
+
+// maxStates caps cached DFA states per Cache; a variable so tests can force flushes.
+var maxStates uint32 = defaultMaxStates
+
+// maxFlushes is how many cache flushes one call tolerates before asking the
+// caller to fall back to a backtracking-free regexp.
+const maxFlushes = 4
+
+// stream is one DFA scan position over buf[i:end]; anchor is a known line start <= i.
+type stream struct {
+	i, end, anchor int
+	sid            uint64
+}
+
+type scanStatus uint8
+
+const (
+	scanRunning scanStatus = iota
+	scanMatched
+	scanExhausted
+	scanFallback
+)
+
+// rewind restarts st at the start of its current line, as after a cache flush.
+func (st *stream) rewind(buf []byte, lt byte) {
+	if st.i >= st.end {
+		return
+	}
+	ls := findLineStart(buf, st.anchor, st.i, lt)
+	st.i, st.anchor, st.sid = ls, ls, startState
+}
+
+// slowStep advances st by one byte, computing the transition if needed and handling
+// match and dead states. flushed reports that the cache was reset, which invalidates
+// the sid of every stream; st has not moved in that case.
+func (d *LazyDFA) slowStep(cache *Cache, buf []byte, st *stream) (status scanStatus, ls, le int, flushed bool) {
+	lt := d.nfa.lineTerm
+	b := buf[st.i]
+	cls := d.nfa.classes.table[b]
+	next := cache.trans[cache.idx(uint32(st.sid>>sidShift), cls)]
+	if next == stateUnknown {
+		comp, fl := cache.computeTransition(st.sid, cls)
+		if fl {
+			return scanRunning, 0, 0, true
+		}
+		next = comp
+	}
+	switch {
+	case next >= startState:
+		st.sid = next
+		st.i++
+	case next == stateMatch:
+		ls = findLineStart(buf, st.anchor, st.i, lt)
+		le = st.i
+		if b != lt {
+			le = findLineEnd(buf, st.i, lt)
+		}
+		return scanMatched, ls, le, false
+	default: // stateDead: no match possible on this line; jump to the next one.
+		if nl := simdsearch.IndexByte(buf[st.i:st.end], lt); nl >= 0 {
+			st.i += nl + 1
+		} else {
+			st.i = st.end
+		}
+		st.anchor = st.i
+		st.sid = startState
+	}
+	return scanRunning, 0, 0, false
+}
+
+// finish reports a `$` match on the unterminated last line of buf once st is exhausted.
+func (d *LazyDFA) finish(cache *Cache, buf []byte, st *stream) (scanStatus, int, int) {
+	if st.end == len(buf) && d.nfa.hasEndLine && st.sid >= startState && cache.endMatch[st.sid>>sidShift] {
+		if ls := findLineStart(buf, st.anchor, st.end, d.nfa.lineTerm); ls < st.end {
+			return scanMatched, ls, st.end
+		}
+	}
+	return scanExhausted, 0, 0
+}
+
+// scanOne runs st to its first match or to its end.
+func (d *LazyDFA) scanOne(cache *Cache, buf []byte, st *stream, flushes *int) (scanStatus, int, int) {
+	colOff := &cache.colOff
+	bufBase := unsafe.Pointer(unsafe.SliceData(buf))
+	for {
+		base := unsafe.Pointer(unsafe.SliceData(cache.trans))
+		i, sid, end := st.i, st.sid, st.end
+		// 4x unrolled: column pointers depend only on input bytes, so the serial chain
+		// is one load per byte. Sentinels absorb, so one check per 4 bytes suffices;
+		// on a sentinel the 4 bytes are redone by slowStep.
+		for i+4 <= end {
+			p0 := unsafe.Add(base, colOff[*(*byte)(unsafe.Add(bufBase, i))])
+			p1 := unsafe.Add(base, colOff[*(*byte)(unsafe.Add(bufBase, i+1))])
+			p2 := unsafe.Add(base, colOff[*(*byte)(unsafe.Add(bufBase, i+2))])
+			p3 := unsafe.Add(base, colOff[*(*byte)(unsafe.Add(bufBase, i+3))])
+			s := *(*uint64)(unsafe.Add(p0, sid))
+			s = *(*uint64)(unsafe.Add(p1, s))
+			s = *(*uint64)(unsafe.Add(p2, s))
+			s = *(*uint64)(unsafe.Add(p3, s))
+			if s < startState {
+				break
+			}
+			sid = s
+			i += 4
+		}
+		st.i, st.sid = i, sid
+		if st.i >= st.end {
+			return d.finish(cache, buf, st)
+		}
+		status, ls, le, flushed := d.slowStep(cache, buf, st)
+		if flushed {
+			if *flushes++; *flushes > maxFlushes {
+				return scanFallback, 0, 0
+			}
+			st.rewind(buf, d.nfa.lineTerm)
+			continue
+		}
+		if status == scanMatched {
+			return status, ls, le
+		}
+	}
+}
+
+// scanPair returns the first match in a, else the first match in b, advancing both
+// in one loop while both have input left.
+func (d *LazyDFA) scanPair(cache *Cache, buf []byte, a, b *stream, flushes *int) (scanStatus, int, int) {
+	lt := d.nfa.lineTerm
+	colOff := &cache.colOff
+	bufBase := unsafe.Pointer(unsafe.SliceData(buf))
+
+	onFlush := func() bool {
+		if *flushes++; *flushes > maxFlushes {
+			return false
+		}
+		a.rewind(buf, lt)
+		b.rewind(buf, lt)
+		return true
+	}
+
+	for {
+		base := unsafe.Pointer(unsafe.SliceData(cache.trans))
+		ia, sa, ib, sb := a.i, a.sid, b.i, b.sid
+		for ia+4 <= a.end && ib+4 <= b.end {
+			pa0 := unsafe.Add(base, colOff[*(*byte)(unsafe.Add(bufBase, ia))])
+			pb0 := unsafe.Add(base, colOff[*(*byte)(unsafe.Add(bufBase, ib))])
+			pa1 := unsafe.Add(base, colOff[*(*byte)(unsafe.Add(bufBase, ia+1))])
+			pb1 := unsafe.Add(base, colOff[*(*byte)(unsafe.Add(bufBase, ib+1))])
+			pa2 := unsafe.Add(base, colOff[*(*byte)(unsafe.Add(bufBase, ia+2))])
+			pb2 := unsafe.Add(base, colOff[*(*byte)(unsafe.Add(bufBase, ib+2))])
+			pa3 := unsafe.Add(base, colOff[*(*byte)(unsafe.Add(bufBase, ia+3))])
+			pb3 := unsafe.Add(base, colOff[*(*byte)(unsafe.Add(bufBase, ib+3))])
+			xa := *(*uint64)(unsafe.Add(pa0, sa))
+			xb := *(*uint64)(unsafe.Add(pb0, sb))
+			xa = *(*uint64)(unsafe.Add(pa1, xa))
+			xb = *(*uint64)(unsafe.Add(pb1, xb))
+			xa = *(*uint64)(unsafe.Add(pa2, xa))
+			xb = *(*uint64)(unsafe.Add(pb2, xb))
+			xa = *(*uint64)(unsafe.Add(pa3, xa))
+			xb = *(*uint64)(unsafe.Add(pb3, xb))
+			if xa < startState || xb < startState {
+				// Keep whichever half is still clean; slowStep redoes the other.
+				if xa >= startState {
+					sa, ia = xa, ia+4
+				}
+				if xb >= startState {
+					sb, ib = xb, ib+4
+				}
+				break
+			}
+			sa, ia = xa, ia+4
+			sb, ib = xb, ib+4
+		}
+		a.i, a.sid, b.i, b.sid = ia, sa, ib, sb
+
+		// Slow path for A: up to 4 bytes, which covers the sentinel that stopped the loop.
+		for k := 0; k < 4 && a.i < a.end; k++ {
+			status, ls, le, flushed := d.slowStep(cache, buf, a)
+			if flushed {
+				if !onFlush() {
+					return scanFallback, 0, 0
+				}
+				break
+			}
+			if status == scanMatched {
+				return status, ls, le // earlier than anything in B
+			}
+		}
+		if a.i >= a.end {
+			if status, ls, le := d.finish(cache, buf, a); status == scanMatched {
+				return status, ls, le
+			}
+			return d.scanOne(cache, buf, b, flushes)
+		}
+
+		// Slow path for B.
+		for k := 0; k < 4 && b.i < b.end; k++ {
+			status, ls, le, flushed := d.slowStep(cache, buf, b)
+			if flushed {
+				if !onFlush() {
+					return scanFallback, 0, 0
+				}
+				break
+			}
+			if status == scanMatched {
+				// B has a match; A (earlier) may still have one.
+				if sa, la, ea := d.scanOne(cache, buf, a, flushes); sa != scanExhausted {
+					return sa, la, ea
+				}
+				return status, ls, le
+			}
+		}
+		if b.i >= b.end {
+			bs, bls, ble := d.finish(cache, buf, b)
+			if sa, la, ea := d.scanOne(cache, buf, a, flushes); sa != scanExhausted {
+				return sa, la, ea
+			}
+			return bs, bls, ble
+		}
+	}
 }
 
 // FindNextMatchingLine scans buf starting at line-aligned offset `from` across newlines
@@ -402,118 +639,44 @@ func (d *LazyDFA) FindNextMatchingLine(buf []byte, from int) (lineStart, lineEnd
 	cache := d.GetCache()
 	defer d.PutCache(cache)
 
-	cls := &d.nfa.classes.table
 	lt := d.nfa.lineTerm
-	startSid := d.startState
-	stMatch := d.stateMatch
-	stDead := d.stateDead
-	stUnknown := d.stateUnknown
-
-	trans := cache.trans
-	transBase := unsafe.Pointer(unsafe.SliceData(trans))
-	bufBase := unsafe.Pointer(unsafe.SliceData(buf))
-	sid := startSid
-	i := from
-	lineAnchor := from
-	flushesHere := 0
-
-	for i < n {
-		// 4x unrolled branchless absorbing-sentinel loop:
-		// All 4 class lookups execute in parallel; 1 branch per 4 bytes!
-		for i+4 <= n {
-			prev := sid
-			c0 := uint32(cls[*(*byte)(unsafe.Add(bufBase, i))])
-			c1 := uint32(cls[*(*byte)(unsafe.Add(bufBase, i+1))])
-			c2 := uint32(cls[*(*byte)(unsafe.Add(bufBase, i+2))])
-			c3 := uint32(cls[*(*byte)(unsafe.Add(bufBase, i+3))])
-
-			sid = *(*uint32)(unsafe.Add(transBase, uintptr(sid+c0)*4))
-			sid = *(*uint32)(unsafe.Add(transBase, uintptr(sid+c1)*4))
-			sid = *(*uint32)(unsafe.Add(transBase, uintptr(sid+c2)*4))
-			sid = *(*uint32)(unsafe.Add(transBase, uintptr(sid+c3)*4))
-			if sid < startSid {
-				sid = prev
-				break
+	flushes := 0
+	pos := from
+	for pos < n {
+		var status scanStatus
+		var ls, le, end int
+		if n-pos < pairMinRemaining {
+			end = n
+			st := stream{i: pos, end: end, anchor: pos, sid: startState}
+			status, ls, le = d.scanOne(cache, buf, &st, &flushes)
+		} else {
+			// Window [pos, end) split at a line boundary into A=[pos, mid) and B=[mid, end).
+			end = pos + pairWindow
+			if end >= n {
+				end = n
+			} else if nl := simdsearch.IndexByte(buf[end:], lt); nl >= 0 {
+				end += nl + 1
+			} else {
+				end = n
 			}
-			i += 4
-		}
-		if i >= n {
-			break
-		}
-
-		c := cls[buf[i]]
-		next := trans[sid+uint32(c)]
-		if next >= startSid {
-			sid = next
-			i++
-			continue
-		}
-
-		switch next {
-		case stMatch:
-			// Match triggered at byte i!
-			ls := findLineStart(buf, lineAnchor, i, lt)
-			le := i
-			if buf[i] != lt {
-				le = findLineEnd(buf, i, lt)
+			mid := pos + (end-pos)/2
+			if nl := simdsearch.IndexByte(buf[mid:end], lt); nl >= 0 && mid+nl+1 < end {
+				mid += nl + 1
+				a := stream{i: pos, end: mid, anchor: pos, sid: startState}
+				b := stream{i: mid, end: end, anchor: mid, sid: startState}
+				status, ls, le = d.scanPair(cache, buf, &a, &b, &flushes)
+			} else {
+				st := stream{i: pos, end: end, anchor: pos, sid: startState}
+				status, ls, le = d.scanOne(cache, buf, &st, &flushes)
 			}
+		}
+		switch status {
+		case scanMatched:
 			return ls, le, true, false
-
-		case stDead:
-			// Anchored pattern failed on this line: SIMD-jump straight to next line at 110 GB/s!
-			nl := simdsearch.IndexByte(buf[i:], lt)
-			if nl < 0 {
-				return 0, 0, false, false
-			}
-			i += nl + 1
-			lineAnchor = i
-			sid = startSid
-
-		case stUnknown:
-			comp, flushed := cache.computeTransition(sid, c)
-			trans = cache.trans // refresh slice header and pointer in case trans grew
-			transBase = unsafe.Pointer(unsafe.SliceData(trans))
-			if flushed {
-				flushesHere++
-				if flushesHere > 4 {
-					return 0, 0, false, true
-				}
-				// Rewind to start of current line and continue with fresh cache
-				ls := findLineStart(buf, lineAnchor, i, lt)
-				i = ls
-				lineAnchor = ls
-				sid = startSid
-				continue
-			}
-			if comp == stMatch {
-				ls := findLineStart(buf, lineAnchor, i, lt)
-				le := i
-				if buf[i] != lt {
-					le = findLineEnd(buf, i, lt)
-				}
-				return ls, le, true, false
-			}
-			if comp == stDead {
-				nl := simdsearch.IndexByte(buf[i:], lt)
-				if nl < 0 {
-					return 0, 0, false, false
-				}
-				i += nl + 1
-				lineAnchor = i
-				sid = startSid
-				continue
-			}
-			sid = comp
-			i++
+		case scanFallback:
+			return 0, 0, false, true
 		}
-	}
-
-	// Check end-of-file $ assertion
-	if d.nfa.hasEndLine && sid >= startSid && cache.endMatch[sid>>d.strideShift] {
-		ls := findLineStart(buf, lineAnchor, n, lt)
-		if ls < n {
-			return ls, n, true, false
-		}
+		pos = end
 	}
 	return 0, 0, false, false
 }
