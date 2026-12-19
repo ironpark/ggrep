@@ -39,6 +39,8 @@ type Options struct {
 	UseMmap         *bool
 	StopOnNonMatch  bool
 	SearchZip       bool
+	Pre             string
+	PreGlobs        []string
 	Threads         int
 	Replace         *string
 
@@ -95,6 +97,10 @@ type Options struct {
 	Vimgrep            bool
 	WithFilename       *bool
 	IncludeZero        bool
+	HyperlinkFormat    string
+	HostnameBin        string
+	LineBuffered       bool
+	BlockBuffered      bool
 
 	// Output modes
 	Count             bool
@@ -106,12 +112,14 @@ type Options struct {
 	Stats             bool
 
 	// Logging / Meta
-	Debug      bool
-	NoConfig   bool
-	NoMessages bool
-	TypeList   bool
-	ShowHelp   bool
-	ShowVer    bool
+	Debug        bool
+	NoConfig     bool
+	NoMessages   bool
+	TypeList     bool
+	Generate     string
+	ShowHelp     bool
+	ShowVer      bool
+	ShowPCRE2Ver bool
 
 	// Internal tracking
 	explicitPatterns bool
@@ -246,7 +254,7 @@ func ParseArgs(argv []string) (Options, error) {
 	}
 
 	// Split positionals into PATTERN and PATHs
-	if opts.ShowHelp || opts.ShowVer || opts.TypeList {
+	if opts.ShowHelp || opts.ShowVer || opts.ShowPCRE2Ver || opts.TypeList || opts.Generate != "" {
 		return opts, nil
 	}
 	if opts.Files {
@@ -294,8 +302,16 @@ func applyLongFlag(o *Options, name string, nextVal func() (string, error)) erro
 		o.ShowHelp = true
 	case "version":
 		o.ShowVer = true
+	case "pcre2-version":
+		o.ShowPCRE2Ver = true
 	case "type-list":
 		o.TypeList = true
+	case "generate":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		o.Generate = v
 	case "no-config":
 		o.NoConfig = true
 	case "debug", "trace":
@@ -334,6 +350,20 @@ func applyLongFlag(o *Options, name string, nextVal func() (string, error)) erro
 		o.SearchZip = true
 	case "no-search-zip":
 		o.SearchZip = false
+	case "pre":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		o.Pre = v
+	case "no-pre":
+		o.Pre = ""
+	case "pre-glob":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		o.PreGlobs = append(o.PreGlobs, v)
 
 	// Search
 	case "fixed-strings":
@@ -427,8 +457,9 @@ func applyLongFlag(o *Options, name string, nextVal func() (string, error)) erro
 			return fmt.Errorf("invalid --threads: %q", v)
 		}
 		o.Threads = n
-	case "pcre2", "no-pcre2", "auto-hybrid-regex":
-		// Accepted for drop-in compatibility; ggrep uses its SIMD+RE2 engine.
+	case "pcre2", "no-pcre2", "auto-hybrid-regex", "no-auto-hybrid-regex",
+		"pcre2-unicode", "no-pcre2-unicode", "no-encoding":
+		// Accepted for drop-in compatibility; ggrep uses its SIMD + Lazy DFA + RE2 engine.
 	case "engine", "encoding", "dfa-size-limit", "regex-size-limit":
 		_, err := nextVal()
 		return err
@@ -514,6 +545,8 @@ func applyLongFlag(o *Options, name string, nextVal func() (string, error)) erro
 		o.NoRequireGit = true
 	case "one-file-system":
 		o.OneFileSystem = true
+	case "no-one-file-system":
+		o.OneFileSystem = false
 	case "type":
 		v, err := nextVal()
 		if err != nil {
@@ -639,6 +672,8 @@ func applyLongFlag(o *Options, name string, nextVal func() (string, error)) erro
 		o.MaxColumns = n
 	case "max-columns-preview":
 		o.MaxColumnsPreview = true
+	case "no-max-columns-preview":
+		o.MaxColumnsPreview = false
 	case "null":
 		o.NullAfterPath = true
 	case "only-matching":
@@ -686,6 +721,9 @@ func applyLongFlag(o *Options, name string, nextVal func() (string, error)) erro
 	case "sort-files":
 		o.SortBy = "path"
 		o.SortReverse = false
+	case "no-sort-files":
+		o.SortBy = ""
+		o.SortReverse = false
 	case "trim":
 		o.Trim = true
 	case "no-trim":
@@ -698,8 +736,30 @@ func applyLongFlag(o *Options, name string, nextVal func() (string, error)) erro
 		o.WithFilename = new(false)
 	case "include-zero":
 		o.IncludeZero = true
-	case "line-buffered", "block-buffered":
-		// Accepted for drop-in compatibility
+	case "no-include-zero":
+		o.IncludeZero = false
+	case "hyperlink-format":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		o.HyperlinkFormat = v
+	case "hostname-bin":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		o.HostnameBin = v
+	case "line-buffered":
+		o.LineBuffered = true
+		o.BlockBuffered = false
+	case "no-line-buffered":
+		o.LineBuffered = false
+	case "block-buffered":
+		o.BlockBuffered = true
+		o.LineBuffered = false
+	case "no-block-buffered":
+		o.BlockBuffered = false
 
 	// Output modes
 	case "count":
@@ -712,10 +772,14 @@ func applyLongFlag(o *Options, name string, nextVal func() (string, error)) erro
 		o.FilesWithoutMatch = true
 	case "json":
 		o.JSON = true
+	case "no-json":
+		o.JSON = false
 	case "files":
 		o.Files = true
 	case "stats":
 		o.Stats = true
+	case "no-stats":
+		o.Stats = false
 
 	default:
 		return fmt.Errorf("unrecognized flag --%s", name)

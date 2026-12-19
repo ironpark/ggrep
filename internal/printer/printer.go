@@ -169,6 +169,7 @@ type Config struct {
 	Heading              bool
 	Color                bool
 	Colors               ColorSpec
+	Hyperlink            HyperlinkConfig
 	OnlyMatching         bool
 	NullAfterPath        bool
 	ContextSeparator     string
@@ -182,8 +183,19 @@ type Config struct {
 	LineTerm             byte
 }
 
-// FormatPath writes a file path (with optional ANSI color).
+// FormatPath writes a file path (with optional ANSI color and OSC 8 hyperlink).
 func (c *Config) WritePath(buf *bytes.Buffer, path string) {
+	linked := c.hyperlinkEnabled(path)
+	if linked {
+		c.WriteHyperlinkStart(buf, path, 1, 1)
+	}
+	c.writeColoredPath(buf, path)
+	if linked {
+		c.WriteHyperlinkEnd(buf)
+	}
+}
+
+func (c *Config) writeColoredPath(buf *bytes.Buffer, path string) {
 	if c.Color && c.Colors.Path != "" {
 		buf.WriteString(c.Colors.Path)
 		buf.WriteString(path)
@@ -229,8 +241,16 @@ func (c *Config) WritePrefix(buf *bytes.Buffer, path string, lineNum int, col in
 		}
 	}
 
+	linked := c.hyperlinkEnabled(path)
+
 	if c.WithFilename && !c.Heading && path != "" {
-		c.WritePath(buf, path)
+		if linked {
+			c.WriteHyperlinkStart(buf, path, lineNum, col)
+		}
+		c.writeColoredPath(buf, path)
+		if linked && (!c.LineNumber || c.NullAfterPath) {
+			c.WriteHyperlinkEnd(buf)
+		}
 		if c.NullAfterPath {
 			buf.WriteByte(0)
 		} else {
@@ -239,12 +259,20 @@ func (c *Config) WritePrefix(buf *bytes.Buffer, path string, lineNum int, col in
 	}
 
 	if c.LineNumber {
+		wrapLineOnly := linked && (c.Heading || !c.WithFilename || c.NullAfterPath) && c.Hyperlink.HasLine
+		wrapSpan := linked && c.WithFilename && !c.Heading && !c.NullAfterPath
+		if wrapLineOnly {
+			c.WriteHyperlinkStart(buf, path, lineNum, col)
+		}
 		if c.Color && c.Colors.Line != "" {
 			buf.WriteString(c.Colors.Line)
 			appendInt(buf, lineNum)
 			buf.WriteString(c.Colors.Reset)
 		} else {
 			appendInt(buf, lineNum)
+		}
+		if wrapLineOnly || wrapSpan {
+			c.WriteHyperlinkEnd(buf)
 		}
 		buf.WriteString(sep)
 	}

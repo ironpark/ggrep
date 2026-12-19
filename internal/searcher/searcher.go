@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"os/exec"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -47,6 +49,9 @@ type Config struct {
 	MaxBytes         int64
 	StopOnNonMatch   bool
 	SearchZip        bool
+	Pre              string
+	PreMatcher       func(path string) bool
+	LineBuffered     bool
 	Stats            bool
 	NoMessages       bool
 	OutWriter        io.Writer
@@ -166,7 +171,11 @@ func (s *Searcher) SearchFile(workerID int, diskPath, displayPath string) bool {
 	if workerID < 0 || workerID >= len(s.workers) {
 		workerID = 0
 	}
-	return s.searchFilePlatform(&s.workers[workerID], diskPath, displayPath)
+	w := &s.workers[workerID]
+	if s.cfg.Pre != "" && (s.cfg.PreMatcher == nil || s.cfg.PreMatcher(diskPath)) {
+		return s.searchPreprocessed(w, diskPath, displayPath)
+	}
+	return s.searchFilePlatform(w, diskPath, displayPath)
 }
 
 // SearchFileEntry opens and searches a walker.FileEntry with zero-alloc fast paths.
@@ -174,7 +183,52 @@ func (s *Searcher) SearchFileEntry(workerID int, ent *walker.FileEntry) bool {
 	if workerID < 0 || workerID >= len(s.workers) {
 		workerID = 0
 	}
-	return s.searchFileEntryPlatform(&s.workers[workerID], ent)
+	w := &s.workers[workerID]
+	if s.cfg.Pre != "" {
+		diskPath := ent.DiskPath()
+		if s.cfg.PreMatcher == nil || s.cfg.PreMatcher(diskPath) {
+			return s.searchPreprocessed(w, diskPath, ent.DisplayPath())
+		}
+	}
+	return s.searchFileEntryPlatform(w, ent)
+}
+
+func (s *Searcher) searchPreprocessed(w *workerState, diskPath, displayPath string) bool {
+	cmd := exec.Command(s.cfg.Pre, diskPath)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		if !s.cfg.NoMessages && s.cfg.ErrWriter != nil {
+			fmt.Fprintf(s.cfg.ErrWriter, "ggrep: %s: preprocessor %s: %v\n", displayPath, s.cfg.Pre, err)
+		}
+		return true
+	}
+	var errBuf bytes.Buffer
+	cmd.Stderr = &errBuf
+	if err := cmd.Start(); err != nil {
+		if !s.cfg.NoMessages && s.cfg.ErrWriter != nil {
+			fmt.Fprintf(s.cfg.ErrWriter, "ggrep: %s: preprocessor %s: %v\n", displayPath, s.cfg.Pre, err)
+		}
+		return true
+	}
+	cont := s.searchReaderWithWorker(w, stdout, displayPath)
+	if !cont {
+		// Drain or stop child process cleanly on early exit (e.g. -q).
+		_ = stdout.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return false
+	}
+	if err := cmd.Wait(); err != nil {
+		if !s.cfg.NoMessages && s.cfg.ErrWriter != nil {
+			msg := strings.TrimSpace(errBuf.String())
+			if msg != "" {
+				fmt.Fprintf(s.cfg.ErrWriter, "ggrep: %s: preprocessor %s failed: %s\n", displayPath, s.cfg.Pre, msg)
+			} else {
+				fmt.Fprintf(s.cfg.ErrWriter, "ggrep: %s: preprocessor %s failed: %v\n", displayPath, s.cfg.Pre, err)
+			}
+		}
+	}
+	return true
 }
 
 func (s *Searcher) handleEmptyFile(w *workerState, displayPath string) bool {
@@ -192,10 +246,13 @@ func (s *Searcher) handleEmptyFile(w *workerState, displayPath string) bool {
 
 // SearchReader searches a stream (stdin, pipe, or decompressed stream) in large line-aligned chunks.
 func (s *Searcher) SearchReader(r io.Reader, displayPath string) bool {
+	return s.searchReaderWithWorker(&s.workers[0], r, displayPath)
+}
+
+func (s *Searcher) searchReaderWithWorker(w *workerState, r io.Reader, displayPath string) bool {
 	if s.cfg.MaxBytes > 0 {
 		r = io.LimitReader(r, s.cfg.MaxBytes)
 	}
-	w := &s.workers[0]
 
 	// For multiline, files-with/without-match, or small streams, read whole input (or stream chunks for standard/count).
 	if s.cfg.Matcher.IsMultiline() ||
@@ -1075,6 +1132,11 @@ func (s *Searcher) flushOutput(buf *bytes.Buffer, prependBlankIfNotFirst bool) {
 	n, _ := s.cfg.OutWriter.Write(buf.Bytes())
 	s.stats.BytesPrinted.Add(int64(n))
 	s.hasPrintedAny = true
+	if s.cfg.LineBuffered {
+		if fl, ok := s.cfg.OutWriter.(interface{ Flush() error }); ok {
+			_ = fl.Flush()
+		}
+	}
 	s.outMu.Unlock()
 }
 

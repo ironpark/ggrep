@@ -2,9 +2,11 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"sync"
@@ -49,6 +51,23 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "ggrep %s (%s, Go %s)\n", resolvedVersion(), simdsearch.SIMDBackend, runtime.Version())
 		return 0
 	}
+	if opts.ShowPCRE2Ver {
+		fmt.Fprintln(stderr, "PCRE2 is not available in this build of ggrep (uses linear-time SIMD + Lazy DFA + Go RE2 engine).")
+		return 1
+	}
+	if opts.Generate != "" {
+		if err := generateOutput(opts.Generate, stdout); err != nil {
+			fmt.Fprintf(stderr, "ggrep: %v\n", err)
+			return 2
+		}
+		return 0
+	}
+
+	hyperlinkCfg, err := printer.NewHyperlinkConfig(opts.HyperlinkFormat, opts.HostnameBin)
+	if err != nil {
+		fmt.Fprintf(stderr, "ggrep: %v\n", err)
+		return 2
+	}
 
 	// Build file type registry
 	typeReg := types.NewRegistry()
@@ -92,6 +111,7 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		pCfg := printer.Config{
 			Color:         resolveColor(opts, isOutTTY),
 			Colors:        buildColors(opts),
+			Hyperlink:     hyperlinkCfg,
 			NullAfterPath: opts.NullAfterPath,
 		}
 		sep := opts.PathSeparator
@@ -99,30 +119,37 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			sep = string(os.PathSeparator)
 		}
 		wCfg := buildWalkerConfig(opts, threads, globFilter, typeFilter, stderr)
+		var pathLineBuf bytes.Buffer
 		walker.WalkFast(wCfg, func(_ int, ent *walker.FileEntry) bool {
 			outMu.Lock()
 			found = true
-			if pCfg.Color && pCfg.Colors.Path != "" {
-				outBuf.WriteString(pCfg.Colors.Path)
-			}
-			if ent.Explicit {
-				outBuf.WriteString(ent.DisplayDir)
+			if pCfg.Color && pCfg.Hyperlink.Format != "" {
+				pathLineBuf.Reset()
+				pCfg.WritePathLine(&pathLineBuf, ent.DisplayPath())
+				_, _ = outBuf.Write(pathLineBuf.Bytes())
 			} else {
-				if ent.DisplayDir != "" {
-					outBuf.WriteString(ent.DisplayDir)
-					if !hasSuffixStr(ent.DisplayDir, sep) {
-						outBuf.WriteString(sep)
-					}
+				if pCfg.Color && pCfg.Colors.Path != "" {
+					outBuf.WriteString(pCfg.Colors.Path)
 				}
-				outBuf.Write(ent.NameBytes)
-			}
-			if pCfg.Color && pCfg.Colors.Path != "" {
-				outBuf.WriteString(pCfg.Colors.Reset)
-			}
-			if pCfg.NullAfterPath {
-				outBuf.WriteByte(0)
-			} else {
-				outBuf.WriteByte('\n')
+				if ent.Explicit {
+					outBuf.WriteString(ent.DisplayDir)
+				} else {
+					if ent.DisplayDir != "" {
+						outBuf.WriteString(ent.DisplayDir)
+						if !hasSuffixStr(ent.DisplayDir, sep) {
+							outBuf.WriteString(sep)
+						}
+					}
+					outBuf.Write(ent.NameBytes)
+				}
+				if pCfg.Color && pCfg.Colors.Path != "" {
+					outBuf.WriteString(pCfg.Colors.Reset)
+				}
+				if pCfg.NullAfterPath {
+					outBuf.WriteByte(0)
+				} else {
+					outBuf.WriteByte('\n')
+				}
 			}
 			outMu.Unlock()
 			return true
@@ -154,14 +181,30 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	if opts.Debug {
-		fmt.Fprintf(stderr, "DEBUG: backend=%s strategy=%s threads=%d\n", simdsearch.SIMDBackend, m.StrategyName(), threads)
+		fmt.Fprintf(stderr, "DEBUG: backend=%s strategy=%s threads=%d", simdsearch.SIMDBackend, m.StrategyName(), threads)
+		if hyperlinkCfg.Format != "" {
+			fmt.Fprintf(stderr, " hyperlink=%q", hyperlinkCfg.Format)
+		}
+		fmt.Fprintln(stderr)
 	}
 
 	// With no paths, search stdin if it looks like real input; otherwise search ".".
 	readStdin := len(opts.Paths) == 0 && !opts.StdinConsumed && isReadableStdin(stdin)
 
 	// Resolve ripgrep-compatible output defaults
-	pCfg := buildPrinterConfig(opts, m, isOutTTY, readStdin)
+	pCfg := buildPrinterConfig(opts, m, isOutTTY, readStdin, hyperlinkCfg)
+
+	var preMatcher func(string) bool
+	if opts.Pre != "" && len(opts.PreGlobs) > 0 {
+		preGlobFilter := ignore.NewCLIGlobFilter(opts.PreGlobs, nil, nil, opts.GlobCaseInsensitive)
+		if preGlobFilter != nil {
+			preMatcher = func(diskPath string) bool {
+				return preGlobFilter.Match(filepath.ToSlash(diskPath), filepath.Base(diskPath), false) != ignore.Ignored
+			}
+		}
+	}
+
+	lineBuffered := opts.LineBuffered || (isOutTTY && !opts.BlockBuffered)
 
 	// Match ripgrep's mmap heuristic: enable mmap automatically for explicit single-file
 	// searches (zero-copy on huge files), and default to read() into reusable worker
@@ -199,6 +242,9 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		MaxBytes:         opts.MaxBytes,
 		StopOnNonMatch:   opts.StopOnNonMatch,
 		SearchZip:        opts.SearchZip,
+		Pre:              opts.Pre,
+		PreMatcher:       preMatcher,
+		LineBuffered:     lineBuffered,
 		Stats:            opts.Stats,
 		NoMessages:       opts.NoMessages,
 		OutWriter:        outBuf,
@@ -268,7 +314,7 @@ func buildWalkerConfig(opts Options, threads int, globFilter *ignore.CLIGlobFilt
 	}
 }
 
-func buildPrinterConfig(opts Options, m *matcher.Matcher, isOutTTY bool, readStdin bool) printer.Config {
+func buildPrinterConfig(opts Options, m *matcher.Matcher, isOutTTY bool, readStdin bool, hyperlinkCfg printer.HyperlinkConfig) printer.Config {
 	mode := printer.ModeStandard
 	switch {
 	case opts.Quiet:
@@ -342,6 +388,7 @@ func buildPrinterConfig(opts Options, m *matcher.Matcher, isOutTTY bool, readStd
 		Heading:            heading,
 		Color:              color,
 		Colors:             buildColors(opts),
+		Hyperlink:          hyperlinkCfg,
 		OnlyMatching:       opts.OnlyMatching,
 		NullAfterPath:      opts.NullAfterPath,
 		ContextSeparator:   opts.ContextSeparator,
@@ -423,7 +470,7 @@ func hasSuffixStr(s, suffix string) bool {
 	return len(s) >= len(suffix) && s[len(s)-len(suffix):] == suffix
 }
 
-const helpText = `ggrep - hyper-fast SIMD-accelerated drop-in replacement for ripgrep (Go 1.27+ GOEXPERIMENT=simd)
+const helpText = `ggrep - fast SIMD-accelerated drop-in replacement for ripgrep (Go 1.27+ GOEXPERIMENT=simd)
 
 USAGE:
   ggrep [OPTIONS] PATTERN [PATH ...]
@@ -451,6 +498,8 @@ SEARCH OPTIONS:
       --max-bytes=NUM        Limit bytes examined per file
       --mmap / --no-mmap     Enable or disable memory-mapped file I/O
   -z, --search-zip           Search inside gzip/bzip2 compressed files
+      --pre=COMMAND          Run COMMAND on each file and search its stdout
+      --pre-glob=GLOB        Restrict --pre to files matching GLOB
   -j, --threads=NUM          Number of worker threads
 
 FILTER OPTIONS:
@@ -477,6 +526,10 @@ OUTPUT OPTIONS:
       --colors=SPEC          Customize ANSI colors
       --column               Show 1-based column numbers
       --heading / --no-heading
+      --hyperlink-format=FMT Emit OSC 8 terminal hyperlinks (file, vscode, cursor, ...)
+      --hostname-bin=CMD     Command to determine hostname for hyperlinks
+      --line-buffered        Flush output after each chunk/line
+      --block-buffered       Use block buffering for output
   -n, --line-number          Show 1-based line numbers
   -N, --no-line-number       Suppress line numbers
   -M, --max-columns=NUM      Omit lines longer than NUM bytes
@@ -501,6 +554,8 @@ OUTPUT MODES:
       --json                 Print results in ripgrep-compatible JSON Lines
       --files                Print each file that would be searched
       --stats                Print search statistics
+      --generate=KIND        Generate man page or shell completions
+      --pcre2-version        Print PCRE2 availability
   -V, --version              Show version and SIMD backend
   -h, --help                 Show this help
 `

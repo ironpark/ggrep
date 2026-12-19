@@ -4,25 +4,13 @@
 
 ## Highlights
 
-- **Hardware SIMD Search Engine (`internal/simdsearch`)** using Go 1.27's `simd/archsimd`:
-  - **ARM64 NEON** (`Uint8x16`, `LookupOrZero` / `TBL`, `ReduceMax` / `UMAXV`, 4× unrolled 64-byte loops)
-  - **AMD64 AVX2 / SSE** (`Uint8x32`, `PermuteOrZeroGrouped` / `VPSHUFB`, `ToBits` / `VPMOVMSKB`)
-  - **Portable `simd` fallback** for other architectures
-  - **Two-rarest-bytes SIMD `Memmem` & `MemmemCaseFold`** (frequency-ranked byte selection, 36–55 GB/s single-core on Apple Silicon)
-  - **Slim Teddy SIMD Multi-Pattern Matcher** (1-, 2-, and 3-byte nibble lookup tables for up to 64 patterns in 8 buckets, automatic UTF-8 continuation-byte offset selection for multi-byte scripts like Cyrillic/Greek, direct Unicode case-fold verification, and dense-DFA Aho-Corasick fallback for >64 patterns)
-  - **Vectorized `IndexByte` / `IndexByte2` / `IndexByte3` / `LastIndexByte` / `CountByte` / `IndexRange` / `IndexNonASCII` / `ASCIISet`** (~110+ GB/s single-core)
-- **AST-Driven Regex Optimizer + Pure-Go Byte-Level Lazy DFA (`internal/matcher`, `internal/dfa`)**:
-  - Analyzes regexes via `regexp/syntax`: bypasses Go's `regexp` engine completely for pure literals (ASCII & UTF-8), literal alternations, and Unicode case-folded literals/alternations; automatically extracts prefix literals, required inner literals, alternation prefix sets, ASCII byte classes, or non-ASCII UTF-8 prefilters (`\p{Greek}`).
-  - Compiles literal-free regexes (including full Unicode `\w`) into a UTF-8 **Byte-Level Lazy DFA** with compressed byte equivalence classes, DAG deduplication, a class-major transition table whose per-byte dependency chain is a single register-offset load, absorbing-sentinel 4× unrolled transitions, two interleaved scan streams (two line-aligned halves of each 256 KB window advanced in one loop so their load chains overlap; matches still reported in order), and per-worker pooled state caches (~2.1 GB/s single-core, ~55× faster than Go stdlib `regexp`).
-  - Supports Rust/ripgrep inline `(?-u)` / `(?u)` flags and Unicode `\w` / `-w` word boundaries.
-- **Intra-File Parallel Search (`internal/searcher`)**:
-  - Files ≥ 8 MB are split into line-aligned chunks and searched on all cores, then stitched back in order; output (line numbers, byte offsets, headings, colors, `-o`, `-r`, `--vimgrep`, `-c`, `-l`, `-q`) is byte-identical to a sequential search.
-  - ripgrep parallelizes **across** files but searches each file on a single thread, so this is where ggrep pulls ahead on large single files. Context (`-A/-B/-C`), `-v`, `--passthru`, `-m`, `-U` and `--json` still search sequentially; `-j N` also caps the cores used per file.
-- **Zero-Copy File I/O & Parallel Directory Walker (`internal/walker`, `internal/searcher`)**:
-  - Raw Unix `open`/`fstat`/`read`/`mmap`/`close` syscalls with stack-allocated `Stat_t` and per-worker reusable scratch buffers (zero `*os.File` / finalizer allocations per file, zero-copy `mmap` for files ≥ 64 KB)
-  - Full `.gitignore`, `.ignore`, `.rgignore`, `.git/info/exclude`, global gitignore, `--glob`/`-g`/`-G`/`--iglob`, `-t`/`-T` built-in file types, and `-u`/`-uu`/`-uuu` unrestricted modes
-- **Drop-In `ripgrep` CLI & Output Parity (`internal/cli`, `internal/printer`)**:
-  - Supports ripgrep flags, combined short options (`-niF`, `-uu`, `-C3`), TTY-aware auto color/heading/line numbers, `--json` (ripgrep JSON Lines schema), `--vimgrep`, `-A`/`-B`/`-C` context, `-o`, `-r`, `-v`, `-w`, `-x`, `-U`, `-z`, `-c`, `--count-matches`, `-l`, `--files-without-match`, `--files`, `--stats`, `RIPGREP_CONFIG_PATH`, and exact exit codes (`0`/`1`/`2`).
+- **Hardware SIMD Search**: ARM64 NEON, AMD64 AVX2/SSE, and portable SIMD via Go 1.27 `GOEXPERIMENT=simd` (with automatic pure-Go fallback) — two-rare-bytes `Memmem`, Slim Teddy multi-pattern matching, and vectorized byte search.
+- **AST Regex Optimizer & Byte-Level Lazy DFA**: Bypasses Go's `regexp` for literals/alternations, auto-extracts SIMD prefilters, and runs literal-free regexes on a custom pure-Go UTF-8 Lazy DFA (~55× faster than stdlib `regexp`).
+- **Intra-File & Directory Parallelism**: Splits large files (≥ 8 MB) across cores with identical sequential output, paired with a parallel directory walker and low-overhead Unix I/O (`mmap` / `read-first`).
+- **Drop-In `ripgrep` Compatibility**: Supports everyday `rg` flags, `.gitignore`/`.ignore`/`.rgignore`, `-t`/`-g` filters, `--json`, `--vimgrep`, context lines, and exit codes.
+- **Go Library & `io/fs.FS` Support**: Importable `package ggrep` with a concurrent reusable `Engine`, streaming callbacks, and direct search over any `io/fs.FS`.
+
+See [docs/architecture.md](docs/architecture.md) for architecture and implementation details.
 
 ## Requirements
 
@@ -152,10 +140,10 @@ ggrep --debug "func [A-Za-z_]+\("
 
 ### `ripgrep` Compatibility Notes
 
-`ggrep` aims for drop-in parity with `rg` on everyday search, filtering, and output workflows (verified by 38 automated byte-for-byte parity tests against `rg 16.0.0`). Known non-goals / unsupported flags:
+`ggrep` parses all `rg 16.0.0` short (42/42) and long (108/108) flags, including `--pre`/`--pre-glob`, `--hyperlink-format`/`--hostname-bin`, `--line-buffered`, `--generate` (`man` & shell completions), and `--no-*` negations, and is verified by automated byte-for-byte parity tests against `rg 16.0.0`. Known engine differences:
 
-- `-P` / `--pcre2`: accepted for CLI compatibility, but `ggrep` uses its linear-time SIMD + Lazy DFA + Go RE2 engine (PCRE2 lookarounds and backreferences are not supported).
-- `-E` / `--encoding`, `--pre`, `--hyperlink-format`, `--generate`: currently accepted as no-ops or not yet implemented.
+- `-P` / `--pcre2` / `--auto-hybrid-regex`: accepted for CLI compatibility, but `ggrep` always uses its linear-time SIMD + Lazy DFA + Go RE2 engine (PCRE2 lookarounds and backreferences are not supported; `--pcre2-version` reports PCRE2 unavailable).
+- `-E` / `--encoding`: accepted for CLI compatibility; files are searched as UTF-8 / raw bytes.
 
 ## Testing & Official `ripgrep` Benchsuite
 
