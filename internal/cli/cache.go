@@ -67,7 +67,7 @@ func canUseCLICache(opts Options, fsPaths []string, explicit bool) (rootArg stri
 	}
 	absRoot = filepath.Clean(absRoot)
 	if !explicit {
-		if absRoot == string(os.PathSeparator) {
+		if filepath.Dir(absRoot) == absRoot {
 			return "", "refuse-auto-index-root", false
 		}
 		if home, herr := os.UserHomeDir(); herr == nil && absRoot == filepath.Clean(home) {

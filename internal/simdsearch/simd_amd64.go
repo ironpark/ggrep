@@ -3,6 +3,7 @@
 package simdsearch
 
 import (
+	"bytes"
 	"math/bits"
 	"simd/archsimd"
 	"unsafe"
@@ -13,87 +14,12 @@ const (
 	SIMDBackend = "amd64-avx2"
 )
 
-var (
-	hasAVX2   = archsimd.X86.AVX2()
-	hasAVX512 = archsimd.X86.AVX512()
-)
+var hasAVX2 = archsimd.X86.AVX2()
 
 // IndexByte returns the index of the first instance of c in haystack, or -1 if not present.
+// Delegates to stdlib bytes.IndexByte (hand-tuned AVX2/SSE2 assembly with PCALIGN + VPTEST).
 func IndexByte(haystack []byte, c byte) int {
-	n := len(haystack)
-	if n == 0 {
-		return -1
-	}
-	if hasAVX2 && n >= 32 {
-		return indexByteAVX2(haystack, c)
-	}
-	if n >= 16 {
-		return indexByteSSE(haystack, c)
-	}
-	for i := 0; i < n; i++ {
-		if haystack[i] == c {
-			return i
-		}
-	}
-	return -1
-}
-
-func indexByteAVX2(haystack []byte, c byte) int {
-	n := len(haystack)
-	vc := archsimd.BroadcastUint8x32(c)
-	base := unsafe.Pointer(unsafe.SliceData(haystack))
-	i := 0
-
-	for i+64 <= n {
-		v0 := archsimd.LoadUint8x32Array((*[32]byte)(unsafe.Add(base, i)))
-		v1 := archsimd.LoadUint8x32Array((*[32]byte)(unsafe.Add(base, i+32)))
-		m0 := v0.Equal(vc)
-		m1 := v1.Equal(vc)
-		if b0 := m0.ToBits(); b0 != 0 {
-			return i + bits.TrailingZeros32(b0)
-		}
-		if b1 := m1.ToBits(); b1 != 0 {
-			return i + 32 + bits.TrailingZeros32(b1)
-		}
-		i += 64
-	}
-	for i+32 <= n {
-		v := archsimd.LoadUint8x32Array((*[32]byte)(unsafe.Add(base, i)))
-		if b := v.Equal(vc).ToBits(); b != 0 {
-			return i + bits.TrailingZeros32(b)
-		}
-		i += 32
-	}
-	if i < n {
-		tail := n - 32
-		v := archsimd.LoadUint8x32Array((*[32]byte)(unsafe.Add(base, tail)))
-		if b := v.Equal(vc).ToBits(); b != 0 {
-			return tail + bits.TrailingZeros32(b)
-		}
-	}
-	return -1
-}
-
-func indexByteSSE(haystack []byte, c byte) int {
-	n := len(haystack)
-	vc := archsimd.BroadcastUint8x16(c)
-	base := unsafe.Pointer(unsafe.SliceData(haystack))
-	i := 0
-	for i+16 <= n {
-		v := archsimd.LoadUint8x16Array((*[16]byte)(unsafe.Add(base, i)))
-		if b := v.Equal(vc).ToBits(); b != 0 {
-			return i + bits.TrailingZeros16(b)
-		}
-		i += 16
-	}
-	if i < n {
-		tail := n - 16
-		v := archsimd.LoadUint8x16Array((*[16]byte)(unsafe.Add(base, tail)))
-		if b := v.Equal(vc).ToBits(); b != 0 {
-			return tail + bits.TrailingZeros16(b)
-		}
-	}
-	return -1
+	return bytes.IndexByte(haystack, c)
 }
 
 // IndexByte2 returns the index of the first instance of either c1 or c2 in haystack, or -1.
@@ -201,34 +127,9 @@ func LastIndexByte(haystack []byte, c byte) int {
 }
 
 // CountByte counts all occurrences of byte c in haystack.
+// Delegates to stdlib bytes.Count (length-1 fast path invokes hand-tuned AVX2/POPCNT assembly).
 func CountByte(haystack []byte, c byte) int {
-	n := len(haystack)
-	if n == 0 {
-		return 0
-	}
-	total := 0
-	i := 0
-	if hasAVX2 && n >= 32 {
-		vc := archsimd.BroadcastUint8x32(c)
-		base := unsafe.Pointer(unsafe.SliceData(haystack))
-		for i+64 <= n {
-			v0 := archsimd.LoadUint8x32Array((*[32]byte)(unsafe.Add(base, i)))
-			v1 := archsimd.LoadUint8x32Array((*[32]byte)(unsafe.Add(base, i+32)))
-			total += bits.OnesCount32(v0.Equal(vc).ToBits()) + bits.OnesCount32(v1.Equal(vc).ToBits())
-			i += 64
-		}
-		for i+32 <= n {
-			v := archsimd.LoadUint8x32Array((*[32]byte)(unsafe.Add(base, i)))
-			total += bits.OnesCount32(v.Equal(vc).ToBits())
-			i += 32
-		}
-	}
-	for ; i < n; i++ {
-		if haystack[i] == c {
-			total++
-		}
-	}
-	return total
+	return bytes.Count(haystack, []byte{c})
 }
 
 // IndexRange returns the first index of a byte in [lo, hi] (inclusive), or -1.

@@ -256,10 +256,7 @@ func WalkFast(cfg Config, visit func(workerID int, ent *FileEntry) bool) {
 		if implicitDot && p == "." {
 			dispRoot = ""
 		} else {
-			dispRoot = strings.TrimRight(p, string(filepath.Separator))
-			if dispRoot == "" && strings.HasPrefix(p, string(filepath.Separator)) {
-				dispRoot = string(filepath.Separator)
-			}
+			dispRoot = trimDisplayRoot(p)
 		}
 
 		scope, inGit := buildParentScope(p, baseScope, cfg)
@@ -611,6 +608,17 @@ func buildParentScope(startDir string, base *ignore.Scope, cfg Config) (*ignore.
 		}
 	}
 	return scope, inGit
+}
+
+func trimDisplayRoot(p string) string {
+	trimmed := strings.TrimRight(p, string(filepath.Separator))
+	if trimmed == "" && strings.HasPrefix(p, string(filepath.Separator)) {
+		return string(filepath.Separator)
+	}
+	if vol := filepath.VolumeName(p); vol != "" && trimmed == vol && strings.HasPrefix(p[len(vol):], string(filepath.Separator)) {
+		return vol + string(filepath.Separator)
+	}
+	return trimmed
 }
 
 func joinFast(dir, name string) string {
