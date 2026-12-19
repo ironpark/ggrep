@@ -77,6 +77,48 @@ func canUseCLICache(opts Options, fsPaths []string, explicit bool) (rootArg stri
 	return root, "", true
 }
 
+// clearCache removes ggrep index files (.idx, .idx.lock, .ggrep-idx-*.tmp) from cacheDir
+// (or index.DefaultCacheDir() when empty). Leaves unrelated files untouched.
+func clearCache(cacheDir string) (removed int, bytesFreed int64, dir string, err error) {
+	dir = cacheDir
+	if dir == "" {
+		dir, err = index.DefaultCacheDir()
+		if err != nil {
+			return 0, 0, "", err
+		}
+	}
+	ents, rerr := os.ReadDir(dir)
+	if rerr != nil {
+		if os.IsNotExist(rerr) {
+			return 0, 0, dir, nil
+		}
+		return 0, 0, dir, rerr
+	}
+	for _, e := range ents {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		isCacheFile := strings.HasSuffix(name, ".idx") ||
+			strings.HasSuffix(name, ".idx.lock") ||
+			(strings.HasPrefix(name, ".ggrep-idx-") && strings.HasSuffix(name, ".tmp"))
+		if !isCacheFile {
+			continue
+		}
+		p := filepath.Join(dir, name)
+		var sz int64
+		if fi, ierr := e.Info(); ierr == nil {
+			sz = fi.Size()
+		}
+		if rmErr := os.Remove(p); rmErr != nil && !os.IsNotExist(rmErr) {
+			return removed, bytesFreed, dir, rmErr
+		}
+		removed++
+		bytesFreed += sz
+	}
+	return removed, bytesFreed, dir, nil
+}
+
 // trySearchWithIndex attempts to satisfy a CLI directory search using the persistent
 // mmap trigram index. Returns true if the search was handled, or false to fall back
 // transparently to walker.WalkFast.

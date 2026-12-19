@@ -62,6 +62,15 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
+	if opts.CacheClear {
+		removed, freed, dir, err := clearCache(opts.CacheDir)
+		if err != nil {
+			fmt.Fprintf(stderr, "ggrep: cache-clear %s: %v\n", dir, err)
+			return 2
+		}
+		fmt.Fprintf(stdout, "cleared %d cache file(s) (%d bytes) from %s\n", removed, freed, dir)
+		return 0
+	}
 
 	hyperlinkCfg, err := printer.NewHyperlinkConfig(opts.HyperlinkFormat, opts.HostnameBin)
 	if err != nil {
@@ -559,6 +568,7 @@ OUTPUT MODES:
       --cache / --no-cache   Enable/disable persistent mmap trigram index cache
       --cache-dir=PATH       Override index cache directory
       --cache-rebuild        Force full index rebuild
+      --cache-clear          Delete ggrep index cache files from cache directory
       --generate=KIND        Generate man page or shell completions
       --pcre2-version        Print PCRE2 availability
   -V, --version              Show version and SIMD backend

@@ -239,3 +239,57 @@ func TestIndexConcurrentCloseCompactSafety(t *testing.T) {
 		t.Fatalf("expected ErrIndexClosed after Close, got %v", err)
 	}
 }
+
+func TestIndex4GramBloomPruning(t *testing.T) {
+	ctx := context.Background()
+	repo := t.TempDir()
+	cacheDir := t.TempDir()
+
+	// Create a >32 KB file that contains all 3-grams of "pm_resume" scattered separately
+	// ("pm_", "m_r", "_re", "res", "esu", "sum", "ume") so 3-gram matches,
+	// but does NOT contain any 4-gram of "pm_resume" ("pm_r", "m_re", etc.).
+	var fpBuf []byte
+	filler := []byte("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu\n")
+	for len(fpBuf) < 40*1024 {
+		fpBuf = append(fpBuf, filler...)
+	}
+	fpBuf = append(fpBuf, []byte("pm_ m_r _re res esu sum ume\n")...)
+	mustWriteFile(t, filepath.Join(repo, "false_pos.c"), string(fpBuf))
+
+	// Create a >32 KB file with the actual literal "PM_RESUME".
+	var tpBuf []byte
+	for len(tpBuf) < 40*1024 {
+		tpBuf = append(tpBuf, filler...)
+	}
+	tpBuf = append(tpBuf, []byte("void call(void) { PM_RESUME; }\n")...)
+	mustWriteFile(t, filepath.Join(repo, "true_pos.c"), string(tpBuf))
+
+	idx, err := index.Open(ctx, index.OpenConfig{
+		Root:      repo,
+		CacheDir:  cacheDir,
+		ForceRebuild: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idx.Close()
+
+	if err := idx.Verify(ctx); err != nil {
+		t.Fatalf("Verify v2 failed: %v", err)
+	}
+
+	m, err := matcher.Compile(matcher.Config{Patterns: []string{"PM_RESUME"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cands, pruned, err := idx.Candidates(ctx, index.CompileMatcherQuery(m), index.CandidateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pruned {
+		t.Fatal("expected pruned=true")
+	}
+	if !slices.Equal(cands, []string{"true_pos.c"}) {
+		t.Fatalf("expected 4-gram Bloom to prune false_pos.c and keep only [true_pos.c], got %v", cands)
+	}
+}

@@ -1,6 +1,7 @@
 package index
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"iter"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/ironpark/ggrep/internal/walker"
 )
@@ -128,28 +130,24 @@ type liveSnapshot struct {
 	mref           *mappingRef
 	parsed         *parsedIdx
 	overlay        *dirtyOverlay
-	pathToID       map[string]uint32
 	unindexedIDs   []uint32
 	binaryIDs      []uint32
 	specialFoldIDs []uint32
 }
 
 func newLiveSnapshot(gen uint64, mref *mappingRef, p *parsedIdx, ov *dirtyOverlay) (*liveSnapshot, error) {
-	pathToID := make(map[string]uint32, p.hdr.FileCount)
+	// Zero-alloc open: do NOT build a 79k-entry pathToID map or clone any path strings!
+	// Just scan the 32-bit Flags field per entry (~0.3 ms for 79k files).
 	var unindexed, binary, specialFold []uint32
 	for id := range p.hdr.FileCount {
-		rec, err := p.fileRecord(id)
-		if err != nil {
-			return nil, err
-		}
-		pathToID[rec.Path] = id
-		if (rec.Flags & FlagUnindexed) != 0 {
+		flags := p.fileFlags(id)
+		if (flags & FlagUnindexed) != 0 {
 			unindexed = append(unindexed, id)
 		}
-		if (rec.Flags & FlagBinary) != 0 {
+		if (flags & FlagBinary) != 0 {
 			binary = append(binary, id)
 		}
-		if (rec.Flags & FlagSpecialFold) != 0 {
+		if (flags & FlagSpecialFold) != 0 {
 			specialFold = append(specialFold, id)
 		}
 	}
@@ -164,7 +162,6 @@ func newLiveSnapshot(gen uint64, mref *mappingRef, p *parsedIdx, ov *dirtyOverla
 		mref:           mref,
 		parsed:         p,
 		overlay:        ov,
-		pathToID:       pathToID,
 		unindexedIDs:   unindexed,
 		binaryIDs:      binary,
 		specialFoldIDs: specialFold,
@@ -180,13 +177,31 @@ func (s *liveSnapshot) cloneWithOverlay(gen uint64, ov *dirtyOverlay) *liveSnaps
 		mref:           s.mref,
 		parsed:         s.parsed,
 		overlay:        ov,
-		pathToID:       s.pathToID,
 		unindexedIDs:   s.unindexedIDs,
 		binaryIDs:      s.binaryIDs,
 		specialFoldIDs: s.specialFoldIDs,
 	}
 	ns.refs.Store(1)
 	return ns
+}
+
+// tombstonePrefix marks every FileID whose repo-relative path starts with prefix as deleted.
+func (s *liveSnapshot) tombstonePrefix(ov *dirtyOverlay, prefix string) int {
+	n := 0
+	pbPrefix := []byte(prefix)
+	for id := range s.parsed.hdr.FileCount {
+		if len(pbPrefix) == 0 {
+			ov.deletedIDs[id] = struct{}{}
+			n++
+			continue
+		}
+		pb, err := s.parsed.filePathBytes(id)
+		if err == nil && bytes.HasPrefix(pb, pbPrefix) {
+			ov.deletedIDs[id] = struct{}{}
+			n++
+		}
+	}
+	return n
 }
 
 func (s *liveSnapshot) release() {
@@ -490,17 +505,13 @@ func (idx *Index) Invalidate(paths ...string) error {
 		fi, statErr := os.Lstat(disk)
 		if statErr != nil {
 			// Deleted file or directory
-			if id, ok := snap.pathToID[rel]; ok {
+			if id, ok := snap.parsed.lookupFileID(rel); ok {
 				ov.deletedIDs[id] = struct{}{}
 			}
 			delete(ov.dirtyPaths, rel)
 			// Also tombstone any children if rel was a directory
 			prefix := rel + "/"
-			for p, id := range snap.pathToID {
-				if strings.HasPrefix(p, prefix) {
-					ov.deletedIDs[id] = struct{}{}
-				}
-			}
+			snap.tombstonePrefix(ov, prefix)
 			for p := range ov.dirtyPaths {
 				if strings.HasPrefix(p, prefix) {
 					delete(ov.dirtyPaths, p)
@@ -515,11 +526,7 @@ func (idx *Index) Invalidate(paths ...string) error {
 			if rel == "." {
 				prefix = ""
 			}
-			for p, id := range snap.pathToID {
-				if prefix == "" || strings.HasPrefix(p, prefix) {
-					ov.deletedIDs[id] = struct{}{}
-				}
-			}
+			snap.tombstonePrefix(ov, prefix)
 			for p := range ov.dirtyPaths {
 				if prefix == "" || strings.HasPrefix(p, prefix) {
 					delete(ov.dirtyPaths, p)
@@ -536,7 +543,7 @@ func (idx *Index) Invalidate(paths ...string) error {
 		}
 
 		// Single regular file: tombstone existing ID (if any) and mark dirty
-		if id, ok := snap.pathToID[rel]; ok {
+		if id, ok := snap.parsed.lookupFileID(rel); ok {
 			ov.deletedIDs[id] = struct{}{}
 		}
 		ov.dirtyPaths[rel] = struct{}{}
@@ -616,89 +623,122 @@ func (idx *Index) refreshScoped(ctx context.Context, subpaths []string) (Refresh
 		return stats, nil
 	}
 
-	// Normalize optional subpath prefixes for scoped refresh
-	var prefixes []string
+	// Zero-alloc helper matching raw slash-separated relative bytes against optional subpath prefixes
+	var prefixBytes [][]byte
 	for _, sp := range subpaths {
 		if rel, _, inside := idx.normalizeRelPath(sp); inside && rel != "." && rel != "" {
-			prefixes = append(prefixes, rel)
+			prefixBytes = append(prefixBytes, []byte(rel))
 		}
 	}
-	inSubpaths := func(rel string) bool {
-		if len(prefixes) == 0 {
+	inSubpathsBytes := func(rel []byte) bool {
+		if len(prefixBytes) == 0 {
 			return true
 		}
-		for _, pref := range prefixes {
-			if rel == pref || strings.HasPrefix(rel, pref+"/") {
+		for _, pref := range prefixBytes {
+			if len(rel) == len(pref) && bytes.Equal(rel, pref) {
+				return true
+			}
+			if len(rel) > len(pref) && rel[len(pref)] == '/' && bytes.HasPrefix(rel, pref) {
 				return true
 			}
 		}
 		return false
 	}
 
-	// 2. Parallel lstat on DirTable to detect created/deleted/renamed files or new subdirs
-	workers := idx.statWorkers()
-	var dirRecs []dirRec
-	err = withFaultGuard(func() error {
-		dirRecs = make([]dirRec, 0, p.hdr.DirCount)
-		for i := range p.hdr.DirCount {
-			rec, rerr := p.dirRecord(i)
-			if rerr != nil {
-				return rerr
-			}
-			if len(prefixes) == 0 || rec.Path == "." || inSubpaths(rec.Path) {
-				dirRecs = append(dirRecs, rec)
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return stats, err
+	rootBase := idx.absRoot
+	if !strings.HasSuffix(rootBase, string(os.PathSeparator)) {
+		rootBase += string(os.PathSeparator)
 	}
-	stats.DirsChecked = len(dirRecs)
 
+	// 2. Zero-alloc parallel lstat on DirTable (contiguous ranges, reusable pathBuf, stack Stat_t)
+	workers := idx.statWorkers()
+	dirCount := int(p.hdr.DirCount)
 	var dirMu sync.Mutex
 	var changedDirs []string
 	var deletedDirs []string
-	dirJobs := make(chan int, min(len(dirRecs), 512))
-	var dwg sync.WaitGroup
-	for range workers {
-		dwg.Add(1)
-		go func() {
-			defer dwg.Done()
-			for i := range dirJobs {
-				if ctx.Err() != nil {
-					continue
-				}
-				dr := dirRecs[i]
-				disk := idx.absRoot
-				if dr.Path != "." && dr.Path != "" {
-					disk = filepath.Join(idx.absRoot, filepath.FromSlash(dr.Path))
-				}
-				fi, serr := os.Lstat(disk)
-				if serr != nil || !fi.IsDir() {
-					dirMu.Lock()
-					deletedDirs = append(deletedDirs, dr.Path)
-					dirMu.Unlock()
-					continue
-				}
-				m := extractFileMeta(fi)
-				racy := isRacyTimestamp(dr.MtimeNs, p.hdr.BuiltAtUnixNs)
-				if racy || m.MtimeNs != dr.MtimeNs || m.CtimeNs != dr.CtimeNs || m.Ino != dr.Ino || m.Dev != dr.Dev {
-					dirMu.Lock()
-					changedDirs = append(changedDirs, dr.Path)
-					dirMu.Unlock()
-				}
+	var dirsChecked atomic.Int64
+
+	if dirCount > 0 {
+		dw := min(workers, dirCount)
+		dChunk := (dirCount + dw - 1) / dw
+		var dwg sync.WaitGroup
+		var dirErr atomic.Pointer[error]
+		for w := range dw {
+			startI := w * dChunk
+			if startI >= dirCount {
+				break
 			}
-		}()
+			endI := min(startI+dChunk, dirCount)
+			dwg.Add(1)
+			go func(startI, endI int) {
+				defer dwg.Done()
+				pathBuf := make([]byte, 0, len(rootBase)+256)
+				pathBuf = append(pathBuf, rootBase...)
+				baseLen := len(pathBuf)
+				var checked int64
+
+				gerr := withFaultGuard(func() error {
+					for i := startI; i < endI; i++ {
+						if ctx.Err() != nil {
+							return nil
+						}
+						pb, perr := p.dirPathBytes(uint32(i))
+						if perr != nil {
+							return perr
+						}
+						isRoot := len(pb) == 1 && pb[0] == '.'
+						if len(prefixBytes) > 0 && !isRoot && !inSubpathsBytes(pb) {
+							continue
+						}
+						checked++
+						var disk string
+						if isRoot || len(pb) == 0 {
+							disk = idx.absRoot
+						} else {
+							pathBuf = append(pathBuf[:baseLen], pb...)
+							if os.PathSeparator != '/' {
+								for k := baseLen; k < len(pathBuf); k++ {
+									if pathBuf[k] == '/' {
+										pathBuf[k] = os.PathSeparator
+									}
+								}
+							}
+							disk = unsafe.String(&pathBuf[0], len(pathBuf))
+						}
+						mtimeNs, ctimeNs, dev, ino := p.dirMetaRaw(uint32(i))
+						m, ok := lstatFast(disk)
+						if !ok || !m.IsDir {
+							relCopy := strings.Clone(string(pb))
+							dirMu.Lock()
+							deletedDirs = append(deletedDirs, relCopy)
+							dirMu.Unlock()
+							continue
+						}
+						racy := isRacyTimestamp(mtimeNs, p.hdr.BuiltAtUnixNs)
+						if racy || m.MtimeNs != mtimeNs || m.CtimeNs != ctimeNs || m.Ino != ino || m.Dev != dev {
+							relCopy := strings.Clone(string(pb))
+							dirMu.Lock()
+							changedDirs = append(changedDirs, relCopy)
+							dirMu.Unlock()
+						}
+					}
+					return nil
+				})
+				dirsChecked.Add(checked)
+				if gerr != nil {
+					dirErr.CompareAndSwap(nil, &gerr)
+				}
+			}(startI, endI)
+		}
+		dwg.Wait()
+		if ep := dirErr.Load(); ep != nil {
+			return stats, *ep
+		}
+		if err := ctx.Err(); err != nil {
+			return stats, err
+		}
 	}
-	for i := range dirRecs {
-		dirJobs <- i
-	}
-	close(dirJobs)
-	dwg.Wait()
-	if err := ctx.Err(); err != nil {
-		return stats, err
-	}
+	stats.DirsChecked = int(dirsChecked.Load())
 
 	// If any changed directory now has a newly created ignore file (.gitignore/.ignore/.rgignore/.git),
 	// trigger a full rebuild so newly ignored/unignored subtrees are reconciled.
@@ -724,90 +764,111 @@ func (idx *Index) refreshScoped(ctx context.Context, subpaths []string) (Refresh
 		}
 	}
 
-	// 3. Parallel lstat on FileTable (checking Dev, Ino, Size, MtimeNs, CtimeNs + FlagRacyClean)
-	var fileRecs []struct {
-		id  uint32
-		rec fileRec
-	}
-	err = withFaultGuard(func() error {
-		fileRecs = make([]struct {
-			id  uint32
-			rec fileRec
-		}, 0, p.hdr.FileCount)
-		for id := range p.hdr.FileCount {
-			if _, del := snap.overlay.deletedIDs[id]; del {
-				continue
-			}
-			rec, rerr := p.fileRecord(id)
-			if rerr != nil {
-				return rerr
-			}
-			if (rec.Flags & FlagDeleted) != 0 {
-				continue
-			}
-			if inSubpaths(rec.Path) {
-				fileRecs = append(fileRecs, struct {
-					id  uint32
-					rec fileRec
-				}{id: id, rec: rec})
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return stats, err
-	}
-	stats.FilesChecked = len(fileRecs)
-
+	// 3. Zero-alloc parallel lstat on FileTable (contiguous ranges, reusable pathBuf, stack Stat_t)
+	fileCount := int(p.hdr.FileCount)
+	hasDeleted := len(snap.overlay.deletedIDs) > 0
 	var fMu sync.Mutex
 	var modifiedIDs []uint32
 	var modifiedPaths []string
 	var removedIDs []uint32
+	var filesChecked atomic.Int64
 
-	fJobs := make(chan int, min(len(fileRecs), 1024))
-	var fwg sync.WaitGroup
-	for range workers {
-		fwg.Add(1)
-		go func() {
-			defer fwg.Done()
-			for i := range fJobs {
-				if ctx.Err() != nil {
-					continue
-				}
-				item := fileRecs[i]
-				disk := filepath.Join(idx.absRoot, filepath.FromSlash(item.rec.Path))
-				fi, serr := os.Lstat(disk)
-				if serr != nil || fi.IsDir() {
-					fMu.Lock()
-					removedIDs = append(removedIDs, item.id)
-					fMu.Unlock()
-					continue
-				}
-				m := extractFileMeta(fi)
-				racy := (item.rec.Flags & FlagRacyClean) != 0
-				if racy || m.Size != item.rec.Size || m.MtimeNs != item.rec.MtimeNs ||
-					m.CtimeNs != item.rec.CtimeNs || m.Ino != item.rec.Ino || m.Dev != item.rec.Dev {
-					fMu.Lock()
-					modifiedIDs = append(modifiedIDs, item.id)
-					modifiedPaths = append(modifiedPaths, item.rec.Path)
-					fMu.Unlock()
-				}
+	if fileCount > 0 {
+		fw := min(workers, fileCount)
+		fChunk := (fileCount + fw - 1) / fw
+		var fwg sync.WaitGroup
+		var fileErr atomic.Pointer[error]
+		for w := range fw {
+			startI := w * fChunk
+			if startI >= fileCount {
+				break
 			}
-		}()
+			endI := min(startI+fChunk, fileCount)
+			fwg.Add(1)
+			go func(startI, endI int) {
+				defer fwg.Done()
+				pathBuf := make([]byte, 0, len(rootBase)+256)
+				pathBuf = append(pathBuf, rootBase...)
+				baseLen := len(pathBuf)
+				var checked int64
+
+				var localModIDs []uint32
+				var localModPaths []string
+				var localRemIDs []uint32
+
+				gerr := withFaultGuard(func() error {
+					for id := startI; id < endI; id++ {
+						if ctx.Err() != nil {
+							return nil
+						}
+						uid := uint32(id)
+						if hasDeleted {
+							if _, del := snap.overlay.deletedIDs[uid]; del {
+								continue
+							}
+						}
+						size, mtimeNs, ctimeNs, dev, ino, flags := p.fileMetaRaw(uid)
+						if (flags & FlagDeleted) != 0 {
+							continue
+						}
+						pb, perr := p.filePathBytes(uid)
+						if perr != nil {
+							return perr
+						}
+						if len(prefixBytes) > 0 && !inSubpathsBytes(pb) {
+							continue
+						}
+						checked++
+						pathBuf = append(pathBuf[:baseLen], pb...)
+						if os.PathSeparator != '/' {
+							for k := baseLen; k < len(pathBuf); k++ {
+								if pathBuf[k] == '/' {
+									pathBuf[k] = os.PathSeparator
+								}
+							}
+						}
+						disk := unsafe.String(&pathBuf[0], len(pathBuf))
+						m, ok := lstatFast(disk)
+						if !ok || m.IsDir {
+							localRemIDs = append(localRemIDs, uid)
+							continue
+						}
+						racy := (flags & FlagRacyClean) != 0
+						if racy || m.Size != size || m.MtimeNs != mtimeNs ||
+							m.CtimeNs != ctimeNs || m.Ino != ino || m.Dev != dev {
+							localModIDs = append(localModIDs, uid)
+							localModPaths = append(localModPaths, strings.Clone(string(pb)))
+						}
+					}
+					return nil
+				})
+				filesChecked.Add(checked)
+				if len(localModIDs) > 0 || len(localRemIDs) > 0 {
+					fMu.Lock()
+					modifiedIDs = append(modifiedIDs, localModIDs...)
+					modifiedPaths = append(modifiedPaths, localModPaths...)
+					removedIDs = append(removedIDs, localRemIDs...)
+					fMu.Unlock()
+				}
+				if gerr != nil {
+					fileErr.CompareAndSwap(nil, &gerr)
+				}
+			}(startI, endI)
+		}
+		fwg.Wait()
+		if ep := fileErr.Load(); ep != nil {
+			return stats, *ep
+		}
+		if err := ctx.Err(); err != nil {
+			return stats, err
+		}
 	}
-	for i := range fileRecs {
-		fJobs <- i
-	}
-	close(fJobs)
-	fwg.Wait()
-	if err := ctx.Err(); err != nil {
-		return stats, err
-	}
+	stats.FilesChecked = int(filesChecked.Load())
 
 	// Re-verify existing dirtyPaths (prune any that were deleted)
 	var prunedDirty []string
 	for dp := range snap.overlay.dirtyPaths {
-		if !inSubpaths(dp) {
+		if len(prefixBytes) > 0 && !inSubpathsBytes([]byte(dp)) {
 			continue
 		}
 		disk := filepath.Join(idx.absRoot, filepath.FromSlash(dp))
@@ -848,7 +909,7 @@ func (idx *Index) refreshScoped(ctx context.Context, subpaths []string) (Refresh
 					return true
 				}
 				// Only mark as newly discovered if not already cleanly tracked in base FileTable
-				if id, ok := snap.pathToID[rel]; ok {
+				if id, ok := snap.parsed.lookupFileID(rel); ok {
 					if _, del := snap.overlay.deletedIDs[id]; !del {
 						return true
 					}
@@ -877,14 +938,12 @@ func (idx *Index) refreshScoped(ctx context.Context, subpaths []string) (Refresh
 	ov := curSnap.overlay.clone()
 	for _, dd := range deletedDirs {
 		prefix := dd + "/"
-		for rp, id := range curSnap.pathToID {
-			if dd == "." || strings.HasPrefix(rp, prefix) {
-				ov.deletedIDs[id] = struct{}{}
-				stats.Deleted++
-			}
+		if dd == "." || dd == "" {
+			prefix = ""
 		}
+		stats.Deleted += curSnap.tombstonePrefix(ov, prefix)
 		for dp := range ov.dirtyPaths {
-			if dd == "." || strings.HasPrefix(dp, prefix) {
+			if prefix == "" || strings.HasPrefix(dp, prefix) {
 				delete(ov.dirtyPaths, dp)
 			}
 		}

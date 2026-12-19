@@ -21,3 +21,11 @@ func extractFileMeta(fi os.FileInfo) fileMeta {
 		IsDir:   fi.IsDir(),
 	}
 }
+
+func lstatFast(path string) (fileMeta, bool) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return fileMeta{}, false
+	}
+	return extractFileMeta(fi), true
+}

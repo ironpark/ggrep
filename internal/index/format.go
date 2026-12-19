@@ -2,6 +2,7 @@ package index
 
 import (
 	"crypto/sha256"
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -22,11 +23,11 @@ var (
 
 const (
 	FormatMagic       = "GGRPIDX\x00"
-	FormatVersion     = uint32(1)
+	FormatVersion     = uint32(2)
 	EndianMagic       = uint32(0x01020304)
-	HeaderSize        = 320
+	HeaderSize        = 384
 	SectionDescSize   = 32
-	NumSections       = 7
+	NumSections       = 9
 	FileEntrySize     = 56
 	DirEntrySize      = 40
 	IgnoreEntrySize   = 48
@@ -49,6 +50,8 @@ const (
 	SecPrefixJump  uint32 = 4
 	SecTrigramDir  uint32 = 5
 	SecPostingBlob uint32 = 6
+	SecBloomDir    uint32 = 7
+	SecBloomBlob   uint32 = 8
 )
 
 // FileEntry flags
@@ -207,6 +210,8 @@ type parsedIdx struct {
 	prefixJump []byte
 	trigramDir []byte
 	postingBlb []byte
+	bloomDir   []byte
+	bloomBlob  []byte
 }
 
 func parseMappedIndex(data []byte, expectedHash [32]byte, checkHash bool) (*parsedIdx, error) {
@@ -280,6 +285,8 @@ func parseMappedIndex(data []byte, expectedHash [32]byte, checkHash bool) (*pars
 	p.prefixJump = sliceSec(int(SecPrefixJump))
 	p.trigramDir = sliceSec(int(SecTrigramDir))
 	p.postingBlb = sliceSec(int(SecPostingBlob))
+	p.bloomDir = sliceSec(int(SecBloomDir))
+	p.bloomBlob = sliceSec(int(SecBloomBlob))
 
 	// Validate table lengths against header counts
 	if uint64(len(p.fileTable)) != uint64(p.hdr.FileCount)*FileEntrySize {
@@ -297,15 +304,36 @@ func parseMappedIndex(data []byte, expectedHash [32]byte, checkHash bool) (*pars
 	if uint64(len(p.trigramDir)) != uint64(p.hdr.TrigramCount)*TrigramEntrySize {
 		return nil, fmt.Errorf("%w: trigramDir size mismatch", ErrIndexCorrupt)
 	}
+	if uint64(len(p.bloomDir)) != uint64(p.hdr.FileCount)*bloomEntrySize {
+		return nil, fmt.Errorf("%w: bloomDir size mismatch", ErrIndexCorrupt)
+	}
 
 	return p, nil
+}
+
+// fileBloom returns the 4-gram Bloom filter bytes for fileID, or nil if none is stored.
+func (p *parsedIdx) fileBloom(id uint32) []byte {
+	if id >= p.hdr.FileCount || len(p.bloomDir) == 0 {
+		return nil
+	}
+	b := p.bloomDir[uint64(id)*bloomEntrySize:]
+	off := uint64(binary.LittleEndian.Uint32(b[0:4]))
+	log2 := binary.LittleEndian.Uint16(b[4:6])
+	if log2 == 0 {
+		return nil
+	}
+	length := uint64(1) << log2
+	if off > uint64(len(p.bloomBlob)) || length > uint64(len(p.bloomBlob))-off {
+		return nil
+	}
+	return p.bloomBlob[off : off+length]
 }
 
 // VerifyAllSections verifies CRC32C checksums for every section in the mapped index.
 func (p *parsedIdx) VerifyAllSections() error {
 	secs := [NumSections][]byte{
 		p.fileTable, p.pathBlob, p.dirTable, p.ignoreTbl,
-		p.prefixJump, p.trigramDir, p.postingBlb,
+		p.prefixJump, p.trigramDir, p.postingBlb, p.bloomDir, p.bloomBlob,
 	}
 	for i, s := range secs {
 		if crc32.Checksum(s, crc32cTable) != p.hdr.Sections[i].CRC32C {
@@ -353,6 +381,74 @@ func (p *parsedIdx) fileRecord(id uint32) (fileRec, error) {
 		Ino:     binary.LittleEndian.Uint64(b[40:48]),
 		Flags:   binary.LittleEndian.Uint32(b[48:52]),
 	}, nil
+}
+
+func (p *parsedIdx) filePathBytes(id uint32) ([]byte, error) {
+	if id >= p.hdr.FileCount {
+		return nil, fmt.Errorf("%w: fileID %d out of range", ErrIndexCorrupt, id)
+	}
+	b := p.fileTable[uint64(id)*FileEntrySize:]
+	off := binary.LittleEndian.Uint32(b[0:4])
+	length := binary.LittleEndian.Uint32(b[4:8])
+	if uint64(off)+uint64(length) > uint64(len(p.pathBlob)) {
+		return nil, fmt.Errorf("%w: path offset out of bounds", ErrIndexCorrupt)
+	}
+	return p.pathBlob[off : off+length], nil
+}
+
+func (p *parsedIdx) dirPathBytes(idx uint32) ([]byte, error) {
+	if idx >= p.hdr.DirCount {
+		return nil, fmt.Errorf("%w: dirIdx %d out of range", ErrIndexCorrupt, idx)
+	}
+	b := p.dirTable[uint64(idx)*DirEntrySize:]
+	off := binary.LittleEndian.Uint32(b[0:4])
+	length := binary.LittleEndian.Uint32(b[4:8])
+	if uint64(off)+uint64(length) > uint64(len(p.pathBlob)) {
+		return nil, fmt.Errorf("%w: path offset out of bounds", ErrIndexCorrupt)
+	}
+	return p.pathBlob[off : off+length], nil
+}
+
+// lookupFileID performs a zero-allocation binary search over the sorted FileTable.
+func (p *parsedIdx) lookupFileID(relPath string) (uint32, bool) {
+	target := []byte(relPath)
+	lo, hi := uint32(0), p.hdr.FileCount
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		pb, err := p.filePathBytes(mid)
+		if err != nil {
+			return 0, false
+		}
+		cmp := bytes.Compare(pb, target)
+		if cmp < 0 {
+			lo = mid + 1
+		} else if cmp > 0 {
+			hi = mid
+		} else {
+			return mid, true
+		}
+	}
+	return 0, false
+}
+
+func (p *parsedIdx) fileMetaRaw(id uint32) (size, mtimeNs, ctimeNs int64, dev, ino uint64, flags uint32) {
+	b := p.fileTable[uint64(id)*FileEntrySize:]
+	size = int64(binary.LittleEndian.Uint64(b[8:16]))
+	mtimeNs = int64(binary.LittleEndian.Uint64(b[16:24]))
+	ctimeNs = int64(binary.LittleEndian.Uint64(b[24:32]))
+	dev = binary.LittleEndian.Uint64(b[32:40])
+	ino = binary.LittleEndian.Uint64(b[40:48])
+	flags = binary.LittleEndian.Uint32(b[48:52])
+	return
+}
+
+func (p *parsedIdx) dirMetaRaw(idx uint32) (mtimeNs, ctimeNs int64, dev, ino uint64) {
+	b := p.dirTable[uint64(idx)*DirEntrySize:]
+	mtimeNs = int64(binary.LittleEndian.Uint64(b[8:16]))
+	ctimeNs = int64(binary.LittleEndian.Uint64(b[16:24]))
+	dev = binary.LittleEndian.Uint64(b[24:32])
+	ino = binary.LittleEndian.Uint64(b[32:40])
+	return
 }
 
 func (p *parsedIdx) fileFlags(id uint32) uint32 {

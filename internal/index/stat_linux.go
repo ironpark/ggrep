@@ -31,3 +31,19 @@ func extractFileMeta(fi os.FileInfo) fileMeta {
 	}
 	return m
 }
+
+// lstatFast performs a zero-FileInfo-allocation lstat using a stack-allocated Stat_t.
+func lstatFast(path string) (fileMeta, bool) {
+	var st syscall.Stat_t
+	if err := syscall.Lstat(path, &st); err != nil {
+		return fileMeta{}, false
+	}
+	return fileMeta{
+		Size:    st.Size,
+		MtimeNs: st.Mtim.Nano(),
+		CtimeNs: st.Ctim.Nano(),
+		Dev:     uint64(st.Dev),
+		Ino:     st.Ino,
+		IsDir:   (st.Mode & syscall.S_IFMT) == syscall.S_IFDIR,
+	}, true
+}

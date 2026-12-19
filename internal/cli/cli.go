@@ -125,6 +125,7 @@ type Options struct {
 	UseCache     *bool
 	CacheDir     string
 	CacheRebuild bool
+	CacheClear   bool
 
 	// Internal tracking
 	explicitPatterns bool
@@ -259,7 +260,7 @@ func ParseArgs(argv []string) (Options, error) {
 	}
 
 	// Split positionals into PATTERN and PATHs
-	if opts.ShowHelp || opts.ShowVer || opts.ShowPCRE2Ver || opts.TypeList || opts.Generate != "" {
+	if opts.ShowHelp || opts.ShowVer || opts.ShowPCRE2Ver || opts.TypeList || opts.Generate != "" || opts.CacheClear {
 		return opts, nil
 	}
 	if opts.Files {
@@ -798,6 +799,8 @@ func applyLongFlag(o *Options, name string, nextVal func() (string, error)) erro
 	case "cache-rebuild":
 		o.CacheRebuild = true
 		o.UseCache = new(true)
+	case "cache-clear":
+		o.CacheClear = true
 
 	default:
 		return fmt.Errorf("unrecognized flag --%s", name)

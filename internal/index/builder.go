@@ -75,6 +75,69 @@ type triPair struct {
 	fileID uint32
 }
 
+// flatTriSet is a reusable open-addressed uint32 set with O(1) generation-stamped reset.
+// Used per worker during index building to replace Go map[uint32]struct{} (~10x faster).
+type flatTriSet struct {
+	keys []uint32
+	gens []uint32
+	gen  uint32
+	mask uint32
+}
+
+func newFlatTriSet(capPow2 int) *flatTriSet {
+	if capPow2 < 1024 {
+		capPow2 = 1024
+	}
+	// Round up to power of 2
+	p := 1
+	for p < capPow2 {
+		p <<= 1
+	}
+	return &flatTriSet{
+		keys: make([]uint32, p),
+		gens: make([]uint32, p),
+		gen:  1,
+		mask: uint32(p - 1),
+	}
+}
+
+func (s *flatTriSet) reset() {
+	s.gen++
+	if s.gen == 0 {
+		clear(s.gens)
+		s.gen = 1
+	}
+}
+
+// add inserts tri and returns true if it was newly added.
+func (s *flatTriSet) add(tri uint32) bool {
+	h := ((tri * 0x9E3779B1) >> 16) & s.mask
+	for {
+		if s.gens[h] != s.gen {
+			s.gens[h] = s.gen
+			s.keys[h] = tri
+			return true
+		}
+		if s.keys[h] == tri {
+			return false
+		}
+		h = (h + 1) & s.mask
+	}
+}
+
+// foldASCIITable maps every byte to its ASCII-lowercased uint32 value branchlessly.
+var foldASCIITable = func() [256]uint32 {
+	var t [256]uint32
+	for i := range 256 {
+		if i >= 'A' && i <= 'Z' {
+			t[i] = uint32(i | 0x20)
+		} else {
+			t[i] = uint32(i)
+		}
+	}
+	return t
+}()
+
 func foldASCIIByte(b byte) byte {
 	if b >= 'A' && b <= 'Z' {
 		return b | 0x20
@@ -85,30 +148,40 @@ func foldASCIIByte(b byte) byte {
 // extractFileTrigrams scans raw contiguous bytes for unique ASCII-folded 3-byte trigrams
 // and detects UTF-8 U+212A (0xE2 0x84 0xAA) or U+017F (0xC5 0xBF) special-fold runes.
 // Returns (trigrams, specialFold, exceededCap).
-func extractFileTrigrams(data []byte, maxTrigrams int, seen map[uint32]struct{}, out []uint32) ([]uint32, bool, bool) {
-	clear(seen)
+func extractFileTrigrams(data []byte, maxTrigrams int, seen *flatTriSet, out []uint32) ([]uint32, bool, bool) {
+	seen.reset()
 	out = out[:0]
 	specialFold := false
 	n := len(data)
-	for i := 0; i < n; i++ {
-		b0 := data[i]
-		if b0 == 0xC5 && i+1 < n && data[i+1] == 0xBF {
+	if n < 3 {
+		for i := range n {
+			if data[i] == 0xC5 && i+1 < n && data[i+1] == 0xBF {
+				specialFold = true
+			}
+		}
+		return out, specialFold, false
+	}
+
+	// Maintain rolling 16-bit prefix for 1 table lookup per byte in the hot loop.
+	b0 := foldASCIITable[data[0]]
+	b1 := foldASCIITable[data[1]]
+	if data[0] == 0xC5 && data[1] == 0xBF {
+		specialFold = true
+	}
+	rolling := (b0 << 8) | b1
+
+	for i := 2; i < n; i++ {
+		raw := data[i]
+		if raw == 0xBF && data[i-1] == 0xC5 {
 			specialFold = true // U+017F (ſ)
-		} else if b0 == 0xE2 && i+2 < n && data[i+1] == 0x84 && data[i+2] == 0xAA {
+		} else if raw == 0xAA && data[i-1] == 0x84 && data[i-2] == 0xE2 {
 			specialFold = true // U+212A (K)
 		}
-		if i+2 < n {
-			t := (uint32(foldASCIIByte(b0)) << 16) |
-				(uint32(foldASCIIByte(data[i+1])) << 8) |
-				uint32(foldASCIIByte(data[i+2]))
-			if _, ok := seen[t]; !ok {
-				seen[t] = struct{}{}
-				out = append(out, t)
-				if maxTrigrams > 0 && len(out) > maxTrigrams {
-					// Still check remaining bytes for U+212A/U+017F? Not needed because
-					// FlagUnindexed files are ALREADY always-candidates!
-					return out[:0], specialFold, true
-				}
+		rolling = ((rolling << 8) | foldASCIITable[raw]) & 0xFFFFFF
+		if seen.add(rolling) {
+			out = append(out, rolling)
+			if maxTrigrams > 0 && len(out) > maxTrigrams {
+				return out[:0], specialFold, true
 			}
 		}
 	}
@@ -337,20 +410,36 @@ func buildIndexLocked(ctx context.Context, absRoot string, cfg BuildConfig) erro
 	}
 
 	files := make([]builtFileInfo, len(fileDiskPaths))
+	blooms := make([][]byte, len(fileDiskPaths))
+	bloomLog2s := make([]uint16, len(fileDiskPaths))
 	var shardMu [numBuildShards]sync.Mutex
 	var shards [numBuildShards][]triPair
 
-	// Parallel file reading + trigram extraction
-	jobs := make(chan int, min(len(fileDiskPaths), 1024))
+	// Parallel file reading + trigram extraction (contiguous slices, no chan overhead)
+	rootPrefix := absRoot
+	if !strings.HasSuffix(rootPrefix, string(os.PathSeparator)) {
+		rootPrefix += string(os.PathSeparator)
+	}
+	setCap := max(maxTri*2, 4096)
 	var wg sync.WaitGroup
-	for range threads {
+	totalFiles := len(fileDiskPaths)
+	workerCount := min(threads, max(totalFiles, 1))
+	chunkSize := (totalFiles + workerCount - 1) / workerCount
+
+	for w := range workerCount {
+		start := w * chunkSize
+		if start >= totalFiles {
+			break
+		}
+		end := min(start+chunkSize, totalFiles)
 		wg.Add(1)
-		go func() {
+		go func(start, end int) {
 			defer wg.Done()
-			seen := make(map[uint32]struct{}, 4096)
+			seen := newFlatTriSet(setCap)
 			localTris := make([]uint32, 0, 4096)
 			var localShards [numBuildShards][]triPair
 			var readBuf bytes.Buffer
+			var bloomScratch []byte
 
 			flushLocal := func() {
 				for s := range numBuildShards {
@@ -364,16 +453,22 @@ func buildIndexLocked(ctx context.Context, absRoot string, cfg BuildConfig) erro
 				}
 			}
 
-			for idx := range jobs {
+			for idx := start; idx < end; idx++ {
 				if ctx.Err() != nil {
-					continue
+					break
 				}
 				dp := fileDiskPaths[idx]
-				rel, err := filepath.Rel(absRoot, dp)
-				if err != nil {
+				var rel string
+				if strings.HasPrefix(dp, rootPrefix) {
+					rel = dp[len(rootPrefix):]
+					if os.PathSeparator != '/' {
+						rel = filepath.ToSlash(rel)
+					}
+				} else if r, err := filepath.Rel(absRoot, dp); err == nil {
+					rel = filepath.ToSlash(r)
+				} else {
 					rel = dp
 				}
-				rel = filepath.ToSlash(rel)
 
 				rec := builtFileInfo{
 					RelPath:  rel,
@@ -383,7 +478,6 @@ func buildIndexLocked(ctx context.Context, absRoot string, cfg BuildConfig) erro
 				rec.Meta = meta
 				rec.Flags = flags
 				if !ok {
-					// File disappeared or unreadable mid-build: mark deleted/unindexed safely
 					rec.Flags |= FlagUnindexed | FlagRacyClean
 					files[idx] = rec
 					continue
@@ -402,23 +496,25 @@ func buildIndexLocked(ctx context.Context, absRoot string, cfg BuildConfig) erro
 							s := (tri >> 18) & (numBuildShards - 1)
 							localShards[s] = append(localShards[s], triPair{tri: tri, fileID: fid})
 						}
+						if len(data) >= bloomMinFileSize {
+							if bl, lg := build4GramBloom(data, &bloomScratch, seen); lg > 0 {
+								cp := make([]byte, len(bl))
+								copy(cp, bl)
+								blooms[idx] = cp
+								bloomLog2s[idx] = lg
+							}
+						}
 					}
 				}
 				files[idx] = rec
 
-				// Periodically flush worker shards to keep per-worker buffers modest
-				if idx&127 == 127 {
+				if (idx-start)&255 == 255 {
 					flushLocal()
 				}
 			}
 			flushLocal()
-		}()
+		}(start, end)
 	}
-
-	for i := range fileDiskPaths {
-		jobs <- i
-	}
-	close(jobs)
 	wg.Wait()
 	if err := ctx.Err(); err != nil {
 		return err
@@ -554,6 +650,18 @@ func buildIndexLocked(ctx context.Context, absRoot string, cfg BuildConfig) erro
 	}
 	binary.LittleEndian.PutUint32(prefixJump[65536*4:65536*4+4], acc)
 
+	// Sections 7 & 8: BloomDir and BloomBlob (4-gram Bloom filters for files >= 32 KB)
+	bloomDir := make([]byte, len(files)*bloomEntrySize)
+	var bloomBlob bytes.Buffer
+	for i := range files {
+		if bloomLog2s[i] > 0 && (files[i].Flags&(FlagBinary|FlagUnindexed)) == 0 {
+			off := uint32(bloomBlob.Len())
+			bloomBlob.Write(blooms[i])
+			encodeBloomEntry(bloomDir[i*bloomEntrySize:], off, bloomLog2s[i])
+		}
+		blooms[i] = nil
+	}
+
 	// Assemble 8-byte aligned file atomically via CreateTemp + fsync + rename
 	sectionData := [NumSections][]byte{
 		fileTable,
@@ -563,6 +671,8 @@ func buildIndexLocked(ctx context.Context, absRoot string, cfg BuildConfig) erro
 		prefixJump,
 		trigramDir.Bytes(),
 		postingBlob.Bytes(),
+		bloomDir,
+		bloomBlob.Bytes(),
 	}
 
 	hdr := fileHeader{

@@ -33,6 +33,7 @@ type Query struct {
 	tri                uint32
 	subs               []*Query
 	NeedsSpecialFoldKS bool
+	RequiredGrams4     []uint32 // optional guaranteed ASCII-folded 4-grams for Bloom post-pruning
 }
 
 var (
@@ -53,13 +54,90 @@ func CompileMatcherQuery(m *matcher.Matcher) *Query {
 	}
 	cfg := m.Config()
 	if cfg.FixedStrings {
-		return compileFixedStringsQuery(cfg.Patterns, cfg.IgnoreCase, cfg.NoUnicode)
+		q := compileFixedStringsQuery(cfg.Patterns, cfg.IgnoreCase, cfg.NoUnicode)
+		if len(cfg.Patterns) == 1 && (!cfg.IgnoreCase || cfg.NoUnicode || isASCIIOnlyRunes([]rune(cfg.Patterns[0]))) {
+			q.RequiredGrams4 = extractGrams4FromBytes([]byte(cfg.Patterns[0]), cfg.IgnoreCase && !cfg.NoUnicode)
+		}
+		return q
 	}
 	ast := m.SyntaxAST()
 	if ast == nil {
 		return queryAll
 	}
-	return compileASTQuery(ast.Simplify(), cfg.NoUnicode)
+	q := compileASTQuery(ast.Simplify(), cfg.NoUnicode)
+	if q.op != qAll && q.op != qNone {
+		q.RequiredGrams4 = collectRequiredGrams4(ast.Simplify(), cfg.NoUnicode)
+	}
+	return q
+}
+
+func extractGrams4FromBytes(b []byte, skipKS bool) []uint32 {
+	if len(b) < 4 {
+		return nil
+	}
+	var out []uint32
+	seen := make(map[uint32]struct{}, len(b)-3)
+	for i := 0; i+3 < len(b); i++ {
+		if skipKS && hasKSByte(b[i:i+4]) {
+			continue
+		}
+		g := (foldASCIITable[b[i]] << 24) |
+			(foldASCIITable[b[i+1]] << 16) |
+			(foldASCIITable[b[i+2]] << 8) |
+			foldASCIITable[b[i+3]]
+		if _, ok := seen[g]; ok {
+			continue
+		}
+		seen[g] = struct{}{}
+		out = append(out, g)
+	}
+	return out
+}
+
+func collectRequiredGrams4(re *syntax.Regexp, noUnicode bool) []uint32 {
+	if re == nil {
+		return nil
+	}
+	switch re.Op {
+	case syntax.OpCapture, syntax.OpPlus:
+		if len(re.Sub) == 1 {
+			return collectRequiredGrams4(re.Sub[0], noUnicode)
+		}
+	case syntax.OpRepeat:
+		if re.Min >= 1 && len(re.Sub) == 1 {
+			return collectRequiredGrams4(re.Sub[0], noUnicode)
+		}
+	case syntax.OpLiteral:
+		if len(re.Rune) < 4 {
+			return nil
+		}
+		ci := (re.Flags & syntax.FoldCase) != 0
+		var out []uint32
+		// Split on U+FFFD (wildcard) and non-ASCII runes when case-folded
+		start := 0
+		flush := func(end int) {
+			if end-start < 4 {
+				return
+			}
+			b := runesToUTF8Bytes(re.Rune[start:end])
+			out = append(out, extractGrams4FromBytes(b, ci && !noUnicode)...)
+		}
+		for i, r := range re.Rune {
+			if r == utf8.RuneError || (ci && r >= 128) {
+				flush(i)
+				start = i + 1
+			}
+		}
+		flush(len(re.Rune))
+		return out
+	case syntax.OpConcat:
+		var out []uint32
+		for _, sub := range re.Sub {
+			out = append(out, collectRequiredGrams4(sub, noUnicode)...)
+		}
+		return out
+	}
+	return nil
 }
 
 func compileFixedStringsQuery(patterns []string, ignoreCase, noUnicode bool) *Query {
@@ -600,6 +678,16 @@ func evaluateQuery(p *parsedIdx, q *Query) ([]uint32, bool, error) {
 
 		if !hasCur {
 			return nil, false, nil
+		}
+		if len(q.RequiredGrams4) > 0 && len(p.bloomDir) > 0 {
+			filtered := cur[:0]
+			for _, id := range cur {
+				if bl := p.fileBloom(id); bl != nil && !bloomMayContainAll(bl, q.RequiredGrams4) {
+					continue
+				}
+				filtered = append(filtered, id)
+			}
+			cur = filtered
 		}
 		return cur, true, nil
 

@@ -173,3 +173,33 @@ func TestNegatedFlagsParse(t *testing.T) {
 		t.Fatalf("expected all negated flags to reset to zero values: %+v", opts)
 	}
 }
+
+func TestCacheClearFlag(t *testing.T) {
+	cacheDir := t.TempDir()
+	keep := filepath.Join(cacheDir, "unrelated.txt")
+	idxFile := filepath.Join(cacheDir, "abc123.idx")
+	lockFile := filepath.Join(cacheDir, "abc123.idx.lock")
+	tmpFile := filepath.Join(cacheDir, ".ggrep-idx-123.tmp")
+	for _, p := range []string{keep, idxFile, lockFile, tmpFile} {
+		if err := os.WriteFile(p, []byte("data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var out, errBuf bytes.Buffer
+	code := cli.Run([]string{"--cache-clear", "--cache-dir", cacheDir}, nil, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("--cache-clear exit=%d stderr=%s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "cleared 3 cache file(s)") {
+		t.Fatalf("unexpected output: %q", out.String())
+	}
+	for _, p := range []string{idxFile, lockFile, tmpFile} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be deleted", p)
+		}
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("expected unrelated file %s to remain: %v", keep, err)
+	}
+}

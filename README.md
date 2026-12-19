@@ -165,6 +165,7 @@ ggrep -g "*.rs" -g "!**/target/**" "fn main"
 # Persistent mmap trigram index (stored in UserCacheDir/ggrep/v1, zero repo pollution)
 ggrep --cache "PM_RESUME" ./linux
 ggrep --cache --cache-rebuild "PM_RESUME" ./linux
+ggrep --cache-clear
 GGREP_CACHE=1 ggrep "init_task_struct" ./linux
 
 # Context, counts, JSON Lines, replacement, debug strategy
@@ -254,21 +255,21 @@ On a single core (`ggrep -j1`), `ggrep` matches or beats `rg 16.0.0` across all 
 
 Both tools run across multiple cores here (one file per thread) and are bound by macOS VFS `open()`/`read()`/`close()` syscalls. Without cache, `ggrep` beats `rg 16.0.0` across all 11 benchmarks while matching all 79,353 files (`--files`) and every match count identically.
 
-With opt-in `--cache` (repo-external `mmap` trigram index in `UserCacheDir/ggrep/v1`: **cold build `3.36s`**, **index size `95 MB`** / ~7.9% of ~1.2 GB text), queries containing ≥ 3-byte literals run **4.1×–5.6× faster than `rg 16.0.0`** even in cold-process `RefreshStrict` mode (including full 79,353-file `lstat` staleness verification). Literal-free / <3-byte patterns (`\p{Greek}`, `\wAh`, `\w{5}...`) cannot be trigram-pruned and scan all files transparently.
+With opt-in `--cache` (repo-external `mmap` trigram + 4-gram Bloom index `v2` in `UserCacheDir/ggrep/v1`: **cold build `3.88s`**, **index size `146 MB`** / ~12% of ~1.2 GB text, **`Open` `0.54 ms`**, **`Refresh(strict)` `61–79 ms`**), queries containing ≥ 3-byte literals run **4.2×–7.3× faster than `rg 16.0.0`** even in cold-process `RefreshStrict` mode (including full 79,353-file `lstat` staleness verification). Literal-free / <3-byte patterns (`\p{Greek}`, `\wAh`, `\w{5}...`) cannot be trigram-pruned and scan all files transparently.
 
 | Benchmark | Pattern | Lines | `rg 16.0.0` | `ggrep` | `ggrep --cache` | Speedup (uncached / cached) |
 |---|---|---:|---:|---:|---:|---:|
-| `linux_literal_default` | `PM_RESUME` | 39 | 0.789s | **0.715s** | **0.141s** | 1.10× / **5.6×** |
-| `linux_literal` | `-n PM_RESUME` | 39 | 0.789s | **0.712s** | **0.140s** | 1.11× / **5.6×** |
-| `linux_literal_casei` | `-ni PM_RESUME` | 536 | 0.796s | **0.711s** | **0.143s** | 1.12× / **5.6×** |
-| `linux_re_literal_suffix` | `[A-Z]+_RESUME` | 2,160 | 0.793s | **0.713s** | **0.194s** | 1.11× / **4.1×** |
-| `linux_word` | `-nw PM_RESUME` | 9 | 0.793s | **0.709s** | **0.143s** | 1.12× / **5.5×** |
-| `linux_unicode_greek` | `\p{Greek}` | 105 | 0.806s | **0.713s** | 0.799s | **1.13×** / 1.01× |
-| `linux_unicode_greek_casei` | `-i \p{Greek}` | 245 | 0.804s | **0.713s** | 0.815s | **1.13×** / 0.99× |
-| `linux_unicode_word` | `\wAh` (Unicode / ASCII) | 247 / 233 | 0.804s / 0.796s | **0.714s / 0.712s** | 0.799s / 0.815s | **1.13× / 1.12×** |
-| `linux_no_literal` | `\w{5}\s+...` (Unicode / ASCII) | 721 / 720 | 0.872s / 0.865s | **0.731s / 0.726s** | 0.842s / 0.819s | **1.19× / 1.19×** |
-| `linux_alternates` | 4 PCI literal alternates | 140 | 0.796s | **0.712s** | **0.155s** | 1.12× / **5.1×** |
-| `linux_alternates_casei` | `-i` 4 PCI alternates | 241 | 0.801s | **0.713s** | **0.163s** | 1.12× / **4.9×** |
+| `linux_literal_default` | `PM_RESUME` | 39 | 0.789s | **0.715s** | **0.152s** | 1.10× / **5.2×** |
+| `linux_literal` | `-n PM_RESUME` | 39 | 0.789s | **0.712s** | **0.120s** | 1.11× / **6.6×** |
+| `linux_literal_casei` | `-ni PM_RESUME` | 536 | 0.796s | **0.711s** | **0.156s** | 1.12× / **5.1×** |
+| `linux_re_literal_suffix` | `[A-Z]+_RESUME` | 2,160 | 0.793s | **0.713s** | **0.190s** | 1.11× / **4.2×** |
+| `linux_word` | `-nw PM_RESUME` | 9 | 0.793s | **0.709s** | **0.108s** | 1.12× / **7.3×** |
+| `linux_unicode_greek` | `\p{Greek}` | 105 | 0.806s | **0.713s** | 0.780s | **1.13×** / 1.03× |
+| `linux_unicode_greek_casei` | `-i \p{Greek}` | 245 | 0.804s | **0.713s** | 0.764s | **1.13×** / 1.05× |
+| `linux_unicode_word` | `\wAh` (Unicode / ASCII) | 247 / 233 | 0.804s / 0.796s | **0.714s / 0.712s** | 0.775s / 0.788s | **1.13× / 1.12×** |
+| `linux_no_literal` | `\w{5}\s+...` (Unicode / ASCII) | 721 / 720 | 0.872s / 0.865s | **0.731s / 0.726s** | 0.805s / 0.792s | **1.19× / 1.19×** |
+| `linux_alternates` | 4 PCI literal alternates | 140 | 0.796s | **0.712s** | **0.166s** | 1.12× / **4.8×** |
+| `linux_alternates_casei` | `-i` 4 PCI alternates | 241 | 0.801s | **0.713s** | **0.137s** | 1.12× / **5.8×** |
 
 #### 4. `github.com/ironpark/ggrep/regexp` vs Go Stdlib `regexp` (1 MB buffer, 1 core)
 
