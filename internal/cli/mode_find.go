@@ -443,7 +443,13 @@ func (p *findParser) parsePrimary() (findExpr, error) {
 				return false
 			}
 			age := st.now.Sub(fi.ModTime())
-			val := int64(age / unit)
+			var val int64
+			if age >= 0 {
+				val = int64(age / unit)
+			} else {
+				// Floor toward -infinity so future timestamps (< 0) never truncate to 0 and match -mtime 0.
+				val = -int64((-age + unit - 1) / unit)
+			}
 			return compareInt64(val, cmpOp, n)
 		}}, nil
 	case "-newer":

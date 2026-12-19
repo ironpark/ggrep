@@ -59,6 +59,7 @@ type grepOptions struct {
 	Includes       []string
 	Excludes       []string
 	ExcludeDirs    []string
+	Label          string
 	Threads        int
 	LineBuffered   bool
 	ShowHelp       bool
@@ -441,12 +442,28 @@ func applyGrepLongFlag(o *grepOptions, name, eqVal string, hasEq bool, nextVal f
 			return err
 		}
 		o.Excludes = append(o.Excludes, v)
+	case "exclude-from":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		lines, err := readPatternFile(v)
+		if err != nil {
+			return fmt.Errorf("%s: %w", v, err)
+		}
+		o.Excludes = append(o.Excludes, lines...)
 	case "exclude-dir":
 		v, err := nextVal()
 		if err != nil {
 			return err
 		}
 		o.ExcludeDirs = append(o.ExcludeDirs, v)
+	case "label":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		o.Label = v
 	case "line-buffered":
 		o.LineBuffered = true
 	case "threads":
@@ -608,14 +625,43 @@ func runGrep(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	// Translate BRE patterns to ERE when in default BRE mode.
-	patterns := opts.Patterns
-	if opts.RegexMode == grepBRE {
-		translated := make([]string, len(patterns))
-		for i, p := range patterns {
-			translated[i] = breToERE(p)
+	// POSIX/GNU grep splits patterns on '\n' into multiple OR patterns (e.g. -e $'a\nb').
+	var patterns []string
+	for _, raw := range opts.Patterns {
+		for p := range strings.SplitSeq(raw, "\n") {
+			if opts.RegexMode == grepBRE {
+				p = breToERE(p)
+			}
+			patterns = append(patterns, p)
 		}
-		patterns = translated
+	}
+
+	// An empty pattern list (e.g. -f /dev/null) matches nothing and exits 1 (or 2 on I/O error).
+	if len(patterns) == 0 {
+		hadErr := false
+		if !opts.Recursive {
+			for _, p := range opts.Paths {
+				if p == "-" {
+					continue
+				}
+				fi, serr := os.Stat(p)
+				if serr != nil {
+					if !opts.NoMessages {
+						fmt.Fprintf(stderr, "gg --grep: %s: %v\n", p, serr)
+					}
+					hadErr = true
+				} else if fi.IsDir() && opts.DirAction != "skip" {
+					if !opts.NoMessages {
+						fmt.Fprintf(stderr, "gg --grep: %s: Is a directory\n", p)
+					}
+					hadErr = true
+				}
+			}
+		}
+		if hadErr {
+			return 2
+		}
+		return 1
 	}
 
 	m, err := matcher.Compile(matcher.Config{
@@ -717,8 +763,13 @@ func runGrep(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	var hadError atomic.Bool
 
+	stdinLabel := "(standard input)"
+	if opts.Label != "" {
+		stdinLabel = opts.Label
+	}
+
 	if searchStdin {
-		label := "(standard input)"
+		label := stdinLabel
 		if !withFilename {
 			label = ""
 		}
@@ -728,7 +779,7 @@ func runGrep(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	} else if !opts.Recursive {
 		for _, p := range paths {
 			if p == "-" {
-				label := "(standard input)"
+				label := stdinLabel
 				if !withFilename {
 					label = ""
 				}
@@ -785,7 +836,7 @@ func runGrep(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		for _, p := range paths {
 			if p == "-" {
 				if stdin != nil {
-					s.SearchReader(stdin, "(standard input)")
+					s.SearchReader(stdin, stdinLabel)
 				}
 				continue
 			}

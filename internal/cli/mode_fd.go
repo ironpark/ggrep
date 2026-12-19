@@ -27,13 +27,15 @@ type fdSizeFilter struct {
 }
 
 type fdOptions struct {
-	Pattern       string
-	HasPattern    bool
-	Paths         []string
-	Hidden        bool
-	NoIgnore      bool
-	NoIgnoreVCS   bool
-	IgnoreCase    bool
+	Pattern        string
+	HasPattern     bool
+	AndPatterns    []string
+	Paths          []string
+	Hidden         bool
+	NoIgnore       bool
+	NoIgnoreVCS    bool
+	NoIgnoreParent bool
+	IgnoreCase     bool
 	CaseSensitive bool
 	FixedStrings  bool
 	Glob          bool
@@ -205,6 +207,14 @@ func applyFdLongFlag(o *fdOptions, name string, nextVal func() (string, error)) 
 		o.NoIgnore = true
 	case "no-ignore-vcs":
 		o.NoIgnoreVCS = true
+	case "no-ignore-parent":
+		o.NoIgnoreParent = true
+	case "and":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		o.AndPatterns = append(o.AndPatterns, v)
 	case "unrestricted":
 		o.Hidden = true
 		o.NoIgnore = true
@@ -577,44 +587,65 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	// Smart-case by default (case-insensitive unless pattern contains uppercase or -s is set).
-	ci := opts.IgnoreCase
-	if !opts.IgnoreCase && !opts.CaseSensitive && opts.HasPattern {
-		hasUpper := false
-		for i := 0; i < len(opts.Pattern); i++ {
-			if opts.Pattern[i] >= 'A' && opts.Pattern[i] <= 'Z' {
-				hasUpper = true
-				break
+	buildPatternMatcher := func(pat string) (func(string) bool, error) {
+		pci := opts.IgnoreCase
+		if !opts.IgnoreCase && !opts.CaseSensitive {
+			hasUpper := false
+			for i := 0; i < len(pat); i++ {
+				if pat[i] >= 'A' && pat[i] <= 'Z' {
+					hasUpper = true
+					break
+				}
 			}
+			pci = !hasUpper
 		}
-		ci = !hasUpper
+		if opts.FixedStrings {
+			needle := pat
+			if pci {
+				needle = strings.ToLower(needle)
+				return func(s string) bool { return strings.Contains(strings.ToLower(s), needle) }, nil
+			}
+			return func(s string) bool { return strings.Contains(s, needle) }, nil
+		}
+		if opts.Glob {
+			p := pat
+			return func(s string) bool { return fnmatchGlob(p, s, pci) }, nil
+		}
+		p := pat
+		if pci {
+			p = "(?i)" + p
+		}
+		re, err := ggregexp.Compile(p)
+		if err != nil {
+			return nil, err
+		}
+		return func(s string) bool { return re.MatchString(s) }, nil
 	}
 
-	var matchFn func(target string) bool
-	if !opts.HasPattern {
-		matchFn = func(string) bool { return true }
-	} else if opts.FixedStrings {
-		needle := opts.Pattern
-		if ci {
-			needle = strings.ToLower(needle)
-			matchFn = func(s string) bool { return strings.Contains(strings.ToLower(s), needle) }
-		} else {
-			matchFn = func(s string) bool { return strings.Contains(s, needle) }
-		}
-	} else if opts.Glob {
-		pat := opts.Pattern
-		matchFn = func(s string) bool { return fnmatchGlob(pat, s, ci) }
-	} else {
-		pat := opts.Pattern
-		if ci {
-			pat = "(?i)" + pat
-		}
-		re, err := ggregexp.Compile(pat)
+	var matchers []func(string) bool
+	if opts.HasPattern {
+		fn, err := buildPatternMatcher(opts.Pattern)
 		if err != nil {
 			fmt.Fprintf(stderr, "gg --fd: invalid pattern %q: %v\n", opts.Pattern, err)
 			return 1
 		}
-		matchFn = func(s string) bool { return re.MatchString(s) }
+		matchers = append(matchers, fn)
+	}
+	for _, ap := range opts.AndPatterns {
+		fn, err := buildPatternMatcher(ap)
+		if err != nil {
+			fmt.Fprintf(stderr, "gg --fd: invalid --and pattern %q: %v\n", ap, err)
+			return 1
+		}
+		matchers = append(matchers, fn)
+	}
+	matchFn := func(s string) bool {
+		for _, fn := range matchers {
+			if !fn(s) {
+				return false
+			}
+		}
+		return true
 	}
 
 	var excludeFilter *ignore.CLIGlobFilter
@@ -762,10 +793,15 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 		if !fi.IsDir() {
 			continue
 		}
-		rootDev, hasRootDev := walker.DeviceID(root, fi)
+		absRoot := root
+		if a, err := filepath.Abs(root); err == nil {
+			absRoot = a
+		}
+		rootDev, hasRootDev := walker.DeviceID(absRoot, fi)
+		rootScope := globalScope
 		inGit := false
-		if !opts.NoIgnore && !opts.NoIgnoreVCS {
-			inGit = fdHasGitAncestor(root)
+		if !opts.NoIgnore {
+			rootScope, inGit = loadFdAncestorScope(absRoot, globalScope, opts.NoIgnoreVCS, opts.NoIgnoreParent)
 		}
 		display := root
 		if root == "." {
@@ -774,10 +810,10 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 			display = strings.TrimRight(root, "/\\")
 		}
 		queue = append(queue, fdDirJob{
-			diskPath:    root,
+			diskPath:    absRoot,
 			displayPath: display,
 			depth:       0,
-			scope:       globalScope,
+			scope:       rootScope,
 			inGitRepo:   inGit,
 			rootDev:     rootDev,
 			hasRootDev:  hasRootDev,
@@ -1027,64 +1063,125 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func fdHasGitAncestor(dir string) bool {
-	abs, err := filepath.Abs(dir)
+// loadFdAncestorScope walks ancestor directories strictly above root to detect git
+// repository membership and load parent .gitignore / .git/info/exclude / .ignore / .fdignore
+// rules in outer-to-inner order (matching sharkdp/fd).
+func loadFdAncestorScope(root string, base *ignore.Scope, noIgnoreVCS, noIgnoreParent bool) (*ignore.Scope, bool) {
+	abs, err := filepath.Abs(root)
 	if err != nil {
-		return false
+		return base, false
 	}
-	cur := abs
-	for {
-		if _, err := os.Lstat(filepath.Join(cur, ".git")); err == nil {
-			return true
+	// Collect ancestors strictly above abs (innermost first), and find nearest .git.
+	var ancestors []string
+	gitRootIdx := -1
+	if !noIgnoreVCS {
+		if _, err := os.Lstat(filepath.Join(abs, ".git")); err == nil {
+			gitRootIdx = -2 // root itself is the git root
+		}
+	}
+	cur := filepath.Dir(abs)
+	for cur != abs {
+		ancestors = append(ancestors, cur)
+		if !noIgnoreVCS && gitRootIdx == -1 {
+			if _, err := os.Lstat(filepath.Join(cur, ".git")); err == nil {
+				gitRootIdx = len(ancestors) - 1
+			}
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
-			return false
+			break
 		}
 		cur = parent
 	}
+
+	inGit := gitRootIdx != -1
+	if noIgnoreParent || len(ancestors) == 0 {
+		// Still load .git/info/exclude if root itself is the git root.
+		if !noIgnoreVCS && gitRootIdx == -2 {
+			if r, err := ignore.ParseFile(filepath.Join(abs, ".git", "info", "exclude"), false); err == nil && len(r) > 0 {
+				base = ignore.NewScope(base, abs, r)
+			}
+		}
+		return base, inGit
+	}
+
+	scope := base
+	// Walk outermost -> innermost
+	for i := len(ancestors) - 1; i >= 0; i-- {
+		dir := ancestors[i]
+		var rules []ignore.Rule
+		if !noIgnoreVCS && gitRootIdx >= 0 && i == gitRootIdx {
+			if r, err := ignore.ParseFile(filepath.Join(dir, ".git", "info", "exclude"), false); err == nil {
+				rules = append(rules, r...)
+			}
+		}
+		if !noIgnoreVCS && gitRootIdx >= 0 && i <= gitRootIdx {
+			if r, err := ignore.ParseFile(filepath.Join(dir, ".gitignore"), false); err == nil {
+				rules = append(rules, r...)
+			}
+		}
+		for _, igName := range []string{".ignore", ".fdignore"} {
+			if r, err := ignore.ParseFile(filepath.Join(dir, igName), false); err == nil {
+				rules = append(rules, r...)
+			}
+		}
+		if len(rules) > 0 {
+			scope = ignore.NewScope(scope, dir, rules)
+		}
+	}
+	if !noIgnoreVCS && gitRootIdx == -2 {
+		if r, err := ignore.ParseFile(filepath.Join(abs, ".git", "info", "exclude"), false); err == nil && len(r) > 0 {
+			scope = ignore.NewScope(scope, abs, r)
+		}
+	}
+	return scope, inGit
 }
 
 func matchFdType(path, name string, mode fs.FileMode, fi os.FileInfo, allowed map[byte]bool) bool {
-	if allowed['l'] && mode&fs.ModeSymlink != 0 {
-		return true
+	// Base entry kinds (f, d, l, s, p) are ORed; modifier kinds (x, e) are ANDed with them (matching fd).
+	hasBase := allowed['f'] || allowed['d'] || allowed['l'] || allowed['s'] || allowed['p']
+	if hasBase {
+		baseOK := (allowed['l'] && mode&fs.ModeSymlink != 0) ||
+			(allowed['d'] && mode.IsDir()) ||
+			(allowed['f'] && mode.IsRegular()) ||
+			(allowed['s'] && mode&fs.ModeSocket != 0) ||
+			(allowed['p'] && mode&fs.ModeNamedPipe != 0)
+		if !baseOK {
+			return false
+		}
 	}
-	if allowed['d'] && mode.IsDir() {
-		return true
-	}
-	if allowed['f'] && mode.IsRegular() {
-		return true
-	}
-	if allowed['s'] && mode&fs.ModeSocket != 0 {
-		return true
-	}
-	if allowed['p'] && mode&fs.ModeNamedPipe != 0 {
-		return true
-	}
-	if allowed['x'] && fi != nil && !fi.IsDir() {
+	if allowed['x'] {
+		if fi == nil || fi.IsDir() {
+			return false
+		}
 		if runtime.GOOS == "windows" {
 			ext := strings.ToLower(filepath.Ext(name))
-			if ext == ".exe" || ext == ".bat" || ext == ".cmd" || ext == ".ps1" {
-				return true
+			if ext != ".exe" && ext != ".bat" && ext != ".cmd" && ext != ".ps1" {
+				return false
 			}
-		} else if fi.Mode().Perm()&0o111 != 0 {
-			return true
+		} else if fi.Mode().Perm()&0o111 == 0 {
+			return false
 		}
 	}
-	if allowed['e'] && fi != nil {
+	if allowed['e'] {
+		if fi == nil {
+			return false
+		}
 		if fi.IsDir() {
-			if f, err := os.Open(path); err == nil {
-				names, rerr := f.Readdirnames(1)
-				_ = f.Close()
-				if len(names) == 0 && (rerr == nil || rerr == io.EOF) {
-					return true
-				}
+			f, err := os.Open(path)
+			if err != nil {
+				return false
 			}
-		} else if fi.Mode().IsRegular() && fi.Size() == 0 {
-			return true
+			names, rerr := f.Readdirnames(1)
+			_ = f.Close()
+			if len(names) != 0 || (rerr != nil && rerr != io.EOF) {
+				return false
+			}
+		} else if !fi.Mode().IsRegular() || fi.Size() != 0 {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 // expandFdPlaceholders replaces fd command placeholders:
