@@ -295,12 +295,20 @@ func Compile(cfg Config) (*Matcher, error) {
 	synFlags &^= syntax.OneLine // clear OneLine => multiline ^/$
 
 	// Fast path 2: Backreferences (\1..\9) via pure-Go backtracking VM + SIMD prefilter.
+	// Compile each pattern independently so `-e '(a)\1' -e '(b)\1'` preserves per-pattern group indices.
 	if !cfg.FixedStrings && backref.HasBackref(combined) {
-		targetPat := combined
-		if cfg.WordRegexp || cfg.LineRegexp {
-			targetPat = wrapWordOrLine(combined, cfg)
+		branchPats := make([]string, len(cfg.Patterns))
+		for i, rawPat := range cfg.Patterns {
+			p, pASCII := preprocessRustFlags(rawPat, cfg.NoUnicode)
+			if !pASCII && !cfg.NoUnicode {
+				p = expandUnicodeWordClasses(p)
+			}
+			if cfg.WordRegexp || cfg.LineRegexp {
+				p = wrapWordOrLine(p, cfg)
+			}
+			branchPats[i] = p
 		}
-		br, err := backref.CompileWithFlags(targetPat, synFlags)
+		br, err := backref.CompileMultiWithFlags(branchPats, synFlags)
 		if err != nil {
 			return nil, fmt.Errorf("regex compile error: %w", err)
 		}

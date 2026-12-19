@@ -171,6 +171,36 @@ func TestGrepModeAndParity(t *testing.T) {
 		if code != 0 || out.String() != "val = val\n" {
 			t.Fatalf("gg ERE backref: code=%d out=%q err=%q", code, out.String(), errBuf.String())
 		}
+
+		// Multi-pattern -e with independent \1 backrefs
+		out.Reset()
+		errBuf.Reset()
+		code = cli.Run([]string{"--grep", "-E", "-e", `([a-z]+)=\1`, "-e", `([0-9]+)-\1`}, strings.NewReader("ab=cd\nab=ab\n12-34\n55-55\n"), &out, &errBuf)
+		if code != 0 || out.String() != "ab=ab\n55-55\n" {
+			t.Fatalf("grep multi -e backref: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+
+		// GNU BRE \{,2\} (omitted lower bound -> {0,2})
+		out.Reset()
+		errBuf.Reset()
+		code = cli.Run([]string{"--grep", `^foo[0-9]\{,2\}bar$`}, strings.NewReader("foobar\nfoo1bar\nfoo12bar\nfoo123bar\n"), &out, &errBuf)
+		if code != 0 || out.String() != "foobar\nfoo1bar\nfoo12bar\n" {
+			t.Fatalf("grep BRE {,2}: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+
+		// GNU/BSD grep binary file match message
+		binFile := filepath.Join(dir, "sample.bin")
+		if err := os.WriteFile(binFile, []byte("abc\x00needle_bin\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		errBuf.Reset()
+		code = cli.Run([]string{"--grep", "needle_bin", binFile}, nil, &out, &errBuf)
+		wantBin := "Binary file " + binFile + " matches\n"
+		if code != 0 || out.String() != wantBin {
+			t.Fatalf("grep binary msg: code=%d out=%q want=%q", code, out.String(), wantBin)
+		}
+		_ = os.Remove(binFile)
 	}
 
 	// 7. Parity check against system grep on Unix
@@ -696,6 +726,20 @@ func TestFdComprehensiveFlags(t *testing.T) {
 		code := cli.Run([]string{"--fd", "-e", "md", "", dir, "-X", "echo", "ALL:"}, nil, &out, &errBuf)
 		if code != 0 || strings.TrimSpace(out.String()) != "ALL: "+filepath.Join(dir, "sub", "deep", "leaf.md") {
 			t.Fatalf("fd -X batch: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+
+		// -L symlink cycle protection: loop -> .. must terminate cleanly without infinite recursion
+		loopLink := filepath.Join(dir, "sub", "loop")
+		if err := os.Symlink(dir, loopLink); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Remove(loopLink)
+
+		out.Reset()
+		errBuf.Reset()
+		code = cli.Run([]string{"--fd", "-L", "alpha.go", dir}, nil, &out, &errBuf)
+		if code != 0 || !strings.Contains(out.String(), "alpha.go") {
+			t.Fatalf("fd -L symlink cycle: code=%d out=%q err=%q", code, out.String(), errBuf.String())
 		}
 	}
 }

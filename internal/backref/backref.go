@@ -189,47 +189,108 @@ func Compile(pattern string) (*Regexp, error) {
 
 // CompileWithFlags compiles pattern with the specified regexp/syntax flags.
 func CompileWithFlags(pattern string, flags syntax.Flags) (*Regexp, error) {
-	rewritten, base, found := rewriteBackrefs(pattern)
-	synRE, err := syntax.Parse(rewritten, flags)
-	if err != nil {
-		return nil, err
+	return CompileMultiWithFlags([]string{pattern}, flags)
+}
+
+// CompileMultiWithFlags compiles one or more independent patterns into a single
+// alternation Regexp where each pattern's backreferences (\1..\9) resolve against
+// that pattern's own capture groups (no cross-pattern group-number collisions).
+func CompileMultiWithFlags(patterns []string, flags syntax.Flags) (*Regexp, error) {
+	if len(patterns) == 0 {
+		return nil, fmt.Errorf("no patterns provided")
 	}
 
-	maxCap := synRE.MaxCap()
-	names := make([]string, maxCap+1)
-	collectCapNames(synRE, names)
+	type parsedBranch struct {
+		simplified   *syntax.Regexp
+		wildAST      *syntax.Regexp
+		sentinelBase rune
+		hasSentinels bool
+		capOffset    int
+		maxCap       int
+	}
 
-	// Validate all backreference indices exist in the pattern before simplifying.
-	if found {
-		if err := validateSentinels(synRE, base, maxCap); err != nil {
+	branches := make([]parsedBranch, 0, len(patterns))
+	totalCaps := 0
+	names := []string{""} // group 0 = full match
+
+	for _, pattern := range patterns {
+		rewritten, base, found := rewriteBackrefs(pattern)
+		synRE, err := syntax.Parse(rewritten, flags)
+		if err != nil {
 			return nil, err
 		}
+		mc := synRE.MaxCap()
+		if found {
+			if err := validateSentinels(synRE, base, mc); err != nil {
+				return nil, err
+			}
+		}
+		branchNames := make([]string, mc+1)
+		collectCapNames(synRE, branchNames)
+		names = append(names, branchNames[1:]...)
+
+		wild := synRE
+		if found {
+			wild = replaceSentinelsWithWildcard(synRE, base)
+		}
+		branches = append(branches, parsedBranch{
+			simplified:   synRE.Simplify(),
+			wildAST:      wild,
+			sentinelBase: base,
+			hasSentinels: found,
+			capOffset:    totalCaps,
+			maxCap:       mc,
+		})
+		totalCaps += mc
 	}
 
-	// Build conservative over-approximation AST for SIMD prefilter & trigram index:
-	// every sentinel rune becomes .* (OpStar(OpAnyChar)).
 	var wildAST *syntax.Regexp
-	if found {
-		wildAST = replaceSentinelsWithWildcard(synRE, base)
+	if len(branches) == 1 {
+		wildAST = branches[0].wildAST
 	} else {
-		wildAST = synRE
+		subs := make([]*syntax.Regexp, len(branches))
+		for i, b := range branches {
+			subs[i] = b.wildAST
+		}
+		wildAST = &syntax.Regexp{Op: syntax.OpAlternate, Sub: subs}
 	}
 
-	simplified := synRE.Simplify()
-	c := &compiler{
-		sentinelBase: base,
-		hasSentinels: found,
-	}
-	// Wrap whole match in capture group 0
+	c := &compiler{}
 	c.emit(inst{op: opCap, arg: 0})
-	c.compileNode(simplified)
+	if len(branches) == 1 {
+		b := branches[0]
+		c.sentinelBase = b.sentinelBase
+		c.hasSentinels = b.hasSentinels
+		c.capOffset = b.capOffset
+		c.compileNode(b.simplified)
+	} else {
+		jmps := make([]int, 0, len(branches)-1)
+		for i, b := range branches {
+			c.sentinelBase = b.sentinelBase
+			c.hasSentinels = b.hasSentinels
+			c.capOffset = b.capOffset
+			if i < len(branches)-1 {
+				splitPC := c.emit(inst{op: opSplit})
+				c.prog[splitPC].arg2 = len(c.prog)
+				c.compileNode(b.simplified)
+				jmps = append(jmps, c.emit(inst{op: opJmp}))
+				c.prog[splitPC].arg = len(c.prog)
+			} else {
+				c.compileNode(b.simplified)
+			}
+		}
+		endPC := len(c.prog)
+		for _, j := range jmps {
+			c.prog[j].arg = endPC
+		}
+	}
 	c.emit(inst{op: opCap, arg: 1})
 	c.emit(inst{op: opMatch})
 
 	re := &Regexp{
 		prog:        c.prog,
-		numCaps:     2 * (maxCap + 1),
-		maxCap:      maxCap,
+		numCaps:     2 * (totalCaps + 1),
+		maxCap:      totalCaps,
 		numLoops:    c.numLoops,
 		names:       names,
 		wildcardAST: wildAST,
@@ -343,6 +404,7 @@ type compiler struct {
 	prog         []inst
 	sentinelBase rune
 	hasSentinels bool
+	capOffset    int
 	numLoops     int
 }
 
@@ -363,7 +425,7 @@ func (c *compiler) compileNode(re *syntax.Regexp) {
 		fold := re.Flags&syntax.FoldCase != 0
 		for _, r := range re.Rune {
 			if c.hasSentinels && r >= c.sentinelBase+1 && r <= c.sentinelBase+9 {
-				k := int(r - c.sentinelBase)
+				k := int(r-c.sentinelBase) + c.capOffset
 				c.emit(inst{op: opBackref, arg: k, fold: fold})
 			} else {
 				c.emit(inst{op: opRune, r: r, fold: fold})
@@ -389,11 +451,12 @@ func (c *compiler) compileNode(re *syntax.Regexp) {
 	case syntax.OpNoWordBoundary:
 		c.emit(inst{op: opEmpty, arg: int(syntax.EmptyNoWordBoundary)})
 	case syntax.OpCapture:
-		c.emit(inst{op: opCap, arg: 2 * re.Cap})
+		capIdx := re.Cap + c.capOffset
+		c.emit(inst{op: opCap, arg: 2 * capIdx})
 		for _, s := range re.Sub {
 			c.compileNode(s)
 		}
-		c.emit(inst{op: opCap, arg: 2*re.Cap + 1})
+		c.emit(inst{op: opCap, arg: 2*capIdx + 1})
 	case syntax.OpConcat:
 		for _, s := range re.Sub {
 			c.compileNode(s)

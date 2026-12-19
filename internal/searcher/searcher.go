@@ -39,9 +39,10 @@ type Config struct {
 	// IntraFileThreads caps the goroutines that split one large buffer into
 	// line-aligned chunks; <= 0 means GOMAXPROCS.
 	IntraFileThreads int
-	UseMmap          bool
-	Binary           BinaryMode
-	InvertMatch      bool
+	UseMmap           bool
+	Binary            BinaryMode
+	GrepBinaryMessage bool // format binary matches as "Binary file <path> matches" (GNU/BSD grep)
+	InvertMatch       bool
 	Passthru         bool
 	BeforeContext    int
 	AfterContext     int
@@ -258,6 +259,7 @@ func (s *Searcher) searchReaderWithWorker(w *workerState, r io.Reader, displayPa
 	if s.cfg.Matcher.IsMultiline() ||
 		s.cfg.InvertMatch ||
 		s.cfg.Passthru ||
+		(s.cfg.GrepBinaryMessage && s.cfg.Binary == BinaryAuto) ||
 		s.cfg.Printer.Mode == printer.ModeFilesWithMatches ||
 		s.cfg.Printer.Mode == printer.ModeFilesWithoutMatch ||
 		s.cfg.BeforeContext > 0 || s.cfg.AfterContext > 0 {
@@ -475,7 +477,13 @@ func (s *Searcher) searchBuffer(w *workerState, data []byte, displayPath string)
 			s.foundAny.Store(true)
 			s.stats.SearchesWithMatch.Add(1)
 			w.outBuf.Reset()
-			if s.cfg.Printer.WithFilename && displayPath != "" {
+			if s.cfg.GrepBinaryMessage {
+				label := displayPath
+				if label == "" {
+					label = "(standard input)"
+				}
+				fmt.Fprintf(&w.outBuf, "Binary file %s matches\n", label)
+			} else if s.cfg.Printer.WithFilename && displayPath != "" {
 				fmt.Fprintf(&w.outBuf, "%s: binary file matches (found \"\\0\" byte)\n", displayPath)
 			} else {
 				w.outBuf.WriteString("binary file matches (found \"\\0\" byte)\n")

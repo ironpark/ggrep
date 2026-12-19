@@ -129,7 +129,14 @@ func breToERE(pat string) string {
 			case '|':
 				b.WriteByte('|')
 				atExprStart = true
-			case '+', '?', '{', '}':
+			case '{':
+				b.WriteByte('{')
+				// GNU BRE allows \{,m\} (omitted lower bound); Go RE2 requires {0,m}.
+				if i+1 < len(pat) && pat[i+1] == ',' {
+					b.WriteByte('0')
+				}
+				atExprStart = false
+			case '+', '?', '}':
 				b.WriteByte(next)
 				atExprStart = false
 			case '<', '>':
@@ -745,13 +752,14 @@ func runGrep(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	s := searcher.New(searcher.Config{
-		Matcher:          m,
-		Printer:          pCfg,
-		Threads:          threads,
-		IntraFileThreads: runtime.GOMAXPROCS(0),
-		UseMmap:          true,
-		Binary:           opts.BinaryMode,
-		InvertMatch:      opts.InvertMatch,
+		Matcher:           m,
+		Printer:           pCfg,
+		Threads:           threads,
+		IntraFileThreads:  runtime.GOMAXPROCS(0),
+		UseMmap:           true,
+		Binary:            opts.BinaryMode,
+		GrepBinaryMessage: true,
+		InvertMatch:       opts.InvertMatch,
 		BeforeContext:    opts.BeforeContext,
 		AfterContext:     opts.AfterContext,
 		MaxCount:         opts.MaxCount,

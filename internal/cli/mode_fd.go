@@ -687,6 +687,7 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 	var stop atomic.Bool
 	var matchCount atomic.Int64
 	var hadError atomic.Bool
+	var visitedDirs sync.Map // canonical dir path -> struct{} when opts.Follow is true
 
 	bw := bufio.NewWriterSize(stdout, 64*1024)
 	var outMu sync.Mutex
@@ -796,6 +797,11 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 		absRoot := root
 		if a, err := filepath.Abs(root); err == nil {
 			absRoot = a
+		}
+		if opts.Follow {
+			if realRoot, rerr := filepath.EvalSymlinks(absRoot); rerr == nil {
+				visitedDirs.Store(realRoot, struct{}{})
+			}
 		}
 		rootDev, hasRootDev := walker.DeviceID(absRoot, fi)
 		rootScope := globalScope
@@ -932,16 +938,23 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 
 						// Recurse into directories before or alongside matching
 						if isDir && (opts.MaxDepth == 0 || nextDepth < opts.MaxDepth) {
-							okDev := true
-							if opts.OneFS && job.hasRootDev {
+							okDescend := true
+							if opts.Follow {
+								if realDir, rerr := filepath.EvalSymlinks(childDisk); rerr == nil {
+									if _, loaded := visitedDirs.LoadOrStore(realDir, struct{}{}); loaded {
+										okDescend = false
+									}
+								}
+							}
+							if okDescend && opts.OneFS && job.hasRootDev {
 								if fi == nil {
 									fi, _ = de.Info()
 								}
 								if dev, ok := walker.DeviceID(childDisk, fi); ok && dev != job.rootDev {
-									okDev = false
+									okDescend = false
 								}
 							}
-							if okDev {
+							if okDescend {
 								enqueue(fdDirJob{
 									diskPath:    childDisk,
 									displayPath: childDisplay,

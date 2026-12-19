@@ -355,6 +355,32 @@ func TestBackrefTrigramIndexPruningParity(t *testing.T) {
 	}
 }
 
+func TestBackrefMultiPatternGroupOffsets(t *testing.T) {
+	// Each -e pattern uses its own \1 / \2 capture indices without colliding across branches.
+	m, err := matcher.Compile(matcher.Config{
+		Patterns: []string{
+			`([a-z]+):([0-9]+):\2`,
+			`([A-Z]+)===\1`,
+		},
+	})
+	if err != nil {
+		t.Fatalf("multi-pattern backref compile failed: %v", err)
+	}
+
+	if !m.HasAnyMatch([]byte("key:42:42\n")) {
+		t.Fatal("expected branch 1 match on key:42:42")
+	}
+	if m.HasAnyMatch([]byte("key:42:99\n")) {
+		t.Fatal("expected branch 1 non-match on key:42:99")
+	}
+	if !m.HasAnyMatch([]byte("FOO===FOO\n")) {
+		t.Fatal("expected branch 2 match on FOO===FOO")
+	}
+	if m.HasAnyMatch([]byte("FOO===BAR\n")) {
+		t.Fatal("expected branch 2 non-match on FOO===BAR")
+	}
+}
+
 // Reference oracle PBT: verify backref.Regexp + SIMD-prefiltered matcher against an
 // independent pure-Go oracle for repeated words, paired tags, and nested captures.
 func TestHomunBackrefOracleAndSIMDPrefilterParity(t *testing.T) {
