@@ -29,23 +29,26 @@ const (
 
 // Config configures the file & buffer searcher.
 type Config struct {
-	Matcher        *matcher.Matcher
-	Printer        printer.Config
-	Threads        int
-	UseMmap        bool
-	Binary         BinaryMode
-	InvertMatch    bool
-	Passthru       bool
-	BeforeContext  int
-	AfterContext   int
-	MaxCount       int // -m, 0 = unlimited
-	MaxBytes       int64
-	StopOnNonMatch bool
-	SearchZip      bool
-	Stats          bool
-	NoMessages     bool
-	OutWriter      io.Writer
-	ErrWriter      io.Writer
+	Matcher *matcher.Matcher
+	Printer printer.Config
+	Threads int
+	// IntraFileThreads caps the goroutines that split one large buffer into
+	// line-aligned chunks; <= 0 means GOMAXPROCS.
+	IntraFileThreads int
+	UseMmap          bool
+	Binary           BinaryMode
+	InvertMatch      bool
+	Passthru         bool
+	BeforeContext    int
+	AfterContext     int
+	MaxCount         int // -m, 0 = unlimited
+	MaxBytes         int64
+	StopOnNonMatch   bool
+	SearchZip        bool
+	Stats            bool
+	NoMessages       bool
+	OutWriter        io.Writer
+	ErrWriter        io.Writer
 }
 
 // Stats aggregates atomic search statistics for --stats and --json summary.
@@ -319,10 +322,15 @@ func (s *Searcher) searchBuffer(w *workerState, data []byte, displayPath string)
 	}
 
 	mode := s.cfg.Printer.Mode
+	parallel := s.canSearchParallel(data)
+	hasMatch := s.hasMatch
+	if parallel {
+		hasMatch = s.hasMatchParallel
+	}
 
 	// Ultra-fast path: Quiet (-q)
 	if mode == printer.ModeQuiet {
-		if s.hasMatch(data) {
+		if hasMatch(data) {
 			s.foundAny.Store(true)
 			s.stats.SearchesWithMatch.Add(1)
 			return false
@@ -332,7 +340,7 @@ func (s *Searcher) searchBuffer(w *workerState, data []byte, displayPath string)
 
 	// Ultra-fast path: Files with matches (-l)
 	if mode == printer.ModeFilesWithMatches {
-		if s.hasMatch(data) {
+		if hasMatch(data) {
 			s.foundAny.Store(true)
 			s.stats.SearchesWithMatch.Add(1)
 			w.outBuf.Reset()
@@ -344,7 +352,7 @@ func (s *Searcher) searchBuffer(w *workerState, data []byte, displayPath string)
 
 	// Ultra-fast path: Files without match (--files-without-match)
 	if mode == printer.ModeFilesWithoutMatch {
-		if !s.hasMatch(data) {
+		if !hasMatch(data) {
 			s.foundAny.Store(true)
 			w.outBuf.Reset()
 			s.cfg.Printer.WritePathLine(&w.outBuf, displayPath)
@@ -355,7 +363,12 @@ func (s *Searcher) searchBuffer(w *workerState, data []byte, displayPath string)
 
 	// Fast path: Count (-c) / CountMatches (--count-matches)
 	if mode == printer.ModeCount || mode == printer.ModeCountMatches {
-		ml, tm := s.countChunk(data)
+		var ml, tm int
+		if parallel {
+			ml, tm = s.countChunkParallel(data)
+		} else {
+			ml, tm = s.countChunk(data)
+		}
 		if s.cfg.MaxCount > 0 && ml > s.cfg.MaxCount {
 			ml = s.cfg.MaxCount
 		}
@@ -396,6 +409,18 @@ func (s *Searcher) searchBuffer(w *workerState, data []byte, displayPath string)
 	// Multiline (-U) path
 	if s.cfg.Matcher.IsMultiline() {
 		return s.searchMultiline(w, data, displayPath, startTime)
+	}
+
+	// Large files: scan line-aligned chunks on all cores, output stitched in order.
+	if parallel && !isBinary {
+		matchedLines, totalMatches := s.searchStandardParallel(data, displayPath)
+		if matchedLines > 0 {
+			s.foundAny.Store(true)
+			s.stats.SearchesWithMatch.Add(1)
+			s.stats.MatchedLines.Add(int64(matchedLines))
+			s.stats.Matches.Add(int64(totalMatches))
+		}
+		return true
 	}
 
 	// Standard / Context / Vimgrep / JSON path

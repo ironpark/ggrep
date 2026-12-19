@@ -156,23 +156,26 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	s := searcher.New(searcher.Config{
-		Matcher:        m,
-		Printer:        pCfg,
-		Threads:        threads,
-		UseMmap:        opts.UseMmap,
-		Binary:         binMode,
-		InvertMatch:    opts.InvertMatch,
-		Passthru:       opts.Passthru,
-		BeforeContext:  opts.BeforeContext,
-		AfterContext:   opts.AfterContext,
-		MaxCount:       opts.MaxCount,
-		MaxBytes:       opts.MaxBytes,
-		StopOnNonMatch: opts.StopOnNonMatch,
-		SearchZip:      opts.SearchZip,
-		Stats:          opts.Stats,
-		NoMessages:     opts.NoMessages,
-		OutWriter:      outBuf,
-		ErrWriter:      stderr,
+		Matcher: m,
+		Printer: pCfg,
+		Threads: threads,
+		// An explicit -j caps intra-file parallelism too; otherwise use every core,
+		// since splitting one file has none of the walker's VFS lock contention.
+		IntraFileThreads: opts.Threads,
+		UseMmap:          opts.UseMmap,
+		Binary:           binMode,
+		InvertMatch:      opts.InvertMatch,
+		Passthru:         opts.Passthru,
+		BeforeContext:    opts.BeforeContext,
+		AfterContext:     opts.AfterContext,
+		MaxCount:         opts.MaxCount,
+		MaxBytes:         opts.MaxBytes,
+		StopOnNonMatch:   opts.StopOnNonMatch,
+		SearchZip:        opts.SearchZip,
+		Stats:            opts.Stats,
+		NoMessages:       opts.NoMessages,
+		OutWriter:        outBuf,
+		ErrWriter:        stderr,
 	})
 
 	if readStdin {

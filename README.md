@@ -15,6 +15,9 @@
   - Analyzes regexes via `regexp/syntax`: bypasses Go's `regexp` engine completely for pure literals (ASCII & UTF-8), literal alternations, and Unicode case-folded literals/alternations; automatically extracts prefix literals, required inner literals, alternation prefix sets, ASCII byte classes, or non-ASCII UTF-8 prefilters (`\p{Greek}`).
   - Compiles literal-free regexes (including full Unicode `\w`) into a UTF-8 **Byte-Level Lazy DFA** with compressed byte equivalence classes, DAG deduplication, absorbing-sentinel 4× unrolled branchless transitions (~690 MB/s single-core, ~19× faster than Go stdlib `regexp`), and per-worker pooled state caches.
   - Supports Rust/ripgrep inline `(?-u)` / `(?u)` flags and Unicode `\w` / `-w` word boundaries.
+- **Intra-File Parallel Search (`internal/searcher`)**:
+  - Files ≥ 8 MB are split into line-aligned chunks and searched on all cores, then stitched back in order; output (line numbers, byte offsets, headings, colors, `-o`, `-r`, `--vimgrep`, `-c`, `-l`, `-q`) is byte-identical to a sequential search.
+  - ripgrep parallelizes **across** files but searches each file on a single thread, so this is where ggrep pulls ahead on large single files. Context (`-A/-B/-C`), `-v`, `--passthru`, `-m`, `-U` and `--json` still search sequentially; `-j N` also caps the cores used per file.
 - **Zero-Copy File I/O & Parallel Directory Walker (`internal/walker`, `internal/searcher`)**:
   - Raw Unix `open`/`fstat`/`read`/`mmap`/`close` syscalls with stack-allocated `Stat_t` and per-worker reusable scratch buffers (zero `*os.File` / finalizer allocations per file, zero-copy `mmap` for files ≥ 64 KB)
   - Full `.gitignore`, `.ignore`, `.rgignore`, `.git/info/exclude`, global gitignore, `--glob`/`-g`/`-G`/`--iglob`, `-t`/`-T` built-in file types, and `-u`/`-uu`/`-uuu` unrestricted modes
@@ -100,38 +103,44 @@ make benchsuite-all
 
 Every single benchmark produced **100% identical line counts** between `rg` and `ggrep`.
 
+> **How to read the single-file tables.** `rg` searches one file on one thread no matter what `-j` says (`rg -j1` and `rg -j12` both take 2.08s on `subtitles_en_no_literal`). `ggrep` splits a large file across all cores. The **`ggrep -j1`** column is the fair per-core comparison; the **`ggrep`** column is the default, all-core result. The all-core speedup comes from using more cores, not from doing less work per core.
+
 #### 1. OpenSubtitles English — `en.sample.txt` (1.5 GB, 55,000,000 lines)
 
-| Benchmark | Pattern | Lines | `rg 16.0.0` | `ggrep` | Speedup |
-|---|---|---:|---:|---:|---:|
-| `subtitles_en_literal` | `Sherlock Holmes` | 830 | 0.133s | **0.110s** | **1.21×** |
-| `subtitles_en_literal` (`-n`) | `Sherlock Holmes` | 830 | 0.161s | **0.132s** | **1.22×** |
-| `subtitles_en_literal_casei` | `-i 'Sherlock Holmes'` | 871 | 0.233s | **0.178s** | **1.31×** |
-| `subtitles_en_literal_casei` (`-n`) | `-ni 'Sherlock Holmes'` | 871 | 0.261s | **0.191s** | **1.37×** |
-| `subtitles_en_literal_word` | `-nw 'Sherlock Holmes'` | 830 | 0.161s | **0.133s** | **1.21×** |
-| `subtitles_en_alternate` | 5 Sherlock names | 1,094 | 0.232s | **0.207s** | **1.12×** |
-| `subtitles_en_alternate` (`-n`) | 5 Sherlock names | 1,094 | 0.259s | **0.228s** | **1.14×** |
-| `subtitles_en_alternate_casei` | `-ni` 5 Sherlock names | 1,136 | 0.433s | **0.292s** | **1.48×** |
-| `subtitles_en_surrounding_words` | `\w+\s+Holmes\s+\w+` | 483 | 0.168s | **0.140s** | **1.20×** |
-| `subtitles_en_no_literal` | `\w{5}\s+...` (7×, Unicode) | 22 | **2.084s** | 2.510s | 0.83× |
-| `subtitles_en_no_literal` (ASCII) | `(?-u)\w{5}\s+...` (7×) | 22 | **2.021s** | 2.488s | 0.81× |
+| Benchmark | Pattern | Lines | `rg 16.0.0` | `ggrep -j1` (1 core) | `ggrep` (all cores) | vs `rg` |
+|---|---|---:|---:|---:|---:|---:|
+| `subtitles_en_literal` | `Sherlock Holmes` | 830 | 0.135s | 0.150s | **0.042s** | **3.2×** |
+| `subtitles_en_literal` (`-n`) | `Sherlock Holmes` | 830 | 0.160s | 0.139s | **0.046s** | **3.5×** |
+| `subtitles_en_literal_casei` | `-i 'Sherlock Holmes'` | 871 | 0.232s | 0.202s | **0.042s** | **5.5×** |
+| `subtitles_en_literal_casei` (`-n`) | `-ni 'Sherlock Holmes'` | 871 | 0.260s | 0.204s | **0.046s** | **5.7×** |
+| `subtitles_en_literal_word` | `-nw 'Sherlock Holmes'` | 830 | 0.162s | 0.139s | **0.045s** | **3.6×** |
+| `subtitles_en_alternate` | 5 Sherlock names | 1,094 | 0.233s | 0.215s | **0.042s** | **5.5×** |
+| `subtitles_en_alternate` (`-n`) | 5 Sherlock names | 1,094 | 0.259s | 0.211s | **0.047s** | **5.5×** |
+| `subtitles_en_alternate_casei` | `-ni` 5 Sherlock names | 1,136 | 0.432s | 0.231s | **0.047s** | **9.2×** |
+| `subtitles_en_surrounding_words` | `\w+\s+Holmes\s+\w+` | 483 | 0.174s | 0.142s | **0.047s** | **3.7×** |
+| `subtitles_en_no_literal` | `\w{5}\s+...` (7×, Unicode) | 22 | 2.087s | 2.565s | **0.139s** | **15.0×** |
+| `subtitles_en_no_literal` (ASCII) | `(?-u)\w{5}\s+...` (7×) | 22 | 1.976s | 2.550s | **0.129s** | **15.3×** |
 
 #### 2. OpenSubtitles Russian — `ru.txt` (1.6 GB, UTF-8 Cyrillic)
 
-| Benchmark | Pattern | Lines | `rg 16.0.0` | `ggrep` | Speedup |
-|---|---|---:|---:|---:|---:|
-| `subtitles_ru_literal` | `Шерлок Холмс` | 583 | 0.113s | **0.108s** | **1.05×** |
-| `subtitles_ru_literal` (`-n`) | `Шерлок Холмс` | 583 | 0.143s | **0.132s** | **1.08×** |
-| `subtitles_ru_literal_casei` | `-i 'Шерлок Холмс'` | 604 | 0.257s | **0.186s** | **1.38×** |
-| `subtitles_ru_literal_casei` (`-n`) | `-ni 'Шерлок Холмс'` | 604 | 0.285s | **0.205s** | **1.39×** |
-| `subtitles_ru_literal_word` | `-nw 'Шерлок Холмс'` | 579 | 0.144s | **0.129s** | **1.12×** |
-| `subtitles_ru_alternate` | 5 Cyrillic names | 691 | 0.327s | **0.244s** | **1.34×** |
-| `subtitles_ru_alternate` (`-n`) | 5 Cyrillic names | 691 | 0.354s | **0.267s** | **1.33×** |
-| `subtitles_ru_surrounding_words` | `\w+\s+Холмс\s+\w+` | 278 | 0.156s | **0.143s** | **1.09×** |
-| `subtitles_ru_alternate_casei` | `-ni` 5 Cyrillic names | 735 | **0.974s** | 1.819s | 0.54× |
-| `subtitles_ru_no_literal` | `\w{5}\s+...` (7×, Unicode) | 41 | **2.191s** | 2.639s | 0.83× |
+| Benchmark | Pattern | Lines | `rg 16.0.0` | `ggrep -j1` (1 core) | `ggrep` (all cores) | vs `rg` |
+|---|---|---:|---:|---:|---:|---:|
+| `subtitles_ru_literal` | `Шерлок Холмс` | 583 | 0.112s | 0.129s | **0.038s** | **2.9×** |
+| `subtitles_ru_literal` (`-n`) | `Шерлок Холмс` | 583 | 0.139s | 0.132s | **0.044s** | **3.2×** |
+| `subtitles_ru_literal_casei` | `-i 'Шерлок Холмс'` | 604 | 0.250s | 0.210s | **0.040s** | **6.3×** |
+| `subtitles_ru_literal_casei` (`-n`) | `-ni 'Шерлок Холмс'` | 604 | 0.287s | 0.208s | **0.055s** | **5.2×** |
+| `subtitles_ru_literal_word` | `-nw 'Шерлок Холмс'` | 579 | 0.142s | 0.129s | **0.045s** | **3.2×** |
+| `subtitles_ru_alternate` | 5 Cyrillic names | 691 | 0.325s | 0.270s | **0.042s** | **7.7×** |
+| `subtitles_ru_alternate` (`-n`) | 5 Cyrillic names | 691 | 0.348s | 0.268s | **0.047s** | **7.4×** |
+| `subtitles_ru_surrounding_words` | `\w+\s+Холмс\s+\w+` | 278 | 0.149s | 0.142s | **0.045s** | **3.3×** |
+| `subtitles_ru_alternate_casei` | `-ni` 5 Cyrillic names | 735 | 0.932s | 1.894s | **0.114s** | **8.2×** |
+| `subtitles_ru_no_literal` | `\w{5}\s+...` (7×, Unicode) | 41 | 2.178s | 2.654s | **0.154s** | **14.1×** |
+
+On a single core `ggrep` is still slower than `rg` on the literal-free (`no_literal`, ~0.8×) and Cyrillic case-insensitive alternation (`ru_alternate_casei`, ~0.5×) cases, and roughly even (~0.9×) on plain literals without `-n`.
 
 #### 3. Linux Kernel Tree — `BurntSushi/linux` (79,435 files)
+
+Both tools already use every core here (one file per thread), and both are bound by the macOS `open()` syscall: merely opening and closing the 79k files takes ~0.72s with 12 threads, so the ceiling for any walker is ~1.2× over these numbers.
 
 | Benchmark | Pattern | Lines | `rg 16.0.0` | `ggrep` | Ratio |
 |---|---|---:|---:|---:|---:|
