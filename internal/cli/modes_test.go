@@ -132,6 +132,44 @@ func TestGrepModeAndParity(t *testing.T) {
 		}
 	}
 
+	// 6b. Newline-separated patterns in -e, empty -f pattern file, and --label on stdin
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--grep", "-e", "Hello World\nfoo+bar (literal)", filepath.Join(dir, "beta.txt")}, nil, &out, &errBuf)
+		if code != 0 || out.String() != "Hello World\nfoo+bar (literal)\n" {
+			t.Fatalf("grep newline -e: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+
+		out.Reset()
+		errBuf.Reset()
+		code = cli.Run([]string{"--grep", "-f", filepath.Join(dir, "empty.txt"), filepath.Join(dir, "alpha.go")}, nil, &out, &errBuf)
+		if code != 1 || out.Len() != 0 || errBuf.Len() != 0 {
+			t.Fatalf("grep empty -f: expected exit 1 & no output, got code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+
+		out.Reset()
+		errBuf.Reset()
+		code = cli.Run([]string{"--grep", "-H", "--label=stream", "hit"}, strings.NewReader("hit line\nmiss\n"), &out, &errBuf)
+		if code != 0 || out.String() != "stream:hit line\n" {
+			t.Fatalf("grep --label: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+
+		// BRE backreference \1 and default gg ERE backreference \1
+		out.Reset()
+		errBuf.Reset()
+		code = cli.Run([]string{"--grep", `\([a-z]\+\) \1`}, strings.NewReader("hello hello\nhello world\nfoo foo\n"), &out, &errBuf)
+		if code != 0 || out.String() != "hello hello\nfoo foo\n" {
+			t.Fatalf("grep BRE backref: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+
+		out.Reset()
+		errBuf.Reset()
+		code = cli.Run([]string{"--no-config", `([a-z]+) = \1`}, strings.NewReader("x = y\nval = val\n"), &out, &errBuf)
+		if code != 0 || out.String() != "val = val\n" {
+			t.Fatalf("gg ERE backref: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+
 	// 7. Parity check against system grep on Unix
 	if runtime.GOOS != "windows" {
 		if grepBin, err := exec.LookPath("grep"); err == nil {
@@ -270,6 +308,24 @@ func TestFindModeAndParity(t *testing.T) {
 		}
 	}
 
+	// 5c. Future mtime file must NOT match -mtime 0
+	{
+		fut := filepath.Join(dir, "future.txt")
+		if err := os.WriteFile(fut, []byte("future"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ft := time.Now().Add(2 * time.Hour)
+		if err := os.Chtimes(fut, ft, ft); err != nil {
+			t.Fatal(err)
+		}
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--find", dir, "-name", "future.txt", "-mtime", "0"}, nil, &out, &errBuf)
+		if code != 0 || strings.Contains(out.String(), "future.txt") {
+			t.Fatalf("find -mtime 0 should not match future file, got code=%d out=%q", code, out.String())
+		}
+		_ = os.Remove(fut)
+	}
+
 	// 6. Parity check against system find on Unix
 	if runtime.GOOS != "windows" {
 		if findBin, err := exec.LookPath("find"); err == nil {
@@ -387,6 +443,53 @@ func TestFdMode(t *testing.T) {
 		}
 		if strings.TrimSpace(out.String()) != "leaf leaf.md" {
 			t.Fatalf("fd -x placeholders got %q, want %q", strings.TrimSpace(out.String()), "leaf leaf.md")
+		}
+	}
+
+	// 7. -t f -t e (AND composition: only empty files, not non-empty files or empty dirs)
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--fd", "-t", "f", "-t", "e", "", dir}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("fd -t f -t e exit=%d err=%q", code, errBuf.String())
+		}
+		lines := sortedNonEmptyLines(out.String())
+		want := []string{filepath.Join(dir, "empty.txt")}
+		if !slices.Equal(lines, want) {
+			t.Fatalf("fd -t f -t e got %v, want %v", lines, want)
+		}
+	}
+
+	// 8. Ancestor .gitignore respected when searching a subdirectory (repo/sub)
+	{
+		ignoredSub := filepath.Join(dir, "sub", "ignored.log")
+		if err := os.WriteFile(ignoredSub, []byte("ignored inside sub\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--fd", "", filepath.Join(dir, "sub")}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("fd subdir ancestor gitignore exit=%d err=%q", code, errBuf.String())
+		}
+		if strings.Contains(out.String(), "ignored.log") {
+			t.Fatalf("expected parent .gitignore to exclude sub/ignored.log, got:\n%s", out.String())
+		}
+		if !strings.Contains(out.String(), "nested.go") {
+			t.Fatalf("expected sub/nested.go included, got:\n%s", out.String())
+		}
+	}
+
+	// 9. --and requires all patterns to match
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--fd", "sub", "--full-path", "--and", `\.go$`, dir}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("fd --and exit=%d err=%q", code, errBuf.String())
+		}
+		lines := sortedNonEmptyLines(out.String())
+		want := []string{filepath.Join(dir, "sub", "nested.go")}
+		if !slices.Equal(lines, want) {
+			t.Fatalf("fd --and got %v, want %v", lines, want)
 		}
 	}
 }

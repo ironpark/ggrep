@@ -264,7 +264,7 @@ gg --fd -e md "" . -x echo "{/.}" "{/}"
 
 `gg` parses all `rg 16.0.0` short (42/42) and long (108/108) flags, including `--pre`/`--pre-glob`, `--hyperlink-format`/`--hostname-bin`, `--line-buffered`, `--generate` (`man` & shell completions), and `--no-*` negations, and is verified by automated byte-for-byte parity tests against `rg 16.0.0`. Known engine differences:
 
-- `-P` / `--pcre2` / `--auto-hybrid-regex`: accepted for CLI compatibility, but `gg` always uses its linear-time SIMD + Lazy DFA + Go RE2 engine (PCRE2 lookarounds and backreferences are not supported; `--pcre2-version` reports PCRE2 unavailable).
+- `-P` / `--pcre2` / `--auto-hybrid-regex`: accepted for CLI compatibility; `gg` uses its linear-time SIMD + Lazy DFA + Go RE2 engine by default, and automatically supports backreferences (`\1`–`\9`) via a built-in pure-Go backtracking VM with SIMD prefiltering (PCRE2 lookarounds are not supported; `--pcre2-version` reports PCRE2 unavailable).
 - `-E` / `--encoding`: accepted for CLI compatibility; files are searched as UTF-8 / raw bytes.
 
 ## Testing & Reproducing Benchmarks

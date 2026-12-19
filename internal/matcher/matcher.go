@@ -9,6 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/ironpark/ggrep/internal/backref"
 	"github.com/ironpark/ggrep/internal/dfa"
 	"github.com/ironpark/ggrep/internal/simdsearch"
 )
@@ -40,11 +41,22 @@ const (
 	stratFullRegex
 )
 
+// regexEngine is satisfied by both Go's *regexp.Regexp and *backref.Regexp.
+type regexEngine interface {
+	Match(b []byte) bool
+	FindIndex(b []byte) []int
+	FindAllIndex(b []byte, n int) [][]int
+	FindSubmatchIndex(b []byte) []int
+	ReplaceAll(src, repl []byte) []byte
+	Expand(dst, template, src []byte, match []int) []byte
+}
+
 // Matcher is a thread-safe, SIMD-accelerated pattern matcher.
 type Matcher struct {
-	cfg      Config
-	strat    strategy
-	lineTerm byte
+	cfg       Config
+	strat     strategy
+	lineTerm  byte
+	isBackref bool
 
 	// Pure literal searchers
 	memmem *simdsearch.Memmem
@@ -60,8 +72,8 @@ type Matcher struct {
 	// Byte-level Lazy DFA for literal-free regexes (stratLazyDFA)
 	lazyDFA *dfa.LazyDFA
 
-	// Compiled Go regexp (used for stratPrefilterRegex, stratFullRegex, span extraction, or -r with captures)
-	re *regexp.Regexp
+	// Compiled regex engine (*regexp.Regexp or *backref.Regexp)
+	re regexEngine
 
 	// Normalized parsed AST (nil for fast-path FixedStrings)
 	synRE *syntax.Regexp
@@ -282,6 +294,24 @@ func Compile(cfg Config) (*Matcher, error) {
 	synFlags |= syntax.OneLine
 	synFlags &^= syntax.OneLine // clear OneLine => multiline ^/$
 
+	// Fast path 2: Backreferences (\1..\9) via pure-Go backtracking VM + SIMD prefilter.
+	if !cfg.FixedStrings && backref.HasBackref(combined) {
+		targetPat := combined
+		if cfg.WordRegexp || cfg.LineRegexp {
+			targetPat = wrapWordOrLine(combined, cfg)
+		}
+		br, err := backref.CompileWithFlags(targetPat, synFlags)
+		if err != nil {
+			return nil, fmt.Errorf("regex compile error: %w", err)
+		}
+		m.re = br
+		m.isBackref = true
+		m.synRE = br.WildcardAST()
+		analysis := analyzeRegex(m.synRE)
+		m.attachPrefilter(analysis, m.synRE)
+		return m, nil
+	}
+
 	synRE, err := syntax.Parse(combined, synFlags)
 	if err != nil {
 		return nil, fmt.Errorf("regex parse error: %w", err)
@@ -456,7 +486,7 @@ func (m *Matcher) attachPrefilter(a astAnalysis, synRE *syntax.Regexp) {
 }
 
 func (m *Matcher) tryAttachLazyDFA(synRE *syntax.Regexp) {
-	if synRE != nil && !m.cfg.Multiline && !m.cfg.CRLF {
+	if !m.isBackref && synRE != nil && !m.cfg.Multiline && !m.cfg.CRLF {
 		if ld, err := dfa.Compile(synRE, m.lineTerm); err == nil {
 			m.lazyDFA = ld
 			m.strat = stratLazyDFA
@@ -546,20 +576,27 @@ func (m *Matcher) StrategyName() string {
 	case stratMultiAC:
 		return "aho-corasick"
 	case stratPrefilterRegex:
+		eng := "regex"
+		if m.isBackref {
+			eng = "backref"
+		}
 		switch m.prefKind {
 		case prefilterSingle:
-			return "simd-memmem+regex"
+			return "simd-memmem+" + eng
 		case prefilterMulti:
-			return "simd-teddy+regex"
+			return "simd-teddy+" + eng
 		case prefilterASCIISet:
-			return "simd-asciiset+regex"
+			return "simd-asciiset+" + eng
 		case prefilterNonASCII:
-			return "simd-nonascii+regex"
+			return "simd-nonascii+" + eng
 		}
-		return "prefilter+regex"
+		return "prefilter+" + eng
 	case stratLazyDFA:
 		return "lazy-dfa"
 	default:
+		if m.isBackref {
+			return "backref"
+		}
 		return "regex"
 	}
 }
