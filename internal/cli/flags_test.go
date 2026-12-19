@@ -182,9 +182,10 @@ func TestCacheClearFlag(t *testing.T) {
 	cacheDir := t.TempDir()
 	keep := filepath.Join(cacheDir, "unrelated.txt")
 	idxFile := filepath.Join(cacheDir, "abc123.idx")
+	headFile := filepath.Join(cacheDir, "abc123.idx.head")
 	lockFile := filepath.Join(cacheDir, "abc123.idx.lock")
 	tmpFile := filepath.Join(cacheDir, ".ggrep-idx-123.tmp")
-	for _, p := range []string{keep, idxFile, lockFile, tmpFile} {
+	for _, p := range []string{keep, idxFile, headFile, lockFile, tmpFile} {
 		if err := os.WriteFile(p, []byte("data"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -195,10 +196,10 @@ func TestCacheClearFlag(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("--cache-clear exit=%d stderr=%s", code, errBuf.String())
 	}
-	if !strings.Contains(out.String(), "cleared 3 cache file(s)") {
+	if !strings.Contains(out.String(), "cleared 4 cache file(s)") {
 		t.Fatalf("unexpected output: %q", out.String())
 	}
-	for _, p := range []string{idxFile, lockFile, tmpFile} {
+	for _, p := range []string{idxFile, headFile, lockFile, tmpFile} {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Fatalf("expected %s to be deleted", p)
 		}

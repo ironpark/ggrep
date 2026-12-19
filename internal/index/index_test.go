@@ -23,6 +23,22 @@ func mustWriteFile(t *testing.T, path, content string) {
 	}
 }
 
+func activeIndexFile(t *testing.T, idxPath string) string {
+	t.Helper()
+	raw, err := os.ReadFile(idxPath + ".head")
+	if err != nil {
+		return idxPath
+	}
+	name := string(raw)
+	for len(name) > 0 && (name[len(name)-1] == '\n' || name[len(name)-1] == '\r') {
+		name = name[:len(name)-1]
+	}
+	if name == "" {
+		return idxPath
+	}
+	return filepath.Join(filepath.Dir(idxPath), name)
+}
+
 func TestIndexBuildVerifyAndCorruptionRecovery(t *testing.T) {
 	ctx := context.Background()
 	repo := t.TempDir()
@@ -81,12 +97,13 @@ func TestIndexBuildVerifyAndCorruptionRecovery(t *testing.T) {
 	_ = idx.Close()
 
 	// Corrupt header byte and verify Open automatically rebuilds cleanly
-	raw, err := os.ReadFile(idxPath)
+	backingPath := activeIndexFile(t, idxPath)
+	raw, err := os.ReadFile(backingPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	raw[24] ^= 0xFF
-	if err := os.WriteFile(idxPath, raw, 0o600); err != nil {
+	if err := os.WriteFile(backingPath, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	idx2, err := index.Open(ctx, index.OpenConfig{
@@ -102,8 +119,9 @@ func TestIndexBuildVerifyAndCorruptionRecovery(t *testing.T) {
 	}
 
 	// Truncated file also recovers cleanly
+	backingPath2 := activeIndexFile(t, idxPath)
 	_ = idx2.Close()
-	if err := os.WriteFile(idxPath, raw[:32], 0o600); err != nil {
+	if err := os.WriteFile(backingPath2, raw[:32], 0o600); err != nil {
 		t.Fatal(err)
 	}
 	idx3, err := index.Open(ctx, index.OpenConfig{Root: repo, IndexPath: idxPath})

@@ -361,6 +361,7 @@ func (idx *Index) loadExisting() error {
 	idx.mu.Unlock()
 	if old != nil {
 		old.release()
+		cleanupSupersededIndex(idx.indexPath)
 	}
 	// Touch index mtime lightly? Avoid mutating mtime on open; LRU can use lock/atime or sidecar.
 	return nil

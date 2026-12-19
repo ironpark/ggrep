@@ -1,4 +1,4 @@
-//go:build !(darwin || linux || freebsd || netbsd || openbsd || dragonfly)
+//go:build !(darwin || linux || freebsd || netbsd || openbsd || dragonfly || windows)
 
 package index
 
@@ -36,3 +36,9 @@ func withFaultGuard(fn func() error) error {
 }
 
 func syncDir(_ string) {}
+
+func publishIndexFile(tmpPath, indexPath string) error {
+	return os.Rename(tmpPath, indexPath)
+}
+
+func cleanupSupersededIndex(_ string) {}

@@ -101,6 +101,7 @@ func clearCache(cacheDir string) (removed int, bytesFreed int64, dir string, err
 		name := e.Name()
 		isCacheFile := strings.HasSuffix(name, ".idx") ||
 			strings.HasSuffix(name, ".idx.lock") ||
+			strings.HasSuffix(name, ".idx.head") ||
 			(strings.HasPrefix(name, ".ggrep-idx-") && strings.HasSuffix(name, ".tmp"))
 		if !isCacheFile {
 			continue

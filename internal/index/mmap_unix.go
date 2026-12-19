@@ -65,3 +65,9 @@ func syncDir(dir string) {
 		_ = d.Close()
 	}
 }
+
+func publishIndexFile(tmpPath, indexPath string) error {
+	return os.Rename(tmpPath, indexPath)
+}
+
+func cleanupSupersededIndex(_ string) {}

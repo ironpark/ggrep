@@ -745,7 +745,7 @@ func buildIndexLocked(ctx context.Context, absRoot string, cfg BuildConfig) erro
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, cfg.IndexPath); err != nil {
+	if err := publishIndexFile(tmpPath, cfg.IndexPath); err != nil {
 		return err
 	}
 	syncDir(idxDir)
