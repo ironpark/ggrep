@@ -63,6 +63,10 @@ type Cache struct {
 	gen     uint32
 	stack   []uint32
 	nextSet []uint32
+
+	// Shift-DFA accelerator for the hot states (shift.go); nil when unused.
+	accel    *shiftAccel
+	accelOff bool // profiling or the escape rate ruled the accelerator out
 }
 
 // Compile compiles a parsed syntax.Regexp into a byte-level LazyDFA.
@@ -208,6 +212,7 @@ func (c *Cache) initStart() {
 
 func (c *Cache) reset() {
 	c.flushes++
+	c.accel = nil // its slots name states that no longer exist
 	c.initStart()
 }
 
@@ -427,6 +432,7 @@ const (
 	scanMatched
 	scanExhausted
 	scanFallback
+	scanRetry // the window must be rescanned (shift.go)
 )
 
 // rewind restarts st at the start of its current line, as after a cache flush.
@@ -645,6 +651,32 @@ func (d *LazyDFA) FindNextMatchingLine(buf []byte, from int) (lineStart, lineEnd
 	for pos < n {
 		var status scanStatus
 		var ls, le, end int
+		if cache.accel == nil && !cache.accelOff && n-pos >= shiftMinRemaining {
+			d.buildAccel(cache, buf[pos:pos+min(shiftProfileBytes, n-pos)])
+		}
+		if a := cache.accel; a != nil {
+			if sts, wend, ok := shiftWindow(buf, pos, lt); ok {
+				status, ls, le = d.scanShift(cache, buf, &sts, &flushes)
+				a.bytes += wend - pos
+				if a.bytes >= shiftMinRemaining && a.escapes*shiftMinBytesPerEscape > a.bytes {
+					cache.accel, cache.accelOff = nil, true // escapes cost more than they save
+				}
+				switch status {
+				case scanMatched:
+					return ls, le, true, false
+				case scanFallback:
+					return 0, 0, false, true
+				case scanRetry:
+					cache.accelOff = true // a cache that flushes keeps the table scan
+					if flushes++; flushes > maxFlushes {
+						return 0, 0, false, true
+					}
+					continue // rescan the window with the table DFA
+				}
+				pos = wend
+				continue
+			}
+		}
 		if n-pos < pairMinRemaining {
 			end = n
 			st := stream{i: pos, end: end, anchor: pos, sid: startState}

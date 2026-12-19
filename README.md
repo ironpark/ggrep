@@ -194,8 +194,8 @@ Every single benchmark produced **100% identical line counts** between `rg` and 
 | `subtitles_en_alternate` (`-n`) | 5 Sherlock names | 1,094 | 0.259s | 0.211s | **0.047s** | **5.5×** |
 | `subtitles_en_alternate_casei` | `-ni` 5 Sherlock names | 1,136 | 0.432s | 0.231s | **0.047s** | **9.2×** |
 | `subtitles_en_surrounding_words` | `\w+\s+Holmes\s+\w+` | 483 | 0.174s | 0.142s | **0.047s** | **3.7×** |
-| `subtitles_en_no_literal` | `\w{5}\s+...` (7×, Unicode) | 22 | 2.134s | **0.883s** | **0.085s** | **25.1×** |
-| `subtitles_en_no_literal` (ASCII) | `(?-u)\w{5}\s+...` (7×) | 22 | 2.024s | **0.862s** | **0.074s** | **27.4×** |
+| `subtitles_en_no_literal` | `\w{5}\s+...` (7×, Unicode) | 22 | 2.109s | **0.603s** | **0.074s** | **28.5×** |
+| `subtitles_en_no_literal` (ASCII) | `(?-u)\w{5}\s+...` (7×) | 22 | 1.986s | **0.563s** | **0.063s** | **31.5×** |
 
 #### 2. OpenSubtitles Russian — `ru.txt` (1.6 GB, UTF-8 Cyrillic)
 
@@ -210,9 +210,9 @@ Every single benchmark produced **100% identical line counts** between `rg` and 
 | `subtitles_ru_alternate` (`-n`) | 5 Cyrillic names | 691 | 0.348s | 0.268s | **0.047s** | **7.4×** |
 | `subtitles_ru_surrounding_words` | `\w+\s+Холмс\s+\w+` | 278 | 0.149s | 0.142s | **0.045s** | **3.3×** |
 | `subtitles_ru_alternate_casei` | `-ni` 5 Cyrillic names | 735 | 0.957s | **0.211s** | **0.046s** | **20.8×** |
-| `subtitles_ru_no_literal` | `\w{5}\s+...` (7×, Unicode) | 41 | 2.222s | **1.014s** | **0.102s** | **21.8×** |
+| `subtitles_ru_no_literal` | `\w{5}\s+...` (7×, Unicode) | 41 | 2.209s | **1.007s** | **0.096s** | **23.0×** |
 
-On a single core `ggrep` is ~2.2–2.4× faster than `rg` on the literal-free `no_literal` cases (lazy DFA), ~4.5× faster on Cyrillic case-insensitive alternation (`ru_alternate_casei`, fold-aware Teddy), and roughly even (~0.9×) on plain literals without `-n`.
+On a single core `ggrep` is ~3.5× faster than `rg` on the English literal-free `no_literal` cases (lazy DFA with the shift-DFA hot-state accelerator) and ~2.2× on Russian (table DFA), ~4.5× faster on Cyrillic case-insensitive alternation (`ru_alternate_casei`, fold-aware Teddy), and roughly even (~0.9×) on plain literals without `-n`.
 
 #### 3. Linux Kernel Tree — `BurntSushi/linux` (79,353 files)
 
@@ -228,7 +228,7 @@ Both tools run across multiple cores here (one file per thread) and are bound by
 | `linux_unicode_greek` | `\p{Greek}` | 105 | 0.825s | **0.727s** | **1.13×** |
 | `linux_unicode_greek_casei` | `-i \p{Greek}` | 245 | 0.829s | **0.719s** | **1.15×** |
 | `linux_unicode_word` | `\wAh` (Unicode / ASCII) | 247 / 233 | 0.813s / 0.807s | **0.715s / 0.725s** | **1.14× / 1.11×** |
-| `linux_no_literal` | `\w{5}\s+...` (Unicode / ASCII) | 721 / 720 | 0.894s / 0.881s | **0.746s / 0.746s** | **1.20× / 1.18×** |
+| `linux_no_literal` | `\w{5}\s+...` (Unicode / ASCII) | 721 / 720 | 0.880s / 0.863s | **0.738s / 0.724s** | **1.19× / 1.19×** |
 | `linux_alternates` | 4 PCI literal alternates | 140 | 0.815s | **0.736s** | **1.11×** |
 | `linux_alternates_casei` | `-i` 4 PCI alternates | 241 | 0.827s | **0.727s** | **1.14×** |
 

@@ -94,24 +94,41 @@ func TestInterleavedMatchesRegexp(t *testing.T) {
 	type knobs struct {
 		window, minRemaining int
 		states               uint32
+		shift                int // >0: force the shift accelerator with this stream window
 	}
 	settings := []knobs{
-		{256 << 10, 16 << 10, defaultMaxStates}, // production
-		{512, 64, defaultMaxStates},             // tiny windows: many A/B boundaries
-		{97, 1, defaultMaxStates},               // odd sizes, always paired
-		{512, 64, 12},                           // constant cache flushes (and fallback)
-		{4096, 64, 40},
+		{256 << 10, 16 << 10, defaultMaxStates, 0}, // production
+		{512, 64, defaultMaxStates, 0},             // tiny windows: many A/B boundaries
+		{97, 1, defaultMaxStates, 0},               // odd sizes, always paired
+		{512, 64, 12, 0},                           // constant cache flushes (and fallback)
+		{4096, 64, 40, 0},
+		{256 << 10, 16 << 10, defaultMaxStates, 128 << 10}, // shift: production window
+		{512, 64, defaultMaxStates, 97},                    // shift: many 3-way boundaries
+		{512, 64, defaultMaxStates, 7},                     // shift: windows of a line or two
+		{512, 64, 40, 300},                                 // shift with cache flushes
 	}
 	oldW, oldM, oldS := pairWindow, pairMinRemaining, maxStates
-	t.Cleanup(func() { pairWindow, pairMinRemaining, maxStates = oldW, oldM, oldS })
+	oldSh := [...]int{shiftMinRemaining, shiftProfileBytes, shiftMinCoveragePermille, shiftStreamWindow, shiftMinBytesPerEscape}
+	t.Cleanup(func() {
+		pairWindow, pairMinRemaining, maxStates = oldW, oldM, oldS
+		shiftMinRemaining, shiftProfileBytes, shiftMinCoveragePermille, shiftStreamWindow, shiftMinBytesPerEscape = oldSh[0], oldSh[1], oldSh[2], oldSh[3], oldSh[4]
+	})
 
 	for seed := uint64(1); seed <= 3; seed++ {
 		for _, trailingNL := range []bool{true, false} {
 			buf := genText(seed, 4000, trailingNL)
 			for _, k := range settings {
+				if k.shift > 0 && seed > 1 {
+					continue // the shift settings rebuild the accelerator per call; slow under -race
+				}
 				pairWindow, pairMinRemaining, maxStates = k.window, k.minRemaining, k.states
+				shiftMinRemaining, shiftProfileBytes, shiftMinCoveragePermille, shiftStreamWindow, shiftMinBytesPerEscape = oldSh[0], oldSh[1], oldSh[2], oldSh[3], oldSh[4]
+				if k.shift > 0 {
+					// Always build (whatever the coverage) and never drop it.
+					shiftMinRemaining, shiftProfileBytes, shiftMinCoveragePermille, shiftStreamWindow, shiftMinBytesPerEscape = 8<<10, 2048, 0, k.shift, 0
+				}
 				for _, pat := range patterns {
-					name := fmt.Sprintf("seed%d/nl=%v/w%d/s%d/%s", seed, trailingNL, k.window, k.states, pat)
+					name := fmt.Sprintf("seed%d/nl=%v/w%d/s%d/sh%d/%s", seed, trailingNL, k.window, k.states, k.shift, pat)
 					t.Run(name, func(t *testing.T) {
 						synRE, err := syntax.Parse(pat, syntax.Perl)
 						if err != nil {

@@ -36,7 +36,8 @@ For literal-free regexes (including full Unicode `\w`), `ggrep` compiles the pat
 - **DAG Deduplication & Class-Major Transition Table**: Layouts transitions so each per-byte step has a single register-offset load on the critical dependency chain.
 - **Absorbing-Sentinel 4× Unrolled Loop**: Avoids per-byte branch checks during hot scanning.
 - **Two Interleaved Scan Streams**: Advances two line-aligned halves of each 256 KB window in a single loop so their dependent load chains overlap out-of-order, while still reporting matches in strict file order.
-- **Per-Worker Pooled State Caches**: Eliminates contention across goroutines (~2.1 GB/s single-core, ~55× faster than Go stdlib `regexp`).
+- **Shift-DFA Hot-State Accelerator** (`shift.go`): On inputs of 1 MB or more, a 64 KB sample is profiled and, if the 14 most visited states cover at least 99% of it, they are packed into one `uint64` row per input byte (4-bit slot fields, after Per Vognsen's shift-based DFA), so each byte costs `s = (rows[b] >> s) & 0x3C`: a shift and an AND instead of a dependent load. Three line-aligned streams run in lock step; transitions to any other state go to an absorbing escape slot and are handled by the table DFA until the stream is hot again. The accelerator is skipped when coverage is low (e.g. Unicode `\w` over Cyrillic text) and dropped if escapes exceed 1 per 64 bytes. Only classes present in the sample get precomputed transitions; the rest escape. English `no_literal`: ~2.1 → ~3.2 GB/s single-core.
+- **Per-Worker Pooled State Caches**: Eliminates contention across goroutines (~2.1 GB/s single-core table scan, ~55× faster than Go stdlib `regexp`).
 
 ## 3. Intra-File Parallel Search (`internal/searcher`)
 
