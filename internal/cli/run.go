@@ -268,11 +268,13 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			s.SearchReader(stdin, "<stdin>")
 		}
 		if !hasDash || len(fsPaths) > 0 {
-			wCfg := buildWalkerConfig(opts, threads, globFilter, typeFilter, stderr)
-			wCfg.Paths = fsPaths
-			walker.WalkFast(wCfg, func(workerID int, ent *walker.FileEntry) bool {
-				return s.SearchFileEntry(workerID, ent)
-			})
+			if !trySearchWithIndex(opts, fsPaths, m, s, threads, globFilter, typeFilter, stderr) {
+				wCfg := buildWalkerConfig(opts, threads, globFilter, typeFilter, stderr)
+				wCfg.Paths = fsPaths
+				walker.WalkFast(wCfg, func(workerID int, ent *walker.FileEntry) bool {
+					return s.SearchFileEntry(workerID, ent)
+				})
+			}
 		}
 	}
 
@@ -554,6 +556,9 @@ OUTPUT MODES:
       --json                 Print results in ripgrep-compatible JSON Lines
       --files                Print each file that would be searched
       --stats                Print search statistics
+      --cache / --no-cache   Enable/disable persistent mmap trigram index cache
+      --cache-dir=PATH       Override index cache directory
+      --cache-rebuild        Force full index rebuild
       --generate=KIND        Generate man page or shell completions
       --pcre2-version        Print PCRE2 availability
   -V, --version              Show version and SIMD backend

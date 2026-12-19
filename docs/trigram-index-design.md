@@ -1,6 +1,6 @@
 # File-Based `mmap` Incremental Trigram Index & Go `Index` API Design (v2)
 
-> **Status**: Design Proposal v2 (revised after multi-agent engineering review by `fable` & `astra`, incorporating empirical measurements on `BurntSushi/linux`)
+> **Status**: Implemented (`internal/index`, `ggrep.OpenIndex` / `Index`, CLI `--cache`) — design revised after multi-agent engineering review by `fable` & `astra`, incorporating empirical measurements on `BurntSushi/linux`
 
 ## 1. Motivation & Empirical Baseline
 

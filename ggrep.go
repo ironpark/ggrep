@@ -35,6 +35,7 @@ import (
 
 	"github.com/ironpark/ggrep/internal/cli"
 	"github.com/ironpark/ggrep/internal/ignore"
+	"github.com/ironpark/ggrep/internal/index"
 	"github.com/ironpark/ggrep/internal/matcher"
 	"github.com/ironpark/ggrep/internal/searcher"
 	"github.com/ironpark/ggrep/internal/simdsearch"
@@ -71,11 +72,23 @@ type Match struct {
 
 // Engine is a compiled, reusable, goroutine-safe search engine.
 type Engine struct {
-	opts       options
-	matcher    *matcher.Matcher
-	globFilter *ignore.CLIGlobFilter
-	typeFilter *types.Matcher
-	threads    int
+	opts         options
+	matcher      *matcher.Matcher
+	globFilter   *ignore.CLIGlobFilter
+	typeFilter   *types.Matcher
+	threads      int
+	triQueryOnce sync.Once
+	triQuery     *index.Query
+}
+
+func (e *Engine) trigramQuery() *index.Query {
+	e.triQueryOnce.Do(func() {
+		if e.opts.invertMatch {
+			return // nil => unpruned (cannot prune invert-match)
+		}
+		e.triQuery = index.CompileMatcherQuery(e.matcher)
+	})
+	return e.triQuery
 }
 
 // Compile compiles a single pattern (regex or fixed string with WithFixedStrings) into a reusable Engine.

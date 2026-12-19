@@ -1,0 +1,1159 @@
+package index
+
+import (
+	"context"
+	"fmt"
+	"iter"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/ironpark/ggrep/internal/walker"
+)
+
+// RefreshMode controls how an Index detects filesystem changes before searching.
+type RefreshMode int
+
+const (
+	// RefreshStrict runs incremental metadata verification before each search (default).
+	RefreshStrict RefreshMode = iota
+	// RefreshManual relies on explicit Refresh() or Invalidate(paths...) calls.
+	RefreshManual
+)
+
+// OpenConfig configures opening or building an Index.
+type OpenConfig struct {
+	Root                string
+	IndexPath           string // optional custom .idx path
+	CacheDir            string // optional override for default UserCacheDir/ggrep/v1
+	Scope               Scope
+	MaxTrigramsPerFile  int
+	MaxIndexFileSize    int64
+	RefreshMode         RefreshMode
+	TrustExistingOnOpen bool
+	ForceRebuild        bool
+	Threads             int
+}
+
+// Stats summarizes the current state of an Index.
+type Stats struct {
+	Root         string
+	IndexPath    string
+	FileCount    int
+	DirCount     int
+	TrigramCount int
+	DirtyCount   int
+	DeletedCount int
+	IndexBytes   int64
+	BuiltAt      time.Time
+}
+
+// RefreshStats reports what changed during a Refresh call.
+type RefreshStats struct {
+	DirsChecked    int
+	FilesChecked   int
+	AddedOrUpdated int
+	Deleted        int
+	IgnoreChanged  bool
+	Rebuilt        bool
+	Duration       time.Duration
+}
+
+// CandidateOptions controls optional flags during candidate resolution.
+type CandidateOptions struct {
+	IncludeBinary bool // true for -a, --binary, -uuu, or maxBytes < 8192
+	Subpaths      []string
+}
+
+type dirtyOverlay struct {
+	deletedIDs map[uint32]struct{} // tombstones applied to BOTH indexed & FlagUnindexed entries
+	dirtyPaths map[string]struct{} // repo-relative slash paths treated as always-candidates
+}
+
+func (o *dirtyOverlay) clone() *dirtyOverlay {
+	if o == nil {
+		return &dirtyOverlay{
+			deletedIDs: make(map[uint32]struct{}),
+			dirtyPaths: make(map[string]struct{}),
+		}
+	}
+	cp := &dirtyOverlay{
+		deletedIDs: make(map[uint32]struct{}, len(o.deletedIDs)),
+		dirtyPaths: make(map[string]struct{}, len(o.dirtyPaths)),
+	}
+	for k := range o.deletedIDs {
+		cp.deletedIDs[k] = struct{}{}
+	}
+	for k := range o.dirtyPaths {
+		cp.dirtyPaths[k] = struct{}{}
+	}
+	return cp
+}
+
+// mappingRef shares a single *mappedFile safely across overlay snapshots until the last
+// snapshot referencing it is released.
+type mappingRef struct {
+	refs atomic.Int64
+	mf   *mappedFile
+}
+
+func newMappingRef(mf *mappedFile) *mappingRef {
+	mr := &mappingRef{mf: mf}
+	mr.refs.Store(1)
+	return mr
+}
+
+func (m *mappingRef) retain() {
+	m.refs.Add(1)
+}
+
+func (m *mappingRef) release() {
+	if m == nil {
+		return
+	}
+	if m.refs.Add(-1) == 0 {
+		_ = m.mf.Close()
+	}
+}
+
+type liveSnapshot struct {
+	refs           atomic.Int64
+	gen            uint64
+	mref           *mappingRef
+	parsed         *parsedIdx
+	overlay        *dirtyOverlay
+	pathToID       map[string]uint32
+	unindexedIDs   []uint32
+	binaryIDs      []uint32
+	specialFoldIDs []uint32
+}
+
+func newLiveSnapshot(gen uint64, mref *mappingRef, p *parsedIdx, ov *dirtyOverlay) (*liveSnapshot, error) {
+	pathToID := make(map[string]uint32, p.hdr.FileCount)
+	var unindexed, binary, specialFold []uint32
+	for id := range p.hdr.FileCount {
+		rec, err := p.fileRecord(id)
+		if err != nil {
+			return nil, err
+		}
+		pathToID[rec.Path] = id
+		if (rec.Flags & FlagUnindexed) != 0 {
+			unindexed = append(unindexed, id)
+		}
+		if (rec.Flags & FlagBinary) != 0 {
+			binary = append(binary, id)
+		}
+		if (rec.Flags & FlagSpecialFold) != 0 {
+			specialFold = append(specialFold, id)
+		}
+	}
+	if ov == nil {
+		ov = &dirtyOverlay{
+			deletedIDs: make(map[uint32]struct{}),
+			dirtyPaths: make(map[string]struct{}),
+		}
+	}
+	s := &liveSnapshot{
+		gen:            gen,
+		mref:           mref,
+		parsed:         p,
+		overlay:        ov,
+		pathToID:       pathToID,
+		unindexedIDs:   unindexed,
+		binaryIDs:      binary,
+		specialFoldIDs: specialFold,
+	}
+	s.refs.Store(1)
+	return s, nil
+}
+
+func (s *liveSnapshot) cloneWithOverlay(gen uint64, ov *dirtyOverlay) *liveSnapshot {
+	s.mref.retain()
+	ns := &liveSnapshot{
+		gen:            gen,
+		mref:           s.mref,
+		parsed:         s.parsed,
+		overlay:        ov,
+		pathToID:       s.pathToID,
+		unindexedIDs:   s.unindexedIDs,
+		binaryIDs:      s.binaryIDs,
+		specialFoldIDs: s.specialFoldIDs,
+	}
+	ns.refs.Store(1)
+	return ns
+}
+
+func (s *liveSnapshot) release() {
+	if s == nil {
+		return
+	}
+	if s.refs.Add(-1) == 0 {
+		s.mref.release()
+	}
+}
+
+// Index is a goroutine-safe, mmap-backed incremental trigram index for a repository root.
+type Index struct {
+	absRoot   string
+	indexPath string
+	cfg       OpenConfig
+	scopeHash [32]byte
+
+	mu            sync.Mutex // serializes snapshot swaps, refresh, invalidate, close
+	cur           *liveSnapshot
+	closed        bool
+	gen           uint64
+	compactActive atomic.Bool
+	// Pending invalidations recorded while a background compaction is running
+	pendingInval []string
+}
+
+// DefaultCacheDir returns the default repository-external cache directory ($XDG_CACHE_HOME/ggrep/v1).
+func DefaultCacheDir() (string, error) {
+	base, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "ggrep", "v1"), nil
+}
+
+// Open opens an existing mmap index for cfg.Root or builds it on first use.
+func Open(ctx context.Context, cfg OpenConfig) (*Index, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if cfg.Root == "" {
+		cfg.Root = "."
+	}
+	absRoot, err := filepath.Abs(cfg.Root)
+	if err != nil {
+		return nil, err
+	}
+	absRoot = filepath.Clean(absRoot)
+	fi, err := os.Stat(absRoot)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.IsDir() {
+		return nil, fmt.Errorf("index root %q is not a directory", absRoot)
+	}
+
+	idxPath := cfg.IndexPath
+	if idxPath == "" {
+		cacheDir := cfg.CacheDir
+		if cacheDir == "" {
+			cacheDir, err = DefaultCacheDir()
+			if err != nil {
+				return nil, err
+			}
+		}
+		idxPath = DefaultIndexPath(cacheDir, absRoot, cfg.Scope)
+	}
+	idxPath, err = filepath.Abs(idxPath)
+	if err != nil {
+		return nil, err
+	}
+
+	scopeHash := ComputeRootScopeHash(absRoot, cfg.Scope)
+	idx := &Index{
+		absRoot:   absRoot,
+		indexPath: idxPath,
+		cfg:       cfg,
+		scopeHash: scopeHash,
+	}
+
+	rebuilt := false
+	if cfg.ForceRebuild {
+		if err := idx.buildAndLoad(ctx); err != nil {
+			return nil, err
+		}
+		rebuilt = true
+	} else {
+		if err := idx.loadExisting(); err != nil {
+			if err := idx.buildAndLoad(ctx); err != nil {
+				return nil, err
+			}
+			rebuilt = true
+		}
+	}
+
+	// In RefreshManual mode, perform one initial refresh on reopening an existing index
+	// unless TrustExistingOnOpen was explicitly set. (RefreshStrict already refreshes on search.)
+	if !rebuilt && cfg.RefreshMode == RefreshManual && !cfg.TrustExistingOnOpen {
+		if _, err := idx.Refresh(ctx); err != nil {
+			_ = idx.Close()
+			return nil, err
+		}
+	}
+
+	return idx, nil
+}
+
+func (idx *Index) buildConfig() BuildConfig {
+	return BuildConfig{
+		Root:               idx.absRoot,
+		IndexPath:          idx.indexPath,
+		Scope:              idx.cfg.Scope,
+		MaxTrigramsPerFile: idx.cfg.MaxTrigramsPerFile,
+		MaxIndexFileSize:   idx.cfg.MaxIndexFileSize,
+		Threads:            idx.cfg.Threads,
+	}
+}
+
+func (idx *Index) loadExisting() error {
+	mf, err := openMappedFile(idx.indexPath)
+	if err != nil {
+		return err
+	}
+	var parsed *parsedIdx
+	err = withFaultGuard(func() error {
+		var perr error
+		parsed, perr = parseMappedIndex(mf.data, idx.scopeHash, true)
+		return perr
+	})
+	if err != nil {
+		_ = mf.Close()
+		return err
+	}
+	mref := newMappingRef(mf)
+	var snap *liveSnapshot
+	err = withFaultGuard(func() error {
+		var serr error
+		snap, serr = newLiveSnapshot(idx.gen+1, mref, parsed, nil)
+		return serr
+	})
+	if err != nil {
+		mref.release()
+		return err
+	}
+
+	idx.mu.Lock()
+	if idx.closed {
+		idx.mu.Unlock()
+		snap.release()
+		return ErrIndexClosed
+	}
+	old := idx.cur
+	idx.gen++
+	snap.gen = idx.gen
+	idx.cur = snap
+	idx.mu.Unlock()
+	if old != nil {
+		old.release()
+	}
+	// Touch index mtime lightly? Avoid mutating mtime on open; LRU can use lock/atime or sidecar.
+	return nil
+}
+
+func (idx *Index) buildAndLoad(ctx context.Context) error {
+	if err := BuildIndex(ctx, idx.buildConfig()); err != nil {
+		return err
+	}
+	return idx.loadExisting()
+}
+
+func (idx *Index) pin() (*liveSnapshot, error) {
+	idx.mu.Lock()
+	if idx.closed || idx.cur == nil {
+		idx.mu.Unlock()
+		return nil, ErrIndexClosed
+	}
+	snap := idx.cur
+	snap.refs.Add(1)
+	idx.mu.Unlock()
+	return snap, nil
+}
+
+// Root returns the cleaned absolute root path of this index.
+func (idx *Index) Root() string { return idx.absRoot }
+
+// Scope returns the traversal Scope baked into this index.
+func (idx *Index) Scope() Scope { return idx.cfg.Scope }
+
+// RefreshMode returns the configured RefreshMode.
+func (idx *Index) RefreshMode() RefreshMode { return idx.cfg.RefreshMode }
+
+// Close marks the Index closed and releases its reference immediately without blocking.
+// Any in-flight concurrent searches continue safely on their pinned snapshot until they finish,
+// at which point the underlying mmap is unmapped. Close is idempotent.
+func (idx *Index) Close() error {
+	idx.mu.Lock()
+	if idx.closed {
+		idx.mu.Unlock()
+		return nil
+	}
+	idx.closed = true
+	old := idx.cur
+	idx.cur = nil
+	idx.mu.Unlock()
+	if old != nil {
+		old.release()
+	}
+	return nil
+}
+
+// Stats returns current metadata and dirty-overlay counts for this Index.
+func (idx *Index) Stats() Stats {
+	snap, err := idx.pin()
+	if err != nil {
+		return Stats{Root: idx.absRoot, IndexPath: idx.indexPath}
+	}
+	defer snap.release()
+	var bytesLen int64
+	if snap.mref != nil && snap.mref.mf != nil {
+		bytesLen = int64(len(snap.mref.mf.data))
+	}
+	return Stats{
+		Root:         idx.absRoot,
+		IndexPath:    idx.indexPath,
+		FileCount:    int(snap.parsed.hdr.FileCount),
+		DirCount:     int(snap.parsed.hdr.DirCount),
+		TrigramCount: int(snap.parsed.hdr.TrigramCount),
+		DirtyCount:   len(snap.overlay.dirtyPaths),
+		DeletedCount: len(snap.overlay.deletedIDs),
+		IndexBytes:   bytesLen,
+		BuiltAt:      time.Unix(0, snap.parsed.hdr.BuiltAtUnixNs),
+	}
+}
+
+// Verify checks all per-section CRC32C checksums in the underlying mapped index.
+func (idx *Index) Verify(ctx context.Context) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	snap, err := idx.pin()
+	if err != nil {
+		return err
+	}
+	defer snap.release()
+	return withFaultGuard(func() error {
+		return snap.parsed.VerifyAllSections()
+	})
+}
+
+func (idx *Index) normalizeRelPath(p string) (rel string, disk string, inside bool) {
+	if filepath.IsAbs(p) {
+		disk = filepath.Clean(p)
+	} else {
+		disk = filepath.Clean(filepath.Join(idx.absRoot, p))
+	}
+	r, err := filepath.Rel(idx.absRoot, disk)
+	if err != nil || r == ".." || strings.HasPrefix(r, ".."+string(os.PathSeparator)) {
+		return "", disk, false
+	}
+	return filepath.ToSlash(r), disk, true
+}
+
+func isIgnoreFileName(base string) bool {
+	return base == ".gitignore" || base == ".ignore" || base == ".rgignore" || base == "exclude"
+}
+
+// Invalidate marks one or more paths dirty in O(1) without walking the tree.
+// Paths may be absolute or relative to Root; directories invalidate their subtree;
+// deleted paths tombstone their FileID; ignore file edits trigger a full refresh.
+func (idx *Index) Invalidate(paths ...string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	idx.mu.Lock()
+	if idx.closed || idx.cur == nil {
+		idx.mu.Unlock()
+		return ErrIndexClosed
+	}
+	if idx.compactActive.Load() {
+		idx.pendingInval = append(idx.pendingInval, paths...)
+	}
+	snap := idx.cur
+	ov := snap.overlay.clone()
+	needsFullRefresh := false
+
+	for _, raw := range paths {
+		rel, disk, inside := idx.normalizeRelPath(raw)
+		if !inside {
+			// External ignore file (e.g. ~/.gitconfig or ancestor .gitignore)
+			if isIgnoreFileName(filepath.Base(disk)) {
+				needsFullRefresh = true
+			}
+			continue
+		}
+		if isIgnoreFileName(filepath.Base(disk)) || rel == ".git" || strings.HasPrefix(rel, ".git/") {
+			needsFullRefresh = true
+			continue
+		}
+
+		fi, statErr := os.Lstat(disk)
+		if statErr != nil {
+			// Deleted file or directory
+			if id, ok := snap.pathToID[rel]; ok {
+				ov.deletedIDs[id] = struct{}{}
+			}
+			delete(ov.dirtyPaths, rel)
+			// Also tombstone any children if rel was a directory
+			prefix := rel + "/"
+			for p, id := range snap.pathToID {
+				if strings.HasPrefix(p, prefix) {
+					ov.deletedIDs[id] = struct{}{}
+				}
+			}
+			for p := range ov.dirtyPaths {
+				if strings.HasPrefix(p, prefix) {
+					delete(ov.dirtyPaths, p)
+				}
+			}
+			continue
+		}
+
+		if fi.IsDir() {
+			// Rewalk this directory subtree under scope
+			prefix := rel + "/"
+			if rel == "." {
+				prefix = ""
+			}
+			for p, id := range snap.pathToID {
+				if prefix == "" || strings.HasPrefix(p, prefix) {
+					ov.deletedIDs[id] = struct{}{}
+				}
+			}
+			for p := range ov.dirtyPaths {
+				if prefix == "" || strings.HasPrefix(p, prefix) {
+					delete(ov.dirtyPaths, p)
+				}
+			}
+			wCfg := walkerConfigFromScope(disk, idx.cfg.Scope, 1)
+			walker.WalkFast(wCfg, func(_ int, ent *walker.FileEntry) bool {
+				if r, _, ok := idx.normalizeRelPath(ent.DiskPath()); ok && r != "." {
+					ov.dirtyPaths[r] = struct{}{}
+				}
+				return true
+			})
+			continue
+		}
+
+		// Single regular file: tombstone existing ID (if any) and mark dirty
+		if id, ok := snap.pathToID[rel]; ok {
+			ov.deletedIDs[id] = struct{}{}
+		}
+		ov.dirtyPaths[rel] = struct{}{}
+	}
+
+	idx.gen++
+	next := snap.cloneWithOverlay(idx.gen, ov)
+	idx.cur = next
+	idx.mu.Unlock()
+	snap.release()
+
+	if needsFullRefresh {
+		_, err := idx.Refresh(context.Background())
+		return err
+	}
+	idx.maybeStartBackgroundCompact(len(ov.dirtyPaths)+len(ov.deletedIDs), int(next.parsed.hdr.FileCount))
+	return nil
+}
+
+func (idx *Index) statWorkers() int {
+	n := idx.cfg.Threads
+	if n <= 0 {
+		n = runtime.GOMAXPROCS(0)
+	}
+	if runtime.GOOS == "darwin" {
+		return min(n, 4) // empirical optimum on macOS APFS VFS
+	}
+	return min(n, 8)
+}
+
+// Refresh incrementally synchronizes the index against the filesystem.
+func (idx *Index) Refresh(ctx context.Context) (RefreshStats, error) {
+	return idx.refreshScoped(ctx, nil)
+}
+
+func (idx *Index) refreshScoped(ctx context.Context, subpaths []string) (RefreshStats, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	start := time.Now()
+	snap, err := idx.pin()
+	if err != nil {
+		return RefreshStats{}, err
+	}
+	defer snap.release()
+
+	var stats RefreshStats
+	p := snap.parsed
+
+	// 1. Check all IgnoreTable entries (content SHA-256 + presence)
+	ignoreChanged := false
+	err = withFaultGuard(func() error {
+		for i := range p.hdr.IgnoreCount {
+			rec, rerr := p.ignoreRecord(i)
+			if rerr != nil {
+				return rerr
+			}
+			isDir := rec.Kind == IgnoreKindGitDir
+			pres, sum := hashIgnoreInput(rec.Path, isDir)
+			if pres != rec.Present || (pres && !isDir && sum != rec.SHA256) {
+				ignoreChanged = true
+				return nil
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return stats, err
+	}
+	if ignoreChanged {
+		stats.IgnoreChanged = true
+		if err := idx.buildAndLoad(ctx); err != nil {
+			return stats, err
+		}
+		stats.Rebuilt = true
+		stats.Duration = time.Since(start)
+		return stats, nil
+	}
+
+	// Normalize optional subpath prefixes for scoped refresh
+	var prefixes []string
+	for _, sp := range subpaths {
+		if rel, _, inside := idx.normalizeRelPath(sp); inside && rel != "." && rel != "" {
+			prefixes = append(prefixes, rel)
+		}
+	}
+	inSubpaths := func(rel string) bool {
+		if len(prefixes) == 0 {
+			return true
+		}
+		for _, pref := range prefixes {
+			if rel == pref || strings.HasPrefix(rel, pref+"/") {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 2. Parallel lstat on DirTable to detect created/deleted/renamed files or new subdirs
+	workers := idx.statWorkers()
+	var dirRecs []dirRec
+	err = withFaultGuard(func() error {
+		dirRecs = make([]dirRec, 0, p.hdr.DirCount)
+		for i := range p.hdr.DirCount {
+			rec, rerr := p.dirRecord(i)
+			if rerr != nil {
+				return rerr
+			}
+			if len(prefixes) == 0 || rec.Path == "." || inSubpaths(rec.Path) {
+				dirRecs = append(dirRecs, rec)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return stats, err
+	}
+	stats.DirsChecked = len(dirRecs)
+
+	var dirMu sync.Mutex
+	var changedDirs []string
+	var deletedDirs []string
+	dirJobs := make(chan int, min(len(dirRecs), 512))
+	var dwg sync.WaitGroup
+	for range workers {
+		dwg.Add(1)
+		go func() {
+			defer dwg.Done()
+			for i := range dirJobs {
+				if ctx.Err() != nil {
+					continue
+				}
+				dr := dirRecs[i]
+				disk := idx.absRoot
+				if dr.Path != "." && dr.Path != "" {
+					disk = filepath.Join(idx.absRoot, filepath.FromSlash(dr.Path))
+				}
+				fi, serr := os.Lstat(disk)
+				if serr != nil || !fi.IsDir() {
+					dirMu.Lock()
+					deletedDirs = append(deletedDirs, dr.Path)
+					dirMu.Unlock()
+					continue
+				}
+				m := extractFileMeta(fi)
+				racy := isRacyTimestamp(dr.MtimeNs, p.hdr.BuiltAtUnixNs)
+				if racy || m.MtimeNs != dr.MtimeNs || m.CtimeNs != dr.CtimeNs || m.Ino != dr.Ino || m.Dev != dr.Dev {
+					dirMu.Lock()
+					changedDirs = append(changedDirs, dr.Path)
+					dirMu.Unlock()
+				}
+			}
+		}()
+	}
+	for i := range dirRecs {
+		dirJobs <- i
+	}
+	close(dirJobs)
+	dwg.Wait()
+	if err := ctx.Err(); err != nil {
+		return stats, err
+	}
+
+	// If any changed directory now has a newly created ignore file (.gitignore/.ignore/.rgignore/.git),
+	// trigger a full rebuild so newly ignored/unignored subtrees are reconciled.
+	if !idx.cfg.Scope.NoIgnore && len(changedDirs) > 0 {
+		for _, cd := range changedDirs {
+			disk := idx.absRoot
+			if cd != "." && cd != "" {
+				disk = filepath.Join(idx.absRoot, filepath.FromSlash(cd))
+			}
+			for _, name := range []string{".gitignore", ".ignore", ".rgignore", ".git"} {
+				if _, serr := os.Lstat(filepath.Join(disk, name)); serr == nil {
+					// Check if it was already tracked in IgnoreTable? Simplest safe path:
+					// if any changed dir contains an ignore file, rebuild cleanly.
+					stats.IgnoreChanged = true
+					if err := idx.buildAndLoad(ctx); err != nil {
+						return stats, err
+					}
+					stats.Rebuilt = true
+					stats.Duration = time.Since(start)
+					return stats, nil
+				}
+			}
+		}
+	}
+
+	// 3. Parallel lstat on FileTable (checking Dev, Ino, Size, MtimeNs, CtimeNs + FlagRacyClean)
+	var fileRecs []struct {
+		id  uint32
+		rec fileRec
+	}
+	err = withFaultGuard(func() error {
+		fileRecs = make([]struct {
+			id  uint32
+			rec fileRec
+		}, 0, p.hdr.FileCount)
+		for id := range p.hdr.FileCount {
+			if _, del := snap.overlay.deletedIDs[id]; del {
+				continue
+			}
+			rec, rerr := p.fileRecord(id)
+			if rerr != nil {
+				return rerr
+			}
+			if (rec.Flags & FlagDeleted) != 0 {
+				continue
+			}
+			if inSubpaths(rec.Path) {
+				fileRecs = append(fileRecs, struct {
+					id  uint32
+					rec fileRec
+				}{id: id, rec: rec})
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return stats, err
+	}
+	stats.FilesChecked = len(fileRecs)
+
+	var fMu sync.Mutex
+	var modifiedIDs []uint32
+	var modifiedPaths []string
+	var removedIDs []uint32
+
+	fJobs := make(chan int, min(len(fileRecs), 1024))
+	var fwg sync.WaitGroup
+	for range workers {
+		fwg.Add(1)
+		go func() {
+			defer fwg.Done()
+			for i := range fJobs {
+				if ctx.Err() != nil {
+					continue
+				}
+				item := fileRecs[i]
+				disk := filepath.Join(idx.absRoot, filepath.FromSlash(item.rec.Path))
+				fi, serr := os.Lstat(disk)
+				if serr != nil || fi.IsDir() {
+					fMu.Lock()
+					removedIDs = append(removedIDs, item.id)
+					fMu.Unlock()
+					continue
+				}
+				m := extractFileMeta(fi)
+				racy := (item.rec.Flags & FlagRacyClean) != 0
+				if racy || m.Size != item.rec.Size || m.MtimeNs != item.rec.MtimeNs ||
+					m.CtimeNs != item.rec.CtimeNs || m.Ino != item.rec.Ino || m.Dev != item.rec.Dev {
+					fMu.Lock()
+					modifiedIDs = append(modifiedIDs, item.id)
+					modifiedPaths = append(modifiedPaths, item.rec.Path)
+					fMu.Unlock()
+				}
+			}
+		}()
+	}
+	for i := range fileRecs {
+		fJobs <- i
+	}
+	close(fJobs)
+	fwg.Wait()
+	if err := ctx.Err(); err != nil {
+		return stats, err
+	}
+
+	// Re-verify existing dirtyPaths (prune any that were deleted)
+	var prunedDirty []string
+	for dp := range snap.overlay.dirtyPaths {
+		if !inSubpaths(dp) {
+			continue
+		}
+		disk := filepath.Join(idx.absRoot, filepath.FromSlash(dp))
+		if fi, serr := os.Lstat(disk); serr != nil || fi.IsDir() {
+			prunedDirty = append(prunedDirty, dp)
+		}
+	}
+
+	// Discover newly added files in changed directories (respecting Scope!)
+	var discoveredPaths []string
+	if len(changedDirs) > 0 {
+		// Walk changed subtrees cleanly using walkerConfigFromScope
+		// (deduplicate nested changedDirs by sorting and skipping descendants)
+		sort.Strings(changedDirs)
+		var topChanged []string
+		for _, cd := range changedDirs {
+			if len(topChanged) > 0 {
+				prev := topChanged[len(topChanged)-1]
+				if prev == "." || strings.HasPrefix(cd, prev+"/") {
+					continue
+				}
+			}
+			topChanged = append(topChanged, cd)
+		}
+		var discMu sync.Mutex
+		for _, cd := range topChanged {
+			disk := idx.absRoot
+			if cd != "." && cd != "" {
+				disk = filepath.Join(idx.absRoot, filepath.FromSlash(cd))
+			}
+			wCfg := walkerConfigFromScope(disk, idx.cfg.Scope, workers)
+			walker.WalkFast(wCfg, func(_ int, ent *walker.FileEntry) bool {
+				if ctx.Err() != nil {
+					return false
+				}
+				rel, _, inside := idx.normalizeRelPath(ent.DiskPath())
+				if !inside || rel == "." {
+					return true
+				}
+				// Only mark as newly discovered if not already cleanly tracked in base FileTable
+				if id, ok := snap.pathToID[rel]; ok {
+					if _, del := snap.overlay.deletedIDs[id]; !del {
+						return true
+					}
+				}
+				discMu.Lock()
+				discoveredPaths = append(discoveredPaths, rel)
+				discMu.Unlock()
+				return true
+			})
+		}
+	}
+
+	if len(deletedDirs) == 0 && len(removedIDs) == 0 && len(modifiedIDs) == 0 &&
+		len(discoveredPaths) == 0 && len(prunedDirty) == 0 {
+		stats.Duration = time.Since(start)
+		return stats, nil
+	}
+
+	// Publish updated overlay snapshot
+	idx.mu.Lock()
+	if idx.closed || idx.cur == nil {
+		idx.mu.Unlock()
+		return stats, ErrIndexClosed
+	}
+	curSnap := idx.cur
+	ov := curSnap.overlay.clone()
+	for _, dd := range deletedDirs {
+		prefix := dd + "/"
+		for rp, id := range curSnap.pathToID {
+			if dd == "." || strings.HasPrefix(rp, prefix) {
+				ov.deletedIDs[id] = struct{}{}
+				stats.Deleted++
+			}
+		}
+		for dp := range ov.dirtyPaths {
+			if dd == "." || strings.HasPrefix(dp, prefix) {
+				delete(ov.dirtyPaths, dp)
+			}
+		}
+	}
+	for _, id := range removedIDs {
+		ov.deletedIDs[id] = struct{}{}
+		stats.Deleted++
+	}
+	for i, id := range modifiedIDs {
+		ov.deletedIDs[id] = struct{}{}
+		ov.dirtyPaths[modifiedPaths[i]] = struct{}{}
+		stats.AddedOrUpdated++
+	}
+	for _, dp := range discoveredPaths {
+		ov.dirtyPaths[dp] = struct{}{}
+		stats.AddedOrUpdated++
+	}
+	for _, dp := range prunedDirty {
+		delete(ov.dirtyPaths, dp)
+		stats.Deleted++
+	}
+
+	idx.gen++
+	next := curSnap.cloneWithOverlay(idx.gen, ov)
+	idx.cur = next
+	idx.mu.Unlock()
+	curSnap.release()
+
+	stats.Duration = time.Since(start)
+	idx.maybeStartBackgroundCompact(len(ov.dirtyPaths)+len(ov.deletedIDs), int(next.parsed.hdr.FileCount))
+	return stats, nil
+}
+
+func (idx *Index) maybeStartBackgroundCompact(dirtyCount, fileCount int) {
+	threshold := max(64, fileCount/100)
+	if dirtyCount <= threshold {
+		return
+	}
+	if !idx.compactActive.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer idx.compactActive.Store(false)
+		_ = idx.compactInternal(context.Background())
+	}()
+}
+
+// Compact rebuilds the on-disk .idx atomically and replays any invalidations that
+// arrived while compaction was running.
+func (idx *Index) Compact(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	idx.compactActive.Store(true)
+	defer idx.compactActive.Store(false)
+	return idx.compactInternal(ctx)
+}
+
+func (idx *Index) compactInternal(ctx context.Context) error {
+	idx.mu.Lock()
+	if idx.closed {
+		idx.mu.Unlock()
+		return ErrIndexClosed
+	}
+	idx.pendingInval = nil
+	idx.mu.Unlock()
+
+	if err := idx.buildAndLoad(ctx); err != nil {
+		return err
+	}
+
+	idx.mu.Lock()
+	replay := idx.pendingInval
+	idx.pendingInval = nil
+	idx.mu.Unlock()
+
+	if len(replay) > 0 {
+		return idx.Invalidate(replay...)
+	}
+	return nil
+}
+
+// Candidates evaluates q against the index (running Refresh first in RefreshStrict mode)
+// and returns heap-copied repo-relative slash paths that could match q, plus whether
+// trigram pruning narrowed the candidate set.
+func (idx *Index) Candidates(ctx context.Context, q *Query, opts CandidateOptions) ([]string, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return nil, false, ctx.Err()
+	}
+	if idx.cfg.RefreshMode == RefreshStrict {
+		if _, err := idx.refreshScoped(ctx, opts.Subpaths); err != nil {
+			return nil, false, err
+		}
+	}
+
+	snap, err := idx.pin()
+	if err != nil {
+		return nil, false, err
+	}
+	defer snap.release()
+
+	var prefixes []string
+	for _, sp := range opts.Subpaths {
+		if rel, _, inside := idx.normalizeRelPath(sp); inside && rel != "." && rel != "" {
+			prefixes = append(prefixes, rel)
+		}
+	}
+	matchSubpath := func(rel string) bool {
+		if len(prefixes) == 0 {
+			return true
+		}
+		for _, pref := range prefixes {
+			if rel == pref || strings.HasPrefix(rel, pref+"/") {
+				return true
+			}
+		}
+		return false
+	}
+
+	var out []string
+	pruned := false
+
+	err = withFaultGuard(func() error {
+		baseIDs, didPrune, qerr := evaluateQuery(snap.parsed, q)
+		if qerr != nil {
+			return qerr
+		}
+		pruned = didPrune
+
+		seenPaths := make(map[string]struct{})
+		addID := func(id uint32) error {
+			if _, del := snap.overlay.deletedIDs[id]; del {
+				return nil
+			}
+			flags := snap.parsed.fileFlags(id)
+			if (flags & FlagDeleted) != 0 {
+				return nil
+			}
+			if (flags&FlagBinary) != 0 && !opts.IncludeBinary {
+				return nil
+			}
+			rec, rerr := snap.parsed.fileRecord(id)
+			if rerr != nil {
+				return rerr
+			}
+			if !matchSubpath(rec.Path) {
+				return nil
+			}
+			if _, dup := seenPaths[rec.Path]; dup {
+				return nil
+			}
+			seenPaths[rec.Path] = struct{}{}
+			out = append(out, rec.Path)
+			return nil
+		}
+
+		if pruned {
+			for _, id := range baseIDs {
+				if err := addID(id); err != nil {
+					return err
+				}
+			}
+			// Always union FlagUnindexed files (respecting tombstones)
+			for _, id := range snap.unindexedIDs {
+				if err := addID(id); err != nil {
+					return err
+				}
+			}
+			// Always union FlagSpecialFold files when folded query has 'k'/'s'
+			if q != nil && q.NeedsSpecialFoldKS {
+				for _, id := range snap.specialFoldIDs {
+					if err := addID(id); err != nil {
+						return err
+					}
+				}
+			}
+			// Always union FlagBinary files when binary search is enabled
+			if opts.IncludeBinary {
+				for _, id := range snap.binaryIDs {
+					if err := addID(id); err != nil {
+						return err
+					}
+				}
+			}
+		} else {
+			for id := range snap.parsed.hdr.FileCount {
+				if err := addID(id); err != nil {
+					return err
+				}
+			}
+		}
+
+		// Always union dirty overlay paths
+		for dp := range snap.overlay.dirtyPaths {
+			if !matchSubpath(dp) {
+				continue
+			}
+			if _, dup := seenPaths[dp]; dup {
+				continue
+			}
+			seenPaths[dp] = struct{}{}
+			out = append(out, strings.Clone(dp))
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	slices.Sort(out)
+	return out, pruned, nil
+}
+
+// Files returns an iterator over all live repo-relative paths tracked by this index
+// (heap-copied strings; safe across concurrent Close/Compact).
+func (idx *Index) Files(ctx context.Context) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
+		if idx.cfg.RefreshMode == RefreshStrict {
+			if _, err := idx.Refresh(ctx); err != nil {
+				return
+			}
+		}
+		snap, err := idx.pin()
+		if err != nil {
+			return
+		}
+		defer snap.release()
+
+		var paths []string
+		err = withFaultGuard(func() error {
+			seen := make(map[string]struct{}, int(snap.parsed.hdr.FileCount)+len(snap.overlay.dirtyPaths))
+			paths = make([]string, 0, int(snap.parsed.hdr.FileCount)+len(snap.overlay.dirtyPaths))
+			for id := range snap.parsed.hdr.FileCount {
+				if _, del := snap.overlay.deletedIDs[id]; del {
+					continue
+				}
+				if (snap.parsed.fileFlags(id) & FlagDeleted) != 0 {
+					continue
+				}
+				rec, rerr := snap.parsed.fileRecord(id)
+				if rerr != nil {
+					return rerr
+				}
+				seen[rec.Path] = struct{}{}
+				paths = append(paths, rec.Path)
+			}
+			for dp := range snap.overlay.dirtyPaths {
+				if _, ok := seen[dp]; !ok {
+					paths = append(paths, strings.Clone(dp))
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return
+		}
+		slices.Sort(paths)
+		for _, p := range paths {
+			if ctx != nil && ctx.Err() != nil {
+				return
+			}
+			if !yield(p) {
+				return
+			}
+		}
+	}
+}

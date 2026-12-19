@@ -7,10 +7,11 @@
 - **Hardware SIMD Search**: ARM64 NEON, AMD64 AVX2/SSE, and portable SIMD via Go 1.27 `GOEXPERIMENT=simd` (with automatic pure-Go fallback) — two-rare-bytes `Memmem`, Slim Teddy multi-pattern matching, and vectorized byte search.
 - **AST Regex Optimizer & Byte-Level Lazy DFA**: Bypasses Go's `regexp` for literals/alternations, auto-extracts SIMD prefilters, and runs literal-free regexes on a custom pure-Go UTF-8 Lazy DFA (~55× faster than stdlib `regexp`).
 - **Intra-File & Directory Parallelism**: Splits large files (≥ 8 MB) across cores with identical sequential output, paired with a parallel directory walker and low-overhead Unix I/O (`mmap` / `read-first`).
-- **Drop-In `ripgrep` Compatibility**: Supports everyday `rg` flags, `.gitignore`/`.ignore`/`.rgignore`, `-t`/`-g` filters, `--json`, `--vimgrep`, context lines, and exit codes.
-- **Go Library & `io/fs.FS` Support**: Importable `package ggrep` with a concurrent reusable `Engine`, streaming callbacks, and direct search over any `io/fs.FS`.
+- **Drop-In `ripgrep` Compatibility**: Parses all `rg 16.0.0` short (42/42) and long (108/108) flags, including `.gitignore`/`.ignore`/`.rgignore`, `--pre`/`--pre-glob`, `--hyperlink-format`, `--generate`, `--json`, `--vimgrep`, and exit codes.
+- **Persistent `mmap` Trigram Index**: Opt-in `--cache` CLI flag and `ggrep.OpenIndex` Go API with incremental `RefreshStrict` / `RefreshManual` (`Invalidate`) for fast repeated & AI-agent codebase searches.
+- **Go Library, `io/fs.FS` & Stdlib `regexp` Drop-In**: Importable `package ggrep` (`Engine`, `SearchFS`, `OpenIndex`) plus `github.com/ironpark/ggrep/regexp` as a 1-line drop-in replacement for Go's standard `regexp` package.
 
-See [docs/architecture.md](docs/architecture.md) for architecture and implementation details.
+See [docs/architecture.md](docs/architecture.md) for engine architecture and [docs/trigram-index-design.md](docs/trigram-index-design.md) for the `mmap` trigram index design.
 
 ## Requirements
 
@@ -111,6 +112,36 @@ eng, err := ggrep.Compile("needle", ggrep.WithFS(zipReader))
 matches, err = eng.Search(ctx)
 ```
 
+### Persistent `mmap` Trigram Index (For Repeated / AI Agent Searches)
+
+```go
+// Open or build a repo-external mmap trigram index (stored in UserCacheDir/ggrep/v1)
+idx, err := ggrep.OpenIndex(ctx, repoRoot,
+	ggrep.WithRefreshMode(ggrep.RefreshStrict), // or RefreshManual + idx.Invalidate(paths...)
+)
+if err != nil {
+	log.Fatal(err)
+}
+defer idx.Close()
+
+matches, err := idx.Search(ctx, "PM_RESUME", ggrep.WithTypes("c"))
+subMatches, err := idx.SearchIn(ctx, `func\s+Compile`, []string{"internal/matcher"})
+```
+
+### Drop-In Standard Library `regexp` Replacement
+
+Swap `"regexp"` for `"github.com/ironpark/ggrep/regexp"` to accelerate `Match`, `Find*`, `FindAll*`, `ReplaceAll*`, and `Split` using SIMD `Memmem`/`Teddy`, AST prefiltering, and the pure-Go Byte-Level Lazy DFA (23×–785× faster than stdlib `regexp` on alternations, case-insensitive literals, inner literals, and literal-free regexes, verified by `homun` differential PBT):
+
+```go
+import "github.com/ironpark/ggrep/regexp"
+
+re := regexp.MustCompile(`PANIC|FATAL|ERROR|CRASH`)
+if re.Match(buf) {
+	loc := re.FindIndex(buf)
+	_ = loc
+}
+```
+
 ## CLI Usage
 
 `ggrep` is a drop-in replacement for `rg`:
@@ -130,6 +161,11 @@ ggrep -F -e "foo" -e "bar" -e "baz"
 # Filter by file type or glob
 ggrep -t go "archsimd"
 ggrep -g "*.rs" -g "!**/target/**" "fn main"
+
+# Persistent mmap trigram index (stored in UserCacheDir/ggrep/v1, zero repo pollution)
+ggrep --cache "PM_RESUME" ./linux
+ggrep --cache --cache-rebuild "PM_RESUME" ./linux
+GGREP_CACHE=1 ggrep "init_task_struct" ./linux
 
 # Context, counts, JSON Lines, replacement, debug strategy
 ggrep -C 2 -n "Memmem"
@@ -185,64 +221,75 @@ Every single benchmark produced **100% identical line counts** between `rg` and 
 
 | Benchmark | Pattern | Lines | `rg 16.0.0` | `ggrep -j1` (1 core) | `ggrep` (all cores) | vs `rg` |
 |---|---|---:|---:|---:|---:|---:|
-| `subtitles_en_literal` | `Sherlock Holmes` | 830 | 0.135s | 0.150s | **0.042s** | **3.2×** |
-| `subtitles_en_literal` (`-n`) | `Sherlock Holmes` | 830 | 0.160s | 0.139s | **0.046s** | **3.5×** |
-| `subtitles_en_literal_casei` | `-i 'Sherlock Holmes'` | 871 | 0.232s | 0.202s | **0.042s** | **5.5×** |
-| `subtitles_en_literal_casei` (`-n`) | `-ni 'Sherlock Holmes'` | 871 | 0.260s | 0.204s | **0.046s** | **5.7×** |
-| `subtitles_en_literal_word` | `-nw 'Sherlock Holmes'` | 830 | 0.162s | 0.139s | **0.045s** | **3.6×** |
-| `subtitles_en_alternate` | 5 Sherlock names | 1,094 | 0.233s | 0.215s | **0.042s** | **5.5×** |
-| `subtitles_en_alternate` (`-n`) | 5 Sherlock names | 1,094 | 0.259s | 0.211s | **0.047s** | **5.5×** |
-| `subtitles_en_alternate_casei` | `-ni` 5 Sherlock names | 1,136 | 0.432s | 0.231s | **0.047s** | **9.2×** |
-| `subtitles_en_surrounding_words` | `\w+\s+Holmes\s+\w+` | 483 | 0.174s | 0.142s | **0.047s** | **3.7×** |
-| `subtitles_en_no_literal` | `\w{5}\s+...` (7×, Unicode) | 22 | 2.109s | **0.603s** | **0.074s** | **28.5×** |
-| `subtitles_en_no_literal` (ASCII) | `(?-u)\w{5}\s+...` (7×) | 22 | 1.986s | **0.563s** | **0.063s** | **31.5×** |
+| `subtitles_en_literal` | `Sherlock Holmes` | 830 | 0.131s | **0.131s** | **0.037s** | **3.5×** |
+| `subtitles_en_literal` (`-n`) | `Sherlock Holmes` | 830 | 0.155s | **0.125s** | **0.043s** | **3.6×** |
+| `subtitles_en_literal_casei` | `-i 'Sherlock Holmes'` | 871 | 0.228s | **0.159s** | **0.038s** | **6.0×** |
+| `subtitles_en_literal_casei` (`-n`) | `-ni 'Sherlock Holmes'` | 871 | 0.255s | **0.154s** | **0.043s** | **5.9×** |
+| `subtitles_en_literal_word` | `-nw 'Sherlock Holmes'` | 830 | 0.158s | **0.123s** | **0.044s** | **3.6×** |
+| `subtitles_en_alternate` | 5 Sherlock names | 1,094 | 0.229s | **0.199s** | **0.039s** | **5.9×** |
+| `subtitles_en_alternate` (`-n`) | 5 Sherlock names | 1,094 | 0.254s | **0.197s** | **0.044s** | **5.8×** |
+| `subtitles_en_alternate_casei` | `-ni` 5 Sherlock names | 1,136 | 0.419s | **0.336s** | **0.053s** | **7.9×** |
+| `subtitles_en_surrounding_words` | `\w+\s+Holmes\s+\w+` | 483 | 0.158s | **0.126s** | **0.043s** | **3.7×** |
+| `subtitles_en_no_literal` | `\w{5}\s+...` (7×, Unicode) | 22 | 2.086s | **0.595s** | **0.072s** | **29.0×** |
+| `subtitles_en_no_literal` (ASCII) | `(?-u)\w{5}\s+...` (7×) | 22 | 1.962s | **0.556s** | **0.061s** | **32.2×** |
 
 #### 2. OpenSubtitles Russian — `ru.txt` (1.6 GB, UTF-8 Cyrillic)
 
 | Benchmark | Pattern | Lines | `rg 16.0.0` | `ggrep -j1` (1 core) | `ggrep` (all cores) | vs `rg` |
 |---|---|---:|---:|---:|---:|---:|
-| `subtitles_ru_literal` | `Шерлок Холмс` | 583 | 0.112s | 0.129s | **0.038s** | **2.9×** |
-| `subtitles_ru_literal` (`-n`) | `Шерлок Холмс` | 583 | 0.139s | 0.132s | **0.044s** | **3.2×** |
-| `subtitles_ru_literal_casei` | `-i 'Шерлок Холмс'` | 604 | 0.250s | 0.210s | **0.040s** | **6.3×** |
-| `subtitles_ru_literal_casei` (`-n`) | `-ni 'Шерлок Холмс'` | 604 | 0.287s | 0.208s | **0.055s** | **5.2×** |
-| `subtitles_ru_literal_word` | `-nw 'Шерлок Холмс'` | 579 | 0.142s | 0.129s | **0.045s** | **3.2×** |
-| `subtitles_ru_alternate` | 5 Cyrillic names | 691 | 0.325s | 0.270s | **0.042s** | **7.7×** |
-| `subtitles_ru_alternate` (`-n`) | 5 Cyrillic names | 691 | 0.348s | 0.268s | **0.047s** | **7.4×** |
-| `subtitles_ru_surrounding_words` | `\w+\s+Холмс\s+\w+` | 278 | 0.149s | 0.142s | **0.045s** | **3.3×** |
-| `subtitles_ru_alternate_casei` | `-ni` 5 Cyrillic names | 735 | 0.957s | **0.211s** | **0.046s** | **20.8×** |
-| `subtitles_ru_no_literal` | `\w{5}\s+...` (7×, Unicode) | 41 | 2.209s | **1.007s** | **0.096s** | **23.0×** |
+| `subtitles_ru_literal` | `Шерлок Холмс` | 583 | 0.131s | **0.129s** | **0.039s** | **3.4×** |
+| `subtitles_ru_literal` (`-n`) | `Шерлок Холмс` | 583 | 0.162s | **0.129s** | **0.046s** | **3.5×** |
+| `subtitles_ru_literal_casei` | `-i 'Шерлок Холмс'` | 604 | 0.273s | **0.203s** | **0.042s** | **6.5×** |
+| `subtitles_ru_literal_casei` (`-n`) | `-ni 'Шерлок Холмс'` | 604 | 0.297s | **0.203s** | **0.046s** | **6.5×** |
+| `subtitles_ru_literal_word` | `-nw 'Шерлок Холмс'` | 579 | 0.159s | **0.129s** | **0.046s** | **3.5×** |
+| `subtitles_ru_alternate` | 5 Cyrillic names | 691 | 0.342s | **0.258s** | **0.043s** | **8.0×** |
+| `subtitles_ru_alternate` (`-n`) | 5 Cyrillic names | 691 | 0.370s | **0.265s** | **0.049s** | **7.6×** |
+| `subtitles_ru_surrounding_words` | `\w+\s+Холмс\s+\w+` | 278 | 0.169s | **0.147s** | **0.045s** | **3.8×** |
+| `subtitles_ru_alternate_casei` | `-ni` 5 Cyrillic names | 735 | 0.985s | **0.222s** | **0.047s** | **21.0×** |
+| `subtitles_ru_no_literal` | `\w{5}\s+...` (7×, Unicode) | 41 | 2.215s | **1.013s** | **0.099s** | **22.4×** |
 
-On a single core `ggrep` is ~3.5× faster than `rg` on the English literal-free `no_literal` cases (lazy DFA with the shift-DFA hot-state accelerator) and ~2.2× on Russian (table DFA), ~4.5× faster on Cyrillic case-insensitive alternation (`ru_alternate_casei`, fold-aware Teddy), and roughly even (~0.9×) on plain literals without `-n`.
+On a single core (`ggrep -j1`), `ggrep` matches or beats `rg 16.0.0` across all 21 English and Russian benchmarks — ~3.5× faster on English literal-free `no_literal` (lazy DFA with shift-DFA hot-state accelerator), ~2.2× on Russian `no_literal` (table DFA), and ~4.4× faster on Cyrillic case-insensitive alternation (`ru_alternate_casei`, fold-aware Teddy).
 
 #### 3. Linux Kernel Tree — `BurntSushi/linux` (79,353 files)
 
-Both tools run across multiple cores here (one file per thread) and are bound by macOS VFS `open()`/`read()`/`close()` syscalls. By combining `read-first` (skipping `fstat()` on `<128 KB` `DT_REG` files), auto `--no-mmap` on directory search, O(1) compiled `.gitignore` tables, per-worker non-atomic stats, and `openat()` on Linux, `ggrep` beats `rg 16.0.0` across all 11 benchmarks while matching all 79,353 files (`--files`) and every match count identically.
+Both tools run across multiple cores here (one file per thread) and are bound by macOS VFS `open()`/`read()`/`close()` syscalls. Without cache, `ggrep` beats `rg 16.0.0` across all 11 benchmarks while matching all 79,353 files (`--files`) and every match count identically.
 
-| Benchmark | Pattern | Lines | `rg 16.0.0` | `ggrep` | Speedup |
-|---|---|---:|---:|---:|---:|
-| `linux_literal_default` | `PM_RESUME` | 39 | 0.819s | **0.721s** | **1.14×** |
-| `linux_literal` | `-n PM_RESUME` | 39 | 0.812s | **0.731s** | **1.11×** |
-| `linux_literal_casei` | `-ni PM_RESUME` | 536 | 0.823s | **0.725s** | **1.14×** |
-| `linux_re_literal_suffix` | `[A-Z]+_RESUME` | 2,160 | 0.818s | **0.741s** | **1.10×** |
-| `linux_word` | `-nw PM_RESUME` | 9 | 0.816s | **0.717s** | **1.14×** |
-| `linux_unicode_greek` | `\p{Greek}` | 105 | 0.825s | **0.727s** | **1.13×** |
-| `linux_unicode_greek_casei` | `-i \p{Greek}` | 245 | 0.829s | **0.719s** | **1.15×** |
-| `linux_unicode_word` | `\wAh` (Unicode / ASCII) | 247 / 233 | 0.813s / 0.807s | **0.715s / 0.725s** | **1.14× / 1.11×** |
-| `linux_no_literal` | `\w{5}\s+...` (Unicode / ASCII) | 721 / 720 | 0.880s / 0.863s | **0.738s / 0.724s** | **1.19× / 1.19×** |
-| `linux_alternates` | 4 PCI literal alternates | 140 | 0.815s | **0.736s** | **1.11×** |
-| `linux_alternates_casei` | `-i` 4 PCI alternates | 241 | 0.827s | **0.727s** | **1.14×** |
+With opt-in `--cache` (repo-external `mmap` trigram index in `UserCacheDir/ggrep/v1`: **cold build `3.36s`**, **index size `95 MB`** / ~7.9% of ~1.2 GB text), queries containing ≥ 3-byte literals run **4.1×–5.6× faster than `rg 16.0.0`** even in cold-process `RefreshStrict` mode (including full 79,353-file `lstat` staleness verification). Literal-free / <3-byte patterns (`\p{Greek}`, `\wAh`, `\w{5}...`) cannot be trigram-pruned and scan all files transparently.
 
-#### 4. Single-Core SIMD & Lazy DFA Microbenchmarks (1 MB buffer)
+| Benchmark | Pattern | Lines | `rg 16.0.0` | `ggrep` | `ggrep --cache` | Speedup (uncached / cached) |
+|---|---|---:|---:|---:|---:|---:|
+| `linux_literal_default` | `PM_RESUME` | 39 | 0.789s | **0.715s** | **0.141s** | 1.10× / **5.6×** |
+| `linux_literal` | `-n PM_RESUME` | 39 | 0.789s | **0.712s** | **0.140s** | 1.11× / **5.6×** |
+| `linux_literal_casei` | `-ni PM_RESUME` | 536 | 0.796s | **0.711s** | **0.143s** | 1.12× / **5.6×** |
+| `linux_re_literal_suffix` | `[A-Z]+_RESUME` | 2,160 | 0.793s | **0.713s** | **0.194s** | 1.11× / **4.1×** |
+| `linux_word` | `-nw PM_RESUME` | 9 | 0.793s | **0.709s** | **0.143s** | 1.12× / **5.5×** |
+| `linux_unicode_greek` | `\p{Greek}` | 105 | 0.806s | **0.713s** | 0.799s | **1.13×** / 1.01× |
+| `linux_unicode_greek_casei` | `-i \p{Greek}` | 245 | 0.804s | **0.713s** | 0.815s | **1.13×** / 0.99× |
+| `linux_unicode_word` | `\wAh` (Unicode / ASCII) | 247 / 233 | 0.804s / 0.796s | **0.714s / 0.712s** | 0.799s / 0.815s | **1.13× / 1.12×** |
+| `linux_no_literal` | `\w{5}\s+...` (Unicode / ASCII) | 721 / 720 | 0.872s / 0.865s | **0.731s / 0.726s** | 0.842s / 0.819s | **1.19× / 1.19×** |
+| `linux_alternates` | 4 PCI literal alternates | 140 | 0.796s | **0.712s** | **0.155s** | 1.12× / **5.1×** |
+| `linux_alternates_casei` | `-i` 4 PCI alternates | 241 | 0.801s | **0.713s** | **0.163s** | 1.12× / **4.9×** |
+
+#### 4. `github.com/ironpark/ggrep/regexp` vs Go Stdlib `regexp` (1 MB buffer, 1 core)
+
+| Benchmark | Pattern | Go stdlib `regexp` | `ggrep/regexp` | Speedup |
+|---|---|---:|---:|---:|
+| `FindIndex_InnerLiteral` | `[A-Za-z]+ Holmes` | 64.7 MB/s | **52,480 MB/s** | **811×** |
+| `Match_CaseInsensitiveLiteral` | `(?i)Sherlock Holmes` | 67.5 MB/s | **34,443 MB/s** | **510×** |
+| `FindIndex_Alternation` | `PANIC\|FATAL\|ERROR\|CRASH` | 34.3 MB/s | **14,606 MB/s** | **426×** |
+| `Match_LiteralFree_LazyDFA` | `[A-Z]{5} [a-z]{4} [A-Za-z]{16}` | 93.7 MB/s | **2,139 MB/s** | **22.8×** |
+
+#### 5. Single-Core SIMD & Lazy DFA Microbenchmarks (1 MB buffer)
 
 | Kernel | Throughput |
 |---|---|
-| `CountByte` (NEON newline counter) | **116.0 GB/s** |
-| `IndexByte` (NEON memchr) | **109.5 GB/s** |
-| `PrefilterRegex` (`func [A-Za-z_]+\(`) | **55.8 GB/s** |
-| `Memmem` (two-rare-bytes SIMD) | **54.5 GB/s** |
-| `MemmemCaseFold` (ASCII `-i` SIMD) | **36.0 GB/s** |
-| `Teddy` (3-byte multi-pattern SIMD) | **14.8 GB/s** |
-| `LazyDFA` (`\w{5}\s+...`, ASCII / Unicode) | **2.14 GB/s / 2.18 GB/s** (~55× Go `regexp`) |
+| `CountByte` (NEON newline counter) | **120.9 GB/s** |
+| `IndexByte` (NEON memchr) | **107.7 GB/s** |
+| `PrefilterRegex` (`func [A-Za-z_]+\(`) | **54.2 GB/s** |
+| `Memmem` (two-rare-bytes SIMD) | **54.1 GB/s** |
+| `MemmemCaseFold` (ASCII `-i` SIMD) | **35.7 GB/s** |
+| `Teddy` (3-byte multi-pattern SIMD) | **14.6 GB/s** |
+| `LazyDFA` (`\w{5}\s+...`, ASCII / Unicode) | **2.17 GB/s / 2.21 GB/s** (~55× Go `regexp`) |
 
 ## License
 

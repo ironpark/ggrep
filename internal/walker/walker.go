@@ -43,6 +43,8 @@ type Config struct {
 	NoMessages           bool
 	PathSeparator        string
 	ErrWriter            io.Writer
+	OnDir                func(diskPath string)
+	OnErr                func(path string, err error)
 }
 
 // FileEntry is a zero-allocation descriptor for a file visited by WalkFast.
@@ -342,12 +344,18 @@ func processDirRaw(
 ) {
 	dirFD, err := readDirRaw(job.diskPath, dirBuf, rawEnts)
 	if err != nil {
+		if cfg.OnErr != nil {
+			cfg.OnErr(job.diskPath, err)
+		}
 		if !cfg.NoMessages && cfg.ErrWriter != nil {
 			fmt.Fprintf(cfg.ErrWriter, "ggrep: %s: %v\n", job.diskPath, err)
 		}
 		return
 	}
 	defer closeDirFD(dirFD)
+	if cfg.OnDir != nil {
+		cfg.OnDir(job.diskPath)
+	}
 
 	buf := *dirBuf
 	ents := *rawEnts

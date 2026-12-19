@@ -1,0 +1,241 @@
+package index_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"testing"
+
+	"github.com/ironpark/ggrep/internal/index"
+	"github.com/ironpark/ggrep/internal/matcher"
+)
+
+func mustWriteFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIndexBuildVerifyAndCorruptionRecovery(t *testing.T) {
+	ctx := context.Background()
+	repo := t.TempDir()
+	cacheDir := t.TempDir()
+
+	mustWriteFile(t, filepath.Join(repo, "a.go"), "package main\nfunc AlphaNeedle() {}\n")
+	mustWriteFile(t, filepath.Join(repo, "b.go"), "package main\nfunc BetaOther() {}\n")
+	mustWriteFile(t, filepath.Join(repo, "empty.txt"), "")
+	mustWriteFile(t, filepath.Join(repo, "bin.dat"), "header\x00binary_needle\n")
+	if err := os.MkdirAll(filepath.Join(repo, "emptydir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	idxPath := filepath.Join(cacheDir, "test.idx")
+	idx, err := index.Open(ctx, index.OpenConfig{
+		Root:      repo,
+		IndexPath: idxPath,
+	})
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	if err := idx.Verify(ctx); err != nil {
+		t.Fatalf("Verify failed: %v", err)
+	}
+	st := idx.Stats()
+	if st.FileCount != 4 {
+		t.Fatalf("FileCount = %d, want 4 (including empty.txt and bin.dat)", st.FileCount)
+	}
+	if st.DirCount < 2 {
+		t.Fatalf("DirCount = %d, want >= 2 (root + emptydir)", st.DirCount)
+	}
+
+	// Trigram query narrows to a.go only
+	m, err := matcher.Compile(matcher.Config{Patterns: []string{"AlphaNeedle"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cands, pruned, err := idx.Candidates(ctx, index.CompileMatcherQuery(m), index.CandidateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pruned || !slices.Equal(cands, []string{"a.go"}) {
+		t.Fatalf("Candidates = %v (pruned=%v), want [a.go] (pruned=true)", cands, pruned)
+	}
+
+	// Binary inclusion returns bin.dat too
+	candsBin, _, err := idx.Candidates(ctx, index.CompileMatcherQuery(m), index.CandidateOptions{IncludeBinary: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(candsBin, "bin.dat") {
+		t.Fatalf("expected bin.dat when IncludeBinary=true, got %v", candsBin)
+	}
+	_ = idx.Close()
+
+	// Corrupt header byte and verify Open automatically rebuilds cleanly
+	raw, err := os.ReadFile(idxPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw[24] ^= 0xFF
+	if err := os.WriteFile(idxPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	idx2, err := index.Open(ctx, index.OpenConfig{
+		Root:      repo,
+		IndexPath: idxPath,
+	})
+	if err != nil {
+		t.Fatalf("Open after corruption failed: %v", err)
+	}
+	defer idx2.Close()
+	if err := idx2.Verify(ctx); err != nil {
+		t.Fatalf("Verify after rebuild failed: %v", err)
+	}
+
+	// Truncated file also recovers cleanly
+	_ = idx2.Close()
+	if err := os.WriteFile(idxPath, raw[:32], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	idx3, err := index.Open(ctx, index.OpenConfig{Root: repo, IndexPath: idxPath})
+	if err != nil {
+		t.Fatalf("Open after truncation failed: %v", err)
+	}
+	_ = idx3.Close()
+}
+
+func TestIndexSpecialFoldBinaryAndIgnoreUpdates(t *testing.T) {
+	ctx := context.Background()
+	repo := t.TempDir()
+	cacheDir := t.TempDir()
+
+	// Initialize .git dir so .gitignore is respected
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWriteFile(t, filepath.Join(repo, ".gitignore"), "ignored.txt\n")
+	mustWriteFile(t, filepath.Join(repo, "ignored.txt"), "secret_token_xyz\n")
+	mustWriteFile(t, filepath.Join(repo, "special_s.txt"), "prefix \u017ftart suffix\n")
+	mustWriteFile(t, filepath.Join(repo, "special_k.txt"), "prefix \u212aelvin suffix\n")
+	mustWriteFile(t, filepath.Join(repo, "plain.txt"), "nothing here\n")
+	mustWriteFile(t, filepath.Join(repo, "bin_to_text.dat"), "ab\x00cd\n")
+
+	idx, err := index.Open(ctx, index.OpenConfig{
+		Root:        repo,
+		CacheDir:    cacheDir,
+		RefreshMode: index.RefreshStrict,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idx.Close()
+
+	// SpecialFold: `-i start` must include special_s.txt; `-i kelvin` must include special_k.txt
+	mStart, _ := matcher.Compile(matcher.Config{Patterns: []string{"start"}, IgnoreCase: true})
+	cands, _, err := idx.Candidates(ctx, index.CompileMatcherQuery(mStart), index.CandidateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(cands, "special_s.txt") {
+		t.Fatalf("expected special_s.txt for -i start, got %v", cands)
+	}
+
+	mKelvin, _ := matcher.Compile(matcher.Config{Patterns: []string{"kelvin"}, IgnoreCase: true})
+	cands, _, err = idx.Candidates(ctx, index.CompileMatcherQuery(mKelvin), index.CandidateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(cands, "special_k.txt") {
+		t.Fatalf("expected special_k.txt for -i kelvin, got %v", cands)
+	}
+
+	// Overwrite binary file in place with text -> RefreshStrict must detect it!
+	mustWriteFile(t, filepath.Join(repo, "bin_to_text.dat"), "now plain text AlphaNeedle\n")
+	mAlpha, _ := matcher.Compile(matcher.Config{Patterns: []string{"AlphaNeedle"}})
+	cands, _, err = idx.Candidates(ctx, index.CompileMatcherQuery(mAlpha), index.CandidateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(cands, "bin_to_text.dat") {
+		t.Fatalf("expected bin_to_text.dat after binary->text overwrite, got %v", cands)
+	}
+
+	// Edit .gitignore to un-ignore ignored.txt -> RefreshStrict must detect ignore hash change!
+	mustWriteFile(t, filepath.Join(repo, ".gitignore"), "")
+	mSecret, _ := matcher.Compile(matcher.Config{Patterns: []string{"secret_token_xyz"}})
+	cands, _, err = idx.Candidates(ctx, index.CompileMatcherQuery(mSecret), index.CandidateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(cands, "ignored.txt") {
+		t.Fatalf("expected ignored.txt after .gitignore edit, got %v", cands)
+	}
+}
+
+func TestIndexConcurrentCloseCompactSafety(t *testing.T) {
+	ctx := context.Background()
+	repo := t.TempDir()
+	cacheDir := t.TempDir()
+	for i := range 20 {
+		mustWriteFile(t, filepath.Join(repo, "f"+string(rune('a'+i))+".txt"), "hello world needle_pattern\n")
+	}
+
+	idx, err := index.Open(ctx, index.OpenConfig{
+		Root:        repo,
+		CacheDir:    cacheDir,
+		RefreshMode: index.RefreshManual,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m, _ := matcher.Compile(matcher.Config{Patterns: []string{"needle_pattern"}})
+	q := index.CompileMatcherQuery(m)
+
+	var retained []string
+	var retMu sync.Mutex
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 25 {
+				cands, _, err := idx.Candidates(ctx, q, index.CandidateOptions{})
+				if errors.Is(err, index.ErrIndexClosed) {
+					return
+				}
+				if err != nil {
+					t.Errorf("unexpected error: %v", err)
+					return
+				}
+				retMu.Lock()
+				retained = append(retained, cands...)
+				retMu.Unlock()
+			}
+		}()
+	}
+
+	_ = idx.Invalidate("fa.txt")
+	_ = idx.Compact(ctx)
+	_ = idx.Close()
+	_ = idx.Close() // idempotent
+	wg.Wait()
+
+	// All retained path strings must remain valid heap copies after Close/munmap!
+	for _, p := range retained {
+		if len(p) == 0 {
+			t.Fatal("empty retained path")
+		}
+	}
+
+	if _, _, err := idx.Candidates(ctx, q, index.CandidateOptions{}); !errors.Is(err, index.ErrIndexClosed) {
+		t.Fatalf("expected ErrIndexClosed after Close, got %v", err)
+	}
+}

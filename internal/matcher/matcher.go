@@ -63,6 +63,9 @@ type Matcher struct {
 	// Compiled Go regexp (used for stratPrefilterRegex, stratFullRegex, span extraction, or -r with captures)
 	re *regexp.Regexp
 
+	// Normalized parsed AST (nil for fast-path FixedStrings)
+	synRE *syntax.Regexp
+
 	// Replacement metadata
 	hasReplace       bool
 	replaceStr       string
@@ -283,6 +286,7 @@ func Compile(cfg Config) (*Matcher, error) {
 	if err != nil {
 		return nil, fmt.Errorf("regex parse error: %w", err)
 	}
+	m.synRE = synRE
 
 	// Analyze AST before applying -w/-x wrappers if possible, or analyze raw pattern when !WordRegexp && !LineRegexp
 	canBypassRegex := !cfg.Multiline && !m.replaceHasExpand
@@ -520,6 +524,16 @@ func compileGoRegexp(pattern string, cfg Config) (*regexp.Regexp, error) {
 		return nil, fmt.Errorf("regex compile error: %w", err)
 	}
 	return re, nil
+}
+
+// Config returns the resolved matcher configuration (after smart-case & flag normalization).
+func (m *Matcher) Config() Config {
+	return m.cfg
+}
+
+// SyntaxAST returns the normalized parsed regexp/syntax AST, or nil for pure fixed-string matchers.
+func (m *Matcher) SyntaxAST() *syntax.Regexp {
+	return m.synRE
 }
 
 // StrategyName returns a human-readable description of the selected SIMD/regex strategy.

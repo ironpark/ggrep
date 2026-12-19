@@ -121,6 +121,11 @@ type Options struct {
 	ShowVer      bool
 	ShowPCRE2Ver bool
 
+	// Index cache
+	UseCache     *bool
+	CacheDir     string
+	CacheRebuild bool
+
 	// Internal tracking
 	explicitPatterns bool
 }
@@ -780,6 +785,19 @@ func applyLongFlag(o *Options, name string, nextVal func() (string, error)) erro
 		o.Stats = true
 	case "no-stats":
 		o.Stats = false
+	case "cache":
+		o.UseCache = new(true)
+	case "no-cache":
+		o.UseCache = new(false)
+	case "cache-dir":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		o.CacheDir = v
+	case "cache-rebuild":
+		o.CacheRebuild = true
+		o.UseCache = new(true)
 
 	default:
 		return fmt.Errorf("unrecognized flag --%s", name)
