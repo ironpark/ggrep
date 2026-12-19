@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOEXPERIMENT: simd
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.27+
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: true
+
+      - name: Install ripgrep (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
+
+      - name: Install ripgrep (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ripgrep
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test with race detector (unit, rg parity, fs.FS, homun PBT)
+        env:
+          HOMUN_STATS: '1'
+          HOMUN_CORPUS_STRICT: '1'
+        run: go test -count=1 -race -v ./...
+
+      - name: Build CLI & smoke test
+        run: |
+          go build -ldflags="-s -w" -o ggrep ./cmd/ggrep
+          ./ggrep --version
+          ./ggrep --debug -n "archsimd" internal/simdsearch
+
+  cross-build:
+    name: Cross-compile all SIMD & OS backends
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.27+
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: true
+
+      - name: Cross-build matrix
+        run: |
+          for target in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64 linux/riscv64 windows/amd64; do
+            os=${target%/*}
+            arch=${target#*/}
+            echo "Building $os/$arch..."
+            GOOS=$os GOARCH=$arch go build ./...
+          done
