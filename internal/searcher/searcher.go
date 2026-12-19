@@ -11,11 +11,13 @@ import (
 	"github.com/ironpark/ggrep/internal/matcher"
 	"github.com/ironpark/ggrep/internal/printer"
 	"github.com/ironpark/ggrep/internal/simdsearch"
+	"github.com/ironpark/ggrep/internal/walker"
 )
 
 const (
-	mmapThreshold = 64 * 1024 // 64KB: avoid mmap/munmap TLB overhead on small files
-	binarySniff   = 8192      // ripgrep checks first 8KB for NUL bytes
+	mmapThreshold = 64 * 1024  // 64KB: avoid mmap/munmap TLB overhead on small files
+	readBufInit   = 128 * 1024 // 128KB: read-first buffer covers 99%+ of source files in 1 syscall
+	binarySniff   = 8192       // ripgrep checks first 8KB for NUL bytes
 )
 
 // BinaryMode controls how binary files (containing NUL bytes) are handled.
@@ -63,9 +65,13 @@ type Stats struct {
 }
 
 type workerState struct {
-	readBuf []byte
-	outBuf  bytes.Buffer
-	spans   [][2]int
+	readBuf       []byte
+	pathBuf       []byte
+	outBuf        bytes.Buffer
+	spans         [][2]int
+	searches      int64
+	bytesSearched int64
+	_pad          [40]byte // prevent false sharing across workerState entries
 }
 
 // Searcher executes parallel, zero-copy SIMD searches over files and readers.
@@ -83,7 +89,8 @@ func New(cfg Config) *Searcher {
 	n := max(cfg.Threads, 1)
 	workers := make([]workerState, n)
 	for i := range workers {
-		workers[i].readBuf = make([]byte, mmapThreshold)
+		workers[i].readBuf = make([]byte, readBufInit)
+		workers[i].pathBuf = make([]byte, 0, 256)
 		workers[i].outBuf.Grow(4096)
 		workers[i].spans = make([][2]int, 0, 16)
 	}
@@ -104,17 +111,28 @@ func (s *Searcher) Stats() *Stats {
 	return &s.stats
 }
 
+func (s *Searcher) totalSearchesAndBytes() (int64, int64) {
+	searches := s.stats.Searches.Load()
+	bytesSearched := s.stats.BytesSearched.Load()
+	for i := range s.workers {
+		searches += s.workers[i].searches
+		bytesSearched += s.workers[i].bytesSearched
+	}
+	return searches, bytesSearched
+}
+
 // WriteSummary writes --json summary or --stats output to OutWriter.
 func (s *Searcher) WriteSummary() {
 	elapsed := time.Since(s.stats.StartTime)
+	searches, bytesSearched := s.totalSearchesAndBytes()
 	if s.cfg.Printer.Mode == printer.ModeJSON {
 		var buf bytes.Buffer
 		printer.WriteJSONSummary(
 			&buf,
 			elapsed,
-			s.stats.Searches.Load(),
+			searches,
 			s.stats.SearchesWithMatch.Load(),
-			s.stats.BytesSearched.Load(),
+			bytesSearched,
 			s.stats.BytesPrinted.Load(),
 			s.stats.MatchedLines.Load(),
 			s.stats.Matches.Load(),
@@ -132,9 +150,9 @@ func (s *Searcher) WriteSummary() {
 		fmt.Fprintf(&buf, "%d matches\n", s.stats.Matches.Load())
 		fmt.Fprintf(&buf, "%d matched lines\n", s.stats.MatchedLines.Load())
 		fmt.Fprintf(&buf, "%d files contained matches\n", s.stats.SearchesWithMatch.Load())
-		fmt.Fprintf(&buf, "%d files searched\n", s.stats.Searches.Load())
+		fmt.Fprintf(&buf, "%d files searched\n", searches)
 		fmt.Fprintf(&buf, "%d bytes printed\n", s.stats.BytesPrinted.Load())
-		fmt.Fprintf(&buf, "%d bytes searched\n", s.stats.BytesSearched.Load())
+		fmt.Fprintf(&buf, "%d bytes searched\n", bytesSearched)
 		fmt.Fprintf(&buf, "%.6f seconds spent searching\n", elapsed.Seconds())
 		s.outMu.Lock()
 		_, _ = s.cfg.OutWriter.Write(buf.Bytes())
@@ -149,6 +167,14 @@ func (s *Searcher) SearchFile(workerID int, diskPath, displayPath string) bool {
 		workerID = 0
 	}
 	return s.searchFilePlatform(&s.workers[workerID], diskPath, displayPath)
+}
+
+// SearchFileEntry opens and searches a walker.FileEntry with zero-alloc fast paths.
+func (s *Searcher) SearchFileEntry(workerID int, ent *walker.FileEntry) bool {
+	if workerID < 0 || workerID >= len(s.workers) {
+		workerID = 0
+	}
+	return s.searchFileEntryPlatform(&s.workers[workerID], ent)
 }
 
 func (s *Searcher) handleEmptyFile(w *workerState, displayPath string) bool {
@@ -296,9 +322,12 @@ func (s *Searcher) SearchReader(r io.Reader, displayPath string) bool {
 }
 
 func (s *Searcher) searchBuffer(w *workerState, data []byte, displayPath string) bool {
-	startTime := time.Now()
-	s.stats.Searches.Add(1)
-	s.stats.BytesSearched.Add(int64(len(data)))
+	var startTime time.Time
+	if s.cfg.Printer.Mode == printer.ModeJSON {
+		startTime = time.Now()
+	}
+	w.searches++
+	w.bytesSearched += int64(len(data))
 
 	// Binary check via SIMD ContainsZeroByte on first 8KB
 	isBinary := false

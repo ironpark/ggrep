@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 
 	"github.com/ironpark/ggrep/internal/ignore"
 	"github.com/ironpark/ggrep/internal/types"
@@ -44,9 +45,44 @@ type Config struct {
 	ErrWriter            io.Writer
 }
 
+// FileEntry is a zero-allocation descriptor for a file visited by WalkFast.
+// Name and NameBytes are only valid for the duration of the visit callback.
+type FileEntry struct {
+	DirFD      int    // Open directory FD on darwin/linux when walking a directory (-1 otherwise)
+	DiskDir    string // Directory disk path, or full disk path when Explicit == true
+	DisplayDir string // Display directory prefix ("" for implicit "."), or full display path when Explicit == true
+	Name       string // Zero-copy basename view (empty when Explicit == true)
+	NameBytes  []byte // Basename slice inside worker's dirBuf (NUL-terminated at NameBytes[len(NameBytes)])
+	PathSep    string // Custom display path separator ("" for OS default)
+	Explicit   bool   // True when passed directly as a CLI file path
+	KnownReg   bool   // True when confirmed DT_REG by getdirentries/getdents
+}
+
+// DiskPath materializes an owned full disk path for this entry.
+func (e *FileEntry) DiskPath() string {
+	if e.Explicit {
+		return e.DiskDir
+	}
+	if e.DiskDir == "." || e.DiskDir == "" {
+		return string(e.NameBytes)
+	}
+	return joinFast(e.DiskDir, e.Name)
+}
+
+// DisplayPath materializes an owned formatted display path for this entry.
+func (e *FileEntry) DisplayPath() string {
+	if e.Explicit {
+		return e.DisplayDir
+	}
+	if e.DisplayDir == "" {
+		return string(e.NameBytes)
+	}
+	return joinDisplay(e.DisplayDir, e.Name, e.PathSep)
+}
+
 type dirJob struct {
-	diskPath    string // real path on filesystem
-	displayPath string // formatted path for output ("" for implicit ".")
+	diskPath    string
+	displayPath string
 	depth       int
 	scope       *ignore.Scope
 	inGitRepo   bool
@@ -57,6 +93,14 @@ type dirJob struct {
 // Walk traverses Config.Paths in parallel and invokes visit(workerID, diskPath, displayPath)
 // for each matching file. If visit returns false, traversal stops early (e.g. for -q).
 func Walk(cfg Config, visit func(workerID int, diskPath, displayPath string) bool) {
+	WalkFast(cfg, func(workerID int, ent *FileEntry) bool {
+		return visit(workerID, ent.DiskPath(), ent.DisplayPath())
+	})
+}
+
+// WalkFast traverses Config.Paths in parallel using raw getdirentries/getdents and
+// per-worker local LIFO queues, avoiding per-file string/dirent allocations.
+func WalkFast(cfg Config, visit func(workerID int, ent *FileEntry) bool) {
 	threads := cfg.Threads
 	if threads <= 0 {
 		threads = runtime.GOMAXPROCS(0)
@@ -75,9 +119,11 @@ func Walk(cfg Config, visit func(workerID int, diskPath, displayPath string) boo
 		var files []fileItem
 		cfgCopy := cfg
 		cfgCopy.SortBy = ""
-		Walk(cfgCopy, func(_ int, diskPath, displayPath string) bool {
+		WalkFast(cfgCopy, func(_ int, ent *FileEntry) bool {
+			disk := ent.DiskPath()
+			disp := ent.DisplayPath()
 			mu.Lock()
-			files = append(files, fileItem{disk: diskPath, display: displayPath})
+			files = append(files, fileItem{disk: disk, display: disp})
 			mu.Unlock()
 			return true
 		})
@@ -107,7 +153,14 @@ func Walk(cfg Config, visit func(workerID int, diskPath, displayPath string) boo
 		})
 
 		for _, f := range files {
-			if !visit(0, f.disk, f.display) {
+			ent := FileEntry{
+				DirFD:      -1,
+				DiskDir:    f.disk,
+				DisplayDir: f.display,
+				PathSep:    cfg.PathSeparator,
+				Explicit:   true,
+			}
+			if !visit(0, &ent) {
 				return
 			}
 		}
@@ -131,24 +184,23 @@ func Walk(cfg Config, visit func(workerID int, diskPath, displayPath string) boo
 			}
 		}
 		if len(globalRules) > 0 {
-			baseScope = &ignore.Scope{BaseDir: "", Rules: globalRules}
+			baseScope = ignore.NewScope(nil, "", globalRules)
 		}
 	}
 
 	var (
 		mu       sync.Mutex
 		cond     = sync.NewCond(&mu)
-		queue    []dirJob
+		globalQ  []dirJob
 		inFlight int
 		stopped  atomic.Bool
 	)
 
-	// Guard against symlink cycles when FollowSymlinks is enabled.
 	var seenDirs sync.Map
 
-	pushDir := func(j dirJob) {
+	pushGlobal := func(j dirJob) {
 		mu.Lock()
-		queue = append(queue, j)
+		globalQ = append(globalQ, j)
 		mu.Unlock()
 		cond.Signal()
 	}
@@ -172,7 +224,6 @@ func Walk(cfg Config, visit func(workerID int, diskPath, displayPath string) boo
 		} else {
 			fi, err = os.Lstat(p)
 			if err == nil && fi.Mode()&os.ModeSymlink != 0 {
-				// Ripgrep always follows symlinks explicitly passed on the CLI.
 				if targetInfo, serr := os.Stat(p); serr == nil {
 					fi = targetInfo
 				}
@@ -186,15 +237,19 @@ func Walk(cfg Config, visit func(workerID int, diskPath, displayPath string) boo
 		}
 
 		if !fi.IsDir() {
-			// Explicit file on CLI: always visit (ripgrep skips ignore/hidden filters for explicit files).
-			disp := formatPathSep(p, cfg.PathSeparator)
-			if !visit(0, p, disp) {
+			ent := FileEntry{
+				DirFD:      -1,
+				DiskDir:    p,
+				DisplayDir: formatPathSep(p, cfg.PathSeparator),
+				PathSep:    cfg.PathSeparator,
+				Explicit:   true,
+			}
+			if !visit(0, &ent) {
 				return
 			}
 			continue
 		}
 
-		// Directory argument
 		dispRoot := p
 		if implicitDot && p == "." {
 			dispRoot = ""
@@ -216,7 +271,7 @@ func Walk(cfg Config, visit func(workerID int, diskPath, displayPath string) boo
 				seenDirs.Store(realP, struct{}{})
 			}
 		}
-		pushDir(dirJob{
+		pushGlobal(dirJob{
 			diskPath:    p,
 			displayPath: dispRoot,
 			depth:       0,
@@ -228,7 +283,7 @@ func Walk(cfg Config, visit func(workerID int, diskPath, displayPath string) boo
 	}
 
 	mu.Lock()
-	hasWork := len(queue) > 0
+	hasWork := len(globalQ) > 0
 	mu.Unlock()
 	if !hasWork {
 		return
@@ -237,30 +292,33 @@ func Walk(cfg Config, visit func(workerID int, diskPath, displayPath string) boo
 	var wg sync.WaitGroup
 	wg.Add(threads)
 
-	for wid := 0; wid < threads; wid++ {
+	for wid := range threads {
 		go func(workerID int) {
 			defer wg.Done()
+
+			dirBuf := make([]byte, 32*1024)
+			rawEnts := make([]rawDirent, 0, 128)
+
 			for {
 				mu.Lock()
-				for len(queue) == 0 && inFlight > 0 && !stopped.Load() {
+				for len(globalQ) == 0 && inFlight > 0 && !stopped.Load() {
 					cond.Wait()
 				}
-				if stopped.Load() || (len(queue) == 0 && inFlight == 0) {
+				if stopped.Load() || (len(globalQ) == 0 && inFlight == 0) {
 					cond.Broadcast()
 					mu.Unlock()
 					return
 				}
-				// Pop LIFO for better locality
-				job := queue[len(queue)-1]
-				queue = queue[:len(queue)-1]
+				job := globalQ[len(globalQ)-1]
+				globalQ = globalQ[:len(globalQ)-1]
 				inFlight++
 				mu.Unlock()
 
-				processDir(workerID, job, &cfg, &stopped, &seenDirs, pushDir, visit)
+				processDirRaw(workerID, job, &cfg, &stopped, &seenDirs, &dirBuf, &rawEnts, pushGlobal, visit)
 
 				mu.Lock()
 				inFlight--
-				if inFlight == 0 && len(queue) == 0 {
+				if inFlight == 0 && len(globalQ) == 0 {
 					cond.Broadcast()
 				}
 				mu.Unlock()
@@ -271,42 +329,44 @@ func Walk(cfg Config, visit func(workerID int, diskPath, displayPath string) boo
 	wg.Wait()
 }
 
-func processDir(
+func processDirRaw(
 	workerID int,
 	job dirJob,
 	cfg *Config,
 	stopped *atomic.Bool,
 	seenDirs *sync.Map,
+	dirBuf *[]byte,
+	rawEnts *[]rawDirent,
 	pushDir func(dirJob),
-	visit func(workerID int, diskPath, displayPath string) bool,
+	visit func(workerID int, ent *FileEntry) bool,
 ) {
-	f, err := os.Open(job.diskPath)
+	dirFD, err := readDirRaw(job.diskPath, dirBuf, rawEnts)
 	if err != nil {
 		if !cfg.NoMessages && cfg.ErrWriter != nil {
 			fmt.Fprintf(cfg.ErrWriter, "ggrep: %s: %v\n", job.diskPath, err)
 		}
 		return
 	}
-	entries, err := f.ReadDir(-1)
-	f.Close()
-	if err != nil {
-		if !cfg.NoMessages && cfg.ErrWriter != nil {
-			fmt.Fprintf(cfg.ErrWriter, "ggrep: %s: %v\n", job.diskPath, err)
-		}
-		return
-	}
+	defer closeDirFD(dirFD)
 
+	buf := *dirBuf
+	ents := *rawEnts
 	inGit := job.inGitRepo
 	scope := job.scope
 
-	// Check for .git and local ignore files inside this directory without extra stat calls!
+	// Pass 1: Zero-alloc check for .git and local ignore files inside this directory.
 	if !cfg.NoIgnore {
 		hasGitDir := false
 		hasGitIgnore := false
 		hasDotIgnore := false
 		hasRgIgnore := false
-		for _, ent := range entries {
-			switch ent.Name() {
+		for i := range ents {
+			e := ents[i]
+			if buf[e.nameOff] != '.' {
+				continue
+			}
+			name := unsafe.String(&buf[e.nameOff], e.nameLen)
+			switch name {
 			case ".git":
 				hasGitDir = true
 			case ".gitignore":
@@ -321,8 +381,6 @@ func processDir(
 			inGit = true
 		}
 
-		// Load in increasing precedence order (later rules override earlier rules in Scope.Match):
-		// .git/info/exclude -> .gitignore -> .ignore -> .rgignore
 		var localRules []ignore.Rule
 		if hasGitDir && !cfg.NoIgnoreVCS && !cfg.NoIgnoreExclude {
 			excludePath := filepath.Join(job.diskPath, ".git", "info", "exclude")
@@ -331,55 +389,51 @@ func processDir(
 			}
 		}
 		if hasGitIgnore && !cfg.NoIgnoreVCS && (inGit || cfg.NoRequireGit) {
-			if rules, rerr := ignore.ParseFile(filepath.Join(job.diskPath, ".gitignore"), cfg.IgnoreFileCaseInsens); rerr == nil {
+			if rules, rerr := ignore.ParseFile(joinFast(job.diskPath, ".gitignore"), cfg.IgnoreFileCaseInsens); rerr == nil {
 				localRules = append(localRules, rules...)
 			}
 		}
 		if hasDotIgnore && !cfg.NoIgnoreDot {
-			if rules, rerr := ignore.ParseFile(filepath.Join(job.diskPath, ".ignore"), cfg.IgnoreFileCaseInsens); rerr == nil {
+			if rules, rerr := ignore.ParseFile(joinFast(job.diskPath, ".ignore"), cfg.IgnoreFileCaseInsens); rerr == nil {
 				localRules = append(localRules, rules...)
 			}
 		}
 		if hasRgIgnore && !cfg.NoIgnoreDot {
-			if rules, rerr := ignore.ParseFile(filepath.Join(job.diskPath, ".rgignore"), cfg.IgnoreFileCaseInsens); rerr == nil {
+			if rules, rerr := ignore.ParseFile(joinFast(job.diskPath, ".rgignore"), cfg.IgnoreFileCaseInsens); rerr == nil {
 				localRules = append(localRules, rules...)
 			}
 		}
 		if len(localRules) > 0 {
-			scope = &ignore.Scope{
-				Parent:  scope,
-				BaseDir: job.diskPath,
-				Rules:   localRules,
-			}
+			scope = ignore.NewScope(scope, job.diskPath, localRules)
 		}
 	}
 
-	for _, ent := range entries {
+	// Pass 2: Process entries while dirFD stays open (enabling openat + zero-alloc name views).
+	for i := range ents {
 		if stopped.Load() {
 			return
 		}
-		name := ent.Name()
+		e := ents[i]
+		nOff := e.nameOff
+		nLen := e.nameLen
+		isHidden := buf[nOff] == '.'
 
-		// Always skip .git directory unless explicitly hidden+noignore? Even with --hidden, ripgrep skips .git unless -g overrides.
-		isHidden := len(name) > 0 && name[0] == '.'
-		if isHidden && !cfg.Hidden {
-			// CLI glob whitelist can still rescue a hidden entry if explicitly matched, else skip fast!
-			if cfg.GlobFilter == nil {
-				continue
-			}
+		if isHidden && !cfg.Hidden && cfg.GlobFilter == nil && !scope.HasHiddenWhitelist() {
+			continue
 		}
 
-		entType := ent.Type()
-		isDir := entType.IsDir()
-		isSymlink := entType&os.ModeSymlink != 0
+		// Zero-copy read-only string view valid only within this loop iteration!
+		nameView := unsafe.String(&buf[nOff], nLen)
 
-		childDisk := joinFast(job.diskPath, name)
-		childDisp := joinDisplay(job.displayPath, name, cfg.PathSeparator)
+		kind := e.kind
+		isDir := kind == entDir
+		isSymlink := kind == entSymlink
 
 		if isSymlink {
 			if !cfg.FollowSymlinks {
 				continue
 			}
+			childDisk := joinFast(job.diskPath, nameView)
 			fi, serr := os.Stat(childDisk)
 			if serr != nil {
 				continue
@@ -388,56 +442,66 @@ func processDir(
 			if isDir {
 				if realP, rerr := filepath.EvalSymlinks(childDisk); rerr == nil {
 					if _, loaded := seenDirs.LoadOrStore(realP, struct{}{}); loaded {
-						continue // symlink cycle!
+						continue
 					}
 				}
 			}
-		} else if entType == 0 {
-			// Unknown d_type (some filesystems)
-			fi, serr := ent.Info()
+		} else if kind == entUnknown {
+			fi, serr := os.Lstat(joinFast(job.diskPath, nameView))
 			if serr != nil {
 				continue
 			}
-			isDir = fi.IsDir()
-		}
-
-		// Skip .git directories by default (ripgrep skips .git even when --hidden is set unless overridden)
-		if isDir && name == ".git" {
+			if fi.IsDir() {
+				isDir = true
+			} else if fi.Mode().IsRegular() {
+				kind = entReg
+			} else {
+				continue
+			}
+		} else if kind == entOther {
 			continue
 		}
 
-		// CLI glob evaluation (highest precedence)
+		if isDir && nameView == ".git" {
+			continue
+		}
+
 		globDecision := ignore.NoMatch
 		if cfg.GlobFilter != nil {
-			globDecision = cfg.GlobFilter.Match(childDisp, name, isDir)
+			childDisp := joinDisplay(job.displayPath, nameView, cfg.PathSeparator)
+			globDecision = cfg.GlobFilter.Match(childDisp, nameView, isDir)
 			if globDecision == ignore.Ignored {
 				continue
 			}
 		}
 
-		// Hidden check (after glob whitelist check)
-		if isHidden && !cfg.Hidden && globDecision != ignore.Whitelisted {
-			continue
-		}
-
-		// Ignore rules (.gitignore / .ignore / .rgignore) unless whitelisted by CLI glob
+		ignoreDecision := ignore.NoMatch
 		if !cfg.NoIgnore && scope != nil && globDecision != ignore.Whitelisted {
-			if scope.Match(childDisk, name, isDir) == ignore.Ignored {
+			ignoreDecision = scope.MatchSplit(job.diskPath, nameView, isDir)
+			if ignoreDecision == ignore.Ignored {
 				continue
 			}
+		}
+
+		if isHidden && !cfg.Hidden && globDecision != ignore.Whitelisted && ignoreDecision != ignore.Whitelisted {
+			continue
 		}
 
 		if isDir {
 			if cfg.MaxDepth > 0 && job.depth+1 >= cfg.MaxDepth {
 				continue
 			}
+			// Owned strings required because dirJob outlives this directory's dirBuf!
+			ownedName := string(buf[nOff : nOff+nLen])
+			childDisk := joinFast(job.diskPath, ownedName)
 			if cfg.OneFileSystem && job.hasRootDev {
-				if fi, serr := ent.Info(); serr == nil {
+				if fi, serr := os.Lstat(childDisk); serr == nil {
 					if dev, ok := getDeviceID(fi); ok && dev != job.rootDev {
 						continue
 					}
 				}
 			}
+			childDisp := joinDisplay(job.displayPath, ownedName, cfg.PathSeparator)
 			pushDir(dirJob{
 				diskPath:    childDisk,
 				displayPath: childDisp,
@@ -450,25 +514,26 @@ func processDir(
 			continue
 		}
 
-		// Regular file filtering
-		if !entType.IsRegular() && !isSymlink {
-			// Skip FIFOs, sockets, device nodes
-			if fi, serr := ent.Info(); serr != nil || !fi.Mode().IsRegular() {
-				continue
-			}
-		}
-
-		if cfg.TypeFilter != nil && !cfg.TypeFilter.Match(name) {
+		if cfg.TypeFilter != nil && !cfg.TypeFilter.Match(nameView) {
 			continue
 		}
 
 		if cfg.MaxFilesize > 0 {
-			if fi, serr := ent.Info(); serr == nil && fi.Size() > cfg.MaxFilesize {
+			if fi, serr := os.Stat(joinFast(job.diskPath, nameView)); serr == nil && fi.Size() > cfg.MaxFilesize {
 				continue
 			}
 		}
 
-		if !visit(workerID, childDisk, childDisp) {
+		fe := FileEntry{
+			DirFD:      dirFD,
+			DiskDir:    job.diskPath,
+			DisplayDir: job.displayPath,
+			Name:       nameView,
+			NameBytes:  buf[nOff : nOff+nLen],
+			PathSep:    cfg.PathSeparator,
+			KnownReg:   kind == entReg,
+		}
+		if !visit(workerID, &fe) {
 			stopped.Store(true)
 			return
 		}
@@ -486,7 +551,6 @@ func buildParentScope(startDir string, base *ignore.Scope, cfg Config) (*ignore.
 		return base, false
 	}
 
-	// Collect ancestor directories up to filesystem root or git root.
 	var ancestors []string
 	inGit := false
 	cur := absDir
@@ -512,7 +576,6 @@ func buildParentScope(startDir string, base *ignore.Scope, cfg Config) (*ignore.
 		return base, inGit
 	}
 
-	// Apply ancestors from outermost to innermost so closer parent rules override outer rules.
 	scope := base
 	for _, dir := range slices.Backward(ancestors) {
 
@@ -536,7 +599,7 @@ func buildParentScope(startDir string, base *ignore.Scope, cfg Config) (*ignore.
 			}
 		}
 		if len(rules) > 0 {
-			scope = &ignore.Scope{Parent: scope, BaseDir: dir, Rules: rules}
+			scope = ignore.NewScope(scope, dir, rules)
 		}
 	}
 	return scope, inGit

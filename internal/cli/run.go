@@ -63,10 +63,7 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	threads := opts.Threads
 	if threads <= 0 {
-		threads = min(
-			// Cap default thread count to 12 (matching ripgrep) to avoid OS VFS lock contention
-			// on high-core-count machines; users can still override with -j/--threads.
-			runtime.GOMAXPROCS(0), 12)
+		threads = min(runtime.GOMAXPROCS(0), 20)
 	}
 
 	// Wrap stdout in a large buffered writer for high throughput, flushed before exit.
@@ -84,16 +81,30 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			Colors:        buildColors(opts),
 			NullAfterPath: opts.NullAfterPath,
 		}
+		sep := opts.PathSeparator
+		if sep == "" {
+			sep = string(os.PathSeparator)
+		}
 		wCfg := buildWalkerConfig(opts, threads, globFilter, typeFilter, stderr)
-		walker.Walk(wCfg, func(_ int, _, displayPath string) bool {
+		walker.WalkFast(wCfg, func(_ int, ent *walker.FileEntry) bool {
 			outMu.Lock()
 			found = true
 			if pCfg.Color && pCfg.Colors.Path != "" {
 				outBuf.WriteString(pCfg.Colors.Path)
-				outBuf.WriteString(displayPath)
-				outBuf.WriteString(pCfg.Colors.Reset)
+			}
+			if ent.Explicit {
+				outBuf.WriteString(ent.DisplayDir)
 			} else {
-				outBuf.WriteString(displayPath)
+				if ent.DisplayDir != "" {
+					outBuf.WriteString(ent.DisplayDir)
+					if !hasSuffixStr(ent.DisplayDir, sep) {
+						outBuf.WriteString(sep)
+					}
+				}
+				outBuf.Write(ent.NameBytes)
+			}
+			if pCfg.Color && pCfg.Colors.Path != "" {
+				outBuf.WriteString(pCfg.Colors.Reset)
 			}
 			if pCfg.NullAfterPath {
 				outBuf.WriteByte(0)
@@ -139,12 +150,21 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// Resolve ripgrep-compatible output defaults
 	pCfg := buildPrinterConfig(opts, m, isOutTTY, readStdin)
 
+	// Match ripgrep's mmap heuristic: enable mmap automatically for explicit single-file
+	// searches (zero-copy on huge files), and default to read() into reusable worker
+	// buffers for recursive directory / multi-file searches to avoid TLB shootdowns.
+	singleFile := len(opts.Paths) == 1 && isRegularFile(opts.Paths[0])
+	useMmap := singleFile
+	if opts.UseMmap != nil {
+		useMmap = *opts.UseMmap
+	}
+
 	binMode := searcher.BinarySkip
 	if opts.Text {
 		binMode = searcher.BinaryText
 	} else if opts.Binary {
 		binMode = searcher.BinaryAuto
-	} else if len(opts.Paths) == 1 && isRegularFile(opts.Paths[0]) {
+	} else if singleFile {
 		// Ripgrep searches explicitly-passed single files with binary auto-detection
 		binMode = searcher.BinaryAuto
 	}
@@ -156,7 +176,7 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		// An explicit -j caps intra-file parallelism too; otherwise use every core,
 		// since splitting one file has none of the walker's VFS lock contention.
 		IntraFileThreads: opts.Threads,
-		UseMmap:          opts.UseMmap,
+		UseMmap:          useMmap,
 		Binary:           binMode,
 		InvertMatch:      opts.InvertMatch,
 		Passthru:         opts.Passthru,
@@ -191,8 +211,8 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if !hasDash || len(fsPaths) > 0 {
 			wCfg := buildWalkerConfig(opts, threads, globFilter, typeFilter, stderr)
 			wCfg.Paths = fsPaths
-			walker.Walk(wCfg, func(workerID int, diskPath, displayPath string) bool {
-				return s.SearchFile(workerID, diskPath, displayPath)
+			walker.WalkFast(wCfg, func(workerID int, ent *walker.FileEntry) bool {
+				return s.SearchFileEntry(workerID, ent)
 			})
 		}
 	}
@@ -384,6 +404,10 @@ func isReadableStdin(r io.Reader) bool {
 func isRegularFile(path string) bool {
 	fi, err := os.Stat(path)
 	return err == nil && !fi.IsDir()
+}
+
+func hasSuffixStr(s, suffix string) bool {
+	return len(s) >= len(suffix) && s[len(s)-len(suffix):] == suffix
 }
 
 const helpText = `ggrep - hyper-fast SIMD-accelerated drop-in replacement for ripgrep (Go 1.27+ GOEXPERIMENT=simd)

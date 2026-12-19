@@ -166,6 +166,7 @@ const (
 	ruleExactBase
 	ruleSuffixBase // e.g. *.o, *.log
 	rulePrefixBase // e.g. temp*
+	ruleExactRel   // anchored literal path without glob metacharacters (e.g. /vmlinux)
 )
 
 // Rule represents a single parsed gitignore or CLI glob rule.
@@ -236,6 +237,16 @@ func hasGlobMeta(s string) bool {
 
 func classifyRule(r *Rule) {
 	if r.Anchored {
+		p := r.Pattern
+		if !hasGlobMeta(p) {
+			r.kind = ruleExactRel
+			if r.CaseInsensitive {
+				r.literal = strings.ToLower(p)
+			} else {
+				r.literal = p
+			}
+			return
+		}
 		r.kind = ruleGlob
 		return
 	}
@@ -288,6 +299,11 @@ func (r *Rule) Match(relPath, baseName string, isDir bool) bool {
 			return strings.EqualFold(baseName[:len(r.literal)], r.literal)
 		}
 		return strings.HasPrefix(baseName, r.literal)
+	case ruleExactRel:
+		if r.CaseInsensitive {
+			return strings.EqualFold(relPath, r.literal)
+		}
+		return relPath == r.literal
 	}
 
 	if r.Anchored {
@@ -296,12 +312,95 @@ func (r *Rule) Match(relPath, baseName string, isDir bool) bool {
 	return GlobMatch(r.Pattern, baseName, r.CaseInsensitive)
 }
 
+type fastRuleEntry struct {
+	idx     int
+	negated bool
+	dirOnly bool
+}
+
+type indexedRule struct {
+	idx  int
+	rule Rule
+}
+
 // Scope represents an immutable hierarchical set of ignore rules rooted at BaseDir.
 // Child directories create a new Scope pointing to Parent, allowing lock-free concurrent traversal.
 type Scope struct {
-	Parent  *Scope
-	BaseDir string
-	Rules   []Rule
+	Parent             *Scope
+	BaseDir            string
+	Rules              []Rule
+	compiled           bool
+	hasAnchored        bool
+	hasHiddenWhitelist bool
+	exactMap           map[string]fastRuleEntry // case-sensitive exact basename rules
+	extMap             map[string]fastRuleEntry // case-sensitive *.ext rules (single dot)
+	slowRules          []indexedRule            // remaining rules (anchored, globs, prefixes, case-insensitive)
+}
+
+// HasHiddenWhitelist reports whether this scope or any ancestor has a negated rule
+// that could whitelist a hidden dotfile (e.g. `!.gitignore`).
+func (s *Scope) HasHiddenWhitelist() bool {
+	return s != nil && s.hasHiddenWhitelist
+}
+
+// NewScope constructs a compiled Scope with O(1) lookup tables for exact basenames and *.ext rules.
+func NewScope(parent *Scope, baseDir string, rules []Rule) *Scope {
+	s := &Scope{
+		Parent:  parent,
+		BaseDir: baseDir,
+		Rules:   rules,
+	}
+	s.compile()
+	return s
+}
+
+func (s *Scope) compile() {
+	s.compiled = true
+	if s.Parent != nil && s.Parent.hasHiddenWhitelist {
+		s.hasHiddenWhitelist = true
+	}
+	if len(s.Rules) == 0 {
+		return
+	}
+	for i, r := range s.Rules {
+		if r.Anchored {
+			s.hasAnchored = true
+		}
+		if r.Negated && len(r.Pattern) > 0 && (r.Pattern[0] == '.' || r.Pattern[0] == '*' || strings.Contains(r.Pattern, "/.")) {
+			s.hasHiddenWhitelist = true
+		}
+		if !r.CaseInsensitive && !r.Anchored {
+			if r.kind == ruleExactBase {
+				if s.exactMap == nil {
+					s.exactMap = make(map[string]fastRuleEntry, 16)
+				}
+				// If a previous entry exists with different dirOnly (e.g., file rule then dir-only rule),
+				// keep both accurate by spilling to slowRules on conflict; otherwise overwrite (later wins).
+				if prev, exists := s.exactMap[r.literal]; exists && prev.dirOnly != r.DirOnly {
+					s.slowRules = append(s.slowRules, indexedRule{idx: prev.idx, rule: s.Rules[prev.idx]})
+					delete(s.exactMap, r.literal)
+					s.slowRules = append(s.slowRules, indexedRule{idx: i, rule: r})
+				} else {
+					s.exactMap[r.literal] = fastRuleEntry{idx: i, negated: r.Negated, dirOnly: r.DirOnly}
+				}
+				continue
+			}
+			if r.kind == ruleSuffixBase && len(r.literal) >= 2 && r.literal[0] == '.' && strings.IndexByte(r.literal[1:], '.') < 0 {
+				if s.extMap == nil {
+					s.extMap = make(map[string]fastRuleEntry, 32)
+				}
+				if prev, exists := s.extMap[r.literal]; exists && prev.dirOnly != r.DirOnly {
+					s.slowRules = append(s.slowRules, indexedRule{idx: prev.idx, rule: s.Rules[prev.idx]})
+					delete(s.extMap, r.literal)
+					s.slowRules = append(s.slowRules, indexedRule{idx: i, rule: r})
+				} else {
+					s.extMap[r.literal] = fastRuleEntry{idx: i, negated: r.Negated, dirOnly: r.DirOnly}
+				}
+				continue
+			}
+		}
+		s.slowRules = append(s.slowRules, indexedRule{idx: i, rule: r})
+	}
 }
 
 // MatchResult describes the decision of an ignore evaluation.
@@ -319,18 +418,128 @@ func (s *Scope) Match(fullPath, baseName string, isDir bool) MatchResult {
 		if len(cur.Rules) == 0 {
 			continue
 		}
-		rel := computeRel(cur.BaseDir, fullPath)
-		// Last matching rule in the file takes precedence!
-		for i := len(cur.Rules) - 1; i >= 0; i-- {
-			if cur.Rules[i].Match(rel, baseName, isDir) {
-				if cur.Rules[i].Negated {
-					return Whitelisted
+		if !cur.compiled {
+			rel := computeRel(cur.BaseDir, fullPath)
+			for i := len(cur.Rules) - 1; i >= 0; i-- {
+				if cur.Rules[i].Match(rel, baseName, isDir) {
+					if cur.Rules[i].Negated {
+						return Whitelisted
+					}
+					return Ignored
 				}
-				return Ignored
 			}
+			continue
+		}
+		if res := cur.matchCompiled(fullPath, "", baseName, isDir, false); res != NoMatch {
+			return res
 		}
 	}
 	return NoMatch
+}
+
+// MatchSplit evaluates all rules without requiring the caller to pre-join dirPath + "/" + baseName.
+// It only builds a relative path if an anchored rule actually exists in a scope!
+func (s *Scope) MatchSplit(dirPath, baseName string, isDir bool) MatchResult {
+	for cur := s; cur != nil; cur = cur.Parent {
+		if len(cur.Rules) == 0 {
+			continue
+		}
+		if !cur.compiled {
+			full := dirPath
+			if full == "" || full == "." {
+				full = baseName
+			} else {
+				full = full + "/" + baseName
+			}
+			if res := cur.Match(full, baseName, isDir); res != NoMatch {
+				return res
+			}
+			continue
+		}
+		if res := cur.matchCompiled("", dirPath, baseName, isDir, true); res != NoMatch {
+			return res
+		}
+	}
+	return NoMatch
+}
+
+func (cur *Scope) matchCompiled(fullPath, dirPath, baseName string, isDir, split bool) MatchResult {
+	bestIdx := -1
+	bestNeg := false
+
+	// O(1) exact basename lookup
+	if cur.exactMap != nil {
+		if e, ok := cur.exactMap[baseName]; ok && (!e.dirOnly || isDir) {
+			bestIdx = e.idx
+			bestNeg = e.negated
+		}
+	}
+
+	// O(1) single-dot extension lookup (*.o, *.ko, *.so, *.a, etc.)
+	if cur.extMap != nil {
+		if dot := strings.LastIndexByte(baseName, '.'); dot >= 0 {
+			if e, ok := cur.extMap[baseName[dot:]]; ok && (!e.dirOnly || isDir) && e.idx > bestIdx {
+				bestIdx = e.idx
+				bestNeg = e.negated
+			}
+		}
+	}
+
+	// Scan remaining rules backwards, stopping immediately once rule idx <= bestIdx!
+	if len(cur.slowRules) > 0 {
+		relComputed := false
+		rel := ""
+		for i := len(cur.slowRules) - 1; i >= 0; i-- {
+			sr := &cur.slowRules[i]
+			if sr.idx <= bestIdx {
+				break
+			}
+			if sr.rule.Anchored && !relComputed {
+				if split {
+					rel = computeRelSplit(cur.BaseDir, dirPath, baseName)
+				} else {
+					rel = computeRel(cur.BaseDir, fullPath)
+				}
+				relComputed = true
+			}
+			if sr.rule.Match(rel, baseName, isDir) {
+				bestIdx = sr.idx
+				bestNeg = sr.rule.Negated
+				break
+			}
+		}
+	}
+
+	if bestIdx >= 0 {
+		if bestNeg {
+			return Whitelisted
+		}
+		return Ignored
+	}
+	return NoMatch
+}
+
+func computeRelSplit(baseDir, dirPath, baseName string) string {
+	if baseDir == "" || baseDir == "." {
+		if dirPath == "" || dirPath == "." {
+			return baseName
+		}
+		d := strings.TrimPrefix(dirPath, "./")
+		if d == "" || d == "." {
+			return baseName
+		}
+		return d + "/" + baseName
+	}
+	if dirPath == baseDir {
+		return baseName
+	}
+	if strings.HasPrefix(dirPath, baseDir) {
+		rest := dirPath[len(baseDir):]
+		if len(rest) > 0 && (rest[0] == '/' || rest[0] == filepath.Separator) {
+			return rest[1:] + "/" + baseName
+		}
+	}
+	return computeRel(baseDir, dirPath+"/"+baseName)
 }
 
 func computeRel(baseDir, fullPath string) string {

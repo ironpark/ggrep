@@ -9,7 +9,120 @@ import (
 	"io"
 	"os"
 	"syscall"
+
+	"github.com/ironpark/ggrep/internal/printer"
+	"github.com/ironpark/ggrep/internal/simdsearch"
+	"github.com/ironpark/ggrep/internal/walker"
 )
+
+// searchFileEntryPlatform is the zero-allocation hot path for directory-walked files:
+// uses openat (Linux) / reusable pathBuf (Darwin), read-first (zero fstat for <128KB DT_REG files),
+// and lazy displayPath materialization (zero path string allocs on non-matching files).
+func (s *Searcher) searchFileEntryPlatform(w *workerState, ent *walker.FileEntry) bool {
+	if ent.Explicit || !ent.KnownReg || s.cfg.UseMmap || s.cfg.SearchZip || s.cfg.MaxBytes > 0 {
+		return s.searchFilePlatform(w, ent.DiskPath(), ent.DisplayPath())
+	}
+
+	fd, err := openEntryRO(w, ent)
+	if err != nil {
+		if !s.cfg.NoMessages && s.cfg.ErrWriter != nil {
+			fmt.Fprintf(s.cfg.ErrWriter, "ggrep: %s: %v\n", ent.DiskPath(), err)
+		}
+		return true
+	}
+
+	// Read-first into 128KB per-worker buffer: skips syscall.Fstat completely for 99%+ of source files!
+	buf := w.readBuf
+	var n int
+	for {
+		var rerr error
+		n, rerr = syscall.Read(fd, buf)
+		if rerr == syscall.EINTR {
+			continue
+		}
+		if rerr != nil {
+			_ = syscall.Close(fd)
+			if !s.cfg.NoMessages && s.cfg.ErrWriter != nil {
+				fmt.Fprintf(s.cfg.ErrWriter, "ggrep: %s: %v\n", ent.DiskPath(), rerr)
+			}
+			return true
+		}
+		break
+	}
+
+	if n == 0 {
+		_ = syscall.Close(fd)
+		w.searches++
+		if s.cfg.Printer.Mode == printer.ModeFilesWithoutMatch || s.cfg.Printer.IncludeZero {
+			return s.handleEmptyFile(w, ent.DisplayPath())
+		}
+		return true
+	}
+
+	var data []byte
+	if n < len(buf) {
+		_ = syscall.Close(fd)
+		data = buf[:n]
+	} else {
+		// File is >= len(buf) (128KB): fstat once to get exact size and read remainder.
+		var st syscall.Stat_t
+		if ferr := syscall.Fstat(fd, &st); ferr != nil {
+			_ = syscall.Close(fd)
+			return true
+		}
+		size := int(st.Size)
+		if size <= n {
+			_ = syscall.Close(fd)
+			data = buf[:n]
+		} else {
+			if cap(w.readBuf) < size {
+				nb := make([]byte, size)
+				copy(nb, buf[:n])
+				w.readBuf = nb
+			}
+			full := w.readBuf[:size]
+			total := n
+			for total < size {
+				m, rerr := syscall.Read(fd, full[total:])
+				if m > 0 {
+					total += m
+				}
+				if rerr != nil {
+					if rerr == syscall.EINTR {
+						continue
+					}
+					break
+				}
+				if m == 0 {
+					break
+				}
+			}
+			_ = syscall.Close(fd)
+			data = full[:total]
+		}
+	}
+
+	// Fast zero-alloc reject path for non-matching files (99.9%+ of files in code search):
+	// avoids displayPath allocation, time.Now(), and output buffer setup!
+	mode := s.cfg.Printer.Mode
+	if !s.cfg.InvertMatch && !s.cfg.Passthru && !s.cfg.Printer.IncludeZero && mode != printer.ModeFilesWithoutMatch {
+		if s.cfg.Binary != BinaryText {
+			sniffLen := min(len(data), binarySniff)
+			if simdsearch.ContainsZeroByte(data[:sniffLen]) && s.cfg.Binary == BinarySkip {
+				w.searches++
+				w.bytesSearched += int64(len(data))
+				return true
+			}
+		}
+		if !s.cfg.Matcher.HasAnyMatch(data) {
+			w.searches++
+			w.bytesSearched += int64(len(data))
+			return true
+		}
+	}
+
+	return s.searchBuffer(w, data, ent.DisplayPath())
+}
 
 // searchFilePlatform uses raw Unix syscalls (open/fstat/read/mmap/close) with
 // stack-allocated Stat_t and per-worker reusable buffers to eliminate *os.File

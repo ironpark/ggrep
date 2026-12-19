@@ -778,9 +778,5 @@ func resolveThreads(n int) int {
 	if n > 0 {
 		return n
 	}
-	t := min(runtime.GOMAXPROCS(0), 12)
-	if t < 1 {
-		t = 1
-	}
-	return t
+	return max(min(runtime.GOMAXPROCS(0), 20), 1)
 }

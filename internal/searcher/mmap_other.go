@@ -8,7 +8,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+
+	"github.com/ironpark/ggrep/internal/walker"
 )
+
+func (s *Searcher) searchFileEntryPlatform(w *workerState, ent *walker.FileEntry) bool {
+	return s.searchFilePlatform(w, ent.DiskPath(), ent.DisplayPath())
+}
 
 // WithFileBytes opens diskPath and passes its contents to fn.
 func WithFileBytes(diskPath string, _ bool, maxBytes int64, searchZip bool, scratch *[]byte, fn func(data []byte) bool) (bool, error) {

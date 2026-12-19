@@ -48,7 +48,7 @@ func pickTeddyOffsets(patterns [][]byte, minLen, fpLen int, asciiCI bool) [3]int
 		score int
 	}
 	scores := make([]posScore, limit)
-	for pos := 0; pos < limit; pos++ {
+	for pos := range limit {
 		var seen [256]bool
 		distinct := 0
 		leadBytes := 0
@@ -78,7 +78,7 @@ func pickTeddyOffsets(patterns [][]byte, minLen, fpLen int, asciiCI bool) [3]int
 	for k := range fpLen {
 		bestIdx := -1
 		bestSc := -1 << 30
-		for i := 0; i < limit; i++ {
+		for i := range limit {
 			if used[i] {
 				continue
 			}
@@ -123,7 +123,7 @@ func NewTeddy(patterns [][]byte, caseInsensitive bool) *Teddy {
 
 	fpOff := pickTeddyOffsets(patterns, minLen, fpLen, caseInsensitive)
 	maxOff := 0
-	for i := 0; i < fpLen; i++ {
+	for i := range fpLen {
 		if fpOff[i] > maxOff {
 			maxOff = fpOff[i]
 		}
@@ -150,7 +150,7 @@ func NewTeddy(patterns [][]byte, caseInsensitive bool) *Teddy {
 		bit := byte(1 << bucket)
 		t.buckets[bucket] = append(t.buckets[bucket], teddyEntry{lit: p})
 
-		for lane := 0; lane < fpLen; lane++ {
+		for lane := range fpLen {
 			b := p[fpOff[lane]]
 			t.loMasks[lane][b&0x0F] |= bit
 			t.hiMasks[lane][b>>4] |= bit
@@ -263,7 +263,7 @@ func NewTeddyUnicodeFold(patterns []string) *Teddy {
 	fpLen := min(minPrefixLen, 3)
 	fpOff := pickTeddyOffsets(allPrefixes, minPrefixLen, fpLen, false)
 	maxOff := 0
-	for i := 0; i < fpLen; i++ {
+	for i := range fpLen {
 		if fpOff[i] > maxOff {
 			maxOff = fpOff[i]
 		}
@@ -282,7 +282,7 @@ func NewTeddyUnicodeFold(patterns []string) *Teddy {
 	for _, v := range variants {
 		bucket := v.patIdx & 7
 		bit := byte(1 << bucket)
-		for lane := 0; lane < fpLen; lane++ {
+		for lane := range fpLen {
 			b := v.prefix[fpOff[lane]]
 			t.loMasks[lane][b&0x0F] |= bit
 			t.hiMasks[lane][b>>4] |= bit

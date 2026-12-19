@@ -242,11 +242,7 @@ func processFSDir(
 			}
 		}
 		if len(localRules) > 0 {
-			scope = &ignore.Scope{
-				Parent:  scope,
-				BaseDir: job.fsPath,
-				Rules:   localRules,
-			}
+			scope = ignore.NewScope(scope, job.fsPath, localRules)
 		}
 	}
 
@@ -371,7 +367,7 @@ func buildFSParentScope(fsys fs.FS, startDir string, cfg Config) (*ignore.Scope,
 			}
 		}
 		if len(rules) > 0 {
-			scope = &ignore.Scope{Parent: scope, BaseDir: dir, Rules: rules}
+			scope = ignore.NewScope(scope, dir, rules)
 		}
 	}
 	return scope, inGit

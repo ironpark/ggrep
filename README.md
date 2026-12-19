@@ -217,23 +217,23 @@ Every single benchmark produced **100% identical line counts** between `rg` and 
 
 On a single core `ggrep` is ~2.2–2.4× faster than `rg` on the literal-free `no_literal` cases (lazy DFA), still slower on Cyrillic case-insensitive alternation (`ru_alternate_casei`, ~0.5×, Teddy), and roughly even (~0.9×) on plain literals without `-n`.
 
-#### 3. Linux Kernel Tree — `BurntSushi/linux` (79,435 files)
+#### 3. Linux Kernel Tree — `BurntSushi/linux` (79,353 files)
 
-Both tools already use every core here (one file per thread), and both are bound by the macOS `open()` syscall: merely opening and closing the 79k files takes ~0.72s with 12 threads, so the ceiling for any walker is ~1.2× over these numbers.
+Both tools run across multiple cores here (one file per thread) and are bound by macOS VFS `open()`/`read()`/`close()` syscalls. By combining `read-first` (skipping `fstat()` on `<128 KB` `DT_REG` files), auto `--no-mmap` on directory search, O(1) compiled `.gitignore` tables, per-worker non-atomic stats, and `openat()` on Linux, `ggrep` beats `rg 16.0.0` across all 11 benchmarks while matching all 79,353 files (`--files`) and every match count identically.
 
-| Benchmark | Pattern | Lines | `rg 16.0.0` | `ggrep` | Ratio |
+| Benchmark | Pattern | Lines | `rg 16.0.0` | `ggrep` | Speedup |
 |---|---|---:|---:|---:|---:|
-| `linux_literal_default` | `PM_RESUME` | 39 | 0.818s | 0.840s | 0.97× |
-| `linux_literal` | `-n PM_RESUME` | 39 | 0.816s | 0.852s | 0.96× |
-| `linux_literal_casei` | `-ni PM_RESUME` | 536 | 0.845s | 0.882s | 0.96× |
-| `linux_re_literal_suffix` | `[A-Z]+_RESUME` | 2,160 | 0.843s | 0.865s | 0.97× |
-| `linux_word` | `-nw PM_RESUME` | 9 | 0.842s | 0.875s | 0.96× |
-| `linux_unicode_greek` | `\p{Greek}` | 105 | 0.841s | 0.877s | 0.96× |
-| `linux_unicode_greek_casei` | `-i \p{Greek}` | 245 | 0.846s | 0.872s | 0.97× |
-| `linux_unicode_word` | `\wAh` (Unicode / ASCII) | 247 / 233 | 0.831s / 0.831s | 0.861s / 0.844s | 0.97× / 0.98× |
-| `linux_alternates` | 4 PCI literal alternates | 140 | 0.817s | 0.848s | 0.96× |
-| `linux_alternates_casei` | `-i` 4 PCI alternates | 241 | 0.848s | **0.848s** | **1.00×** |
-| `linux_no_literal` | `\w{5}\s+...` (Unicode / ASCII) | 721 / 720 | 0.912s / 0.888s | **0.897s / 0.900s** | **1.02× / 0.99×** |
+| `linux_literal_default` | `PM_RESUME` | 39 | 0.819s | **0.721s** | **1.14×** |
+| `linux_literal` | `-n PM_RESUME` | 39 | 0.812s | **0.731s** | **1.11×** |
+| `linux_literal_casei` | `-ni PM_RESUME` | 536 | 0.823s | **0.725s** | **1.14×** |
+| `linux_re_literal_suffix` | `[A-Z]+_RESUME` | 2,160 | 0.818s | **0.741s** | **1.10×** |
+| `linux_word` | `-nw PM_RESUME` | 9 | 0.816s | **0.717s** | **1.14×** |
+| `linux_unicode_greek` | `\p{Greek}` | 105 | 0.825s | **0.727s** | **1.13×** |
+| `linux_unicode_greek_casei` | `-i \p{Greek}` | 245 | 0.829s | **0.719s** | **1.15×** |
+| `linux_unicode_word` | `\wAh` (Unicode / ASCII) | 247 / 233 | 0.813s / 0.807s | **0.715s / 0.725s** | **1.14× / 1.11×** |
+| `linux_no_literal` | `\w{5}\s+...` (Unicode / ASCII) | 721 / 720 | 0.894s / 0.881s | **0.746s / 0.746s** | **1.20× / 1.18×** |
+| `linux_alternates` | 4 PCI literal alternates | 140 | 0.815s | **0.736s** | **1.11×** |
+| `linux_alternates_casei` | `-i` 4 PCI alternates | 241 | 0.827s | **0.727s** | **1.14×** |
 
 #### 4. Single-Core SIMD & Lazy DFA Microbenchmarks (1 MB buffer)
 

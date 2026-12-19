@@ -155,8 +155,7 @@ func WithNoUnicode() Option {
 // WithReplace configures replacement text for ReplaceLine (-r).
 func WithReplace(text string) Option {
 	return func(o *options) {
-		cp := text
-		o.replace = &cp
+		o.replace = new(text)
 	}
 }
 

@@ -36,7 +36,7 @@ type Options struct {
 	Binary          bool
 	MaxCount        int
 	MaxBytes        int64
-	UseMmap         bool
+	UseMmap         *bool
 	StopOnNonMatch  bool
 	SearchZip       bool
 	Threads         int
@@ -120,7 +120,6 @@ type Options struct {
 // DefaultOptions returns options initialized to ripgrep's exact defaults.
 func DefaultOptions() Options {
 	return Options{
-		UseMmap:          true,
 		ColorWhen:        "auto",
 		ContextSeparator: "--",
 		FieldMatchSep:    ":",
@@ -289,8 +288,6 @@ func ParseArgs(argv []string) (Options, error) {
 }
 
 //go:fix inline
-func boolPtr(b bool) *bool { return new(b) }
-
 func applyLongFlag(o *Options, name string, nextVal func() (string, error)) error {
 	switch name {
 	case "help":
@@ -395,9 +392,9 @@ func applyLongFlag(o *Options, name string, nextVal func() (string, error)) erro
 	case "no-binary":
 		o.Binary = false
 	case "mmap":
-		o.UseMmap = true
+		o.UseMmap = new(true)
 	case "no-mmap":
-		o.UseMmap = false
+		o.UseMmap = new(false)
 	case "stop-on-nonmatch":
 		o.StopOnNonMatch = true
 	case "max-count":
