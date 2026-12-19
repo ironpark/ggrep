@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ironpark/ggrep/internal/index"
 	"github.com/ironpark/ggrep/internal/matcher"
@@ -274,7 +275,8 @@ func TestIndex4GramBloomPruning(t *testing.T) {
 		fpBuf = append(fpBuf, filler...)
 	}
 	fpBuf = append(fpBuf, []byte("pm_ m_r _re res esu sum ume\n")...)
-	mustWriteFile(t, filepath.Join(repo, "false_pos.c"), string(fpBuf))
+	fpPath := filepath.Join(repo, "false_pos.c")
+	mustWriteFile(t, fpPath, string(fpBuf))
 
 	// Create a >32 KB file with the actual literal "PM_RESUME".
 	var tpBuf []byte
@@ -282,7 +284,17 @@ func TestIndex4GramBloomPruning(t *testing.T) {
 		tpBuf = append(tpBuf, filler...)
 	}
 	tpBuf = append(tpBuf, []byte("void call(void) { PM_RESUME; }\n")...)
-	mustWriteFile(t, filepath.Join(repo, "true_pos.c"), string(tpBuf))
+	tpPath := filepath.Join(repo, "true_pos.c")
+	mustWriteFile(t, tpPath, string(tpBuf))
+
+	// Age fixture mtimes past filesystem clock granularity (e.g. Windows NTFS ~15.6ms ticks)
+	// so Git's racy-clean rule does not mark freshly created files dirty before Bloom pruning runs.
+	past := time.Now().Add(-5 * time.Second)
+	for _, p := range []string{fpPath, tpPath} {
+		if err := os.Chtimes(p, past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	idx, err := index.Open(ctx, index.OpenConfig{
 		Root:      repo,

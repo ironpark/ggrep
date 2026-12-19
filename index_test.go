@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ironpark/homun"
 	"github.com/ironpark/homun/gen"
@@ -139,8 +140,15 @@ func TestPublicIndexAPIScopeAndReentrantCallbacks(t *testing.T) {
 func TestCLICacheParity(t *testing.T) {
 	repo := t.TempDir()
 	cacheDir := t.TempDir()
-	_ = os.WriteFile(filepath.Join(repo, "a.go"), []byte("package main\nfunc CacheTarget() {}\n"), 0o644)
-	_ = os.WriteFile(filepath.Join(repo, "b.go"), []byte("package main\nfunc OtherFunc() {}\n"), 0o644)
+	aPath := filepath.Join(repo, "a.go")
+	bPath := filepath.Join(repo, "b.go")
+	_ = os.WriteFile(aPath, []byte("package main\nfunc CacheTarget() {}\n"), 0o644)
+	_ = os.WriteFile(bPath, []byte("package main\nfunc OtherFunc() {}\n"), 0o644)
+	// Age fixture mtimes past filesystem clock granularity (e.g. Windows NTFS ~15.6ms ticks)
+	// so racy-clean does not force b.go dirty on immediate RefreshStrict.
+	past := time.Now().Add(-5 * time.Second)
+	_ = os.Chtimes(aPath, past, past)
+	_ = os.Chtimes(bPath, past, past)
 
 	var outUncached, errUncached bytes.Buffer
 	c1 := ggrep.RunCLI([]string{"-n", "--sort=path", "CacheTarget", repo}, nil, &outUncached, &errUncached)
