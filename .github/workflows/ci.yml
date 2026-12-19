@@ -46,7 +46,7 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      - name: Test with race detector (GOEXPERIMENT=simd: unit, rg parity, fs.FS, homun PBT)
+      - name: "Test with race detector (GOEXPERIMENT=simd: unit, rg parity, fs.FS, homun PBT)"
         env:
           HOMUN_STATS: '1'
           HOMUN_CORPUS_STRICT: '1'
