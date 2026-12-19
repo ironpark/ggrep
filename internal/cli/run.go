@@ -34,9 +34,24 @@ func resolvedVersion() string {
 	return Version
 }
 
-// Run executes ggrep with the given arguments and streams, returning a ripgrep-compatible exit code:
+// Run executes gg with the given arguments and streams, returning a ripgrep-compatible exit code:
 // 0 = match found (or info command succeeded), 1 = no match found, 2 = error.
+// If argv[0] is --grep, --find, or --fd, Run dispatches into the corresponding compatibility mode.
 func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(argv) > 0 {
+		switch argv[0] {
+		case "--grep":
+			return runGrep(argv[1:], stdin, stdout, stderr)
+		case "--find":
+			return runFind(argv[1:], stdin, stdout, stderr)
+		case "--fd":
+			return runFd(argv[1:], stdin, stdout, stderr)
+		}
+	}
+	return runRipgrep(argv, stdin, stdout, stderr)
+}
+
+func runRipgrep(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	opts, err := ParseArgs(argv)
 	if err != nil {
 		fmt.Fprintf(stderr, "gg: %v\n", err)
@@ -506,6 +521,9 @@ USAGE:
   gg [OPTIONS] -e PATTERN ... [PATH ...]
   gg [OPTIONS] -f PATTERNFILE ... [PATH ...]
   gg [OPTIONS] --files [PATH ...]
+  gg --grep [GREP_OPTIONS] PATTERN [PATH ...]   (POSIX/GNU grep mode)
+  gg --find [PATH ...] [FIND_EXPRESSION]        (POSIX/GNU find mode)
+  gg --fd [FD_OPTIONS] [PATTERN] [PATH ...]     (modern fd mode)
 
 SEARCH OPTIONS:
   -e, --regexp=PATTERN       A pattern to search for (repeatable)

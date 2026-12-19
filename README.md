@@ -242,6 +242,24 @@ gg --json "pattern" file.go
 gg --debug "func [A-Za-z_]+\("
 ```
 
+### Multi-Call Compatibility Modes (`--grep`, `--find`, `--fd`)
+
+`gg` also ships built-in compatibility modes sharing the same SIMD/DFA engine and parallel walker — usable via a leading mode flag or automatically via `argv[0]` when symlinked as `grep`/`egrep`/`fgrep`, `find`, or `fd`:
+
+```bash
+# POSIX/GNU grep mode (stdin default, -r recursive without .gitignore, BRE->ERE)
+gg --grep -rn --include="*.go" --exclude-dir=vendor "func " ./src
+echo "foo+bar" | gg --grep "foo+bar"
+
+# POSIX/GNU find mode (expressions, -name/-type/-maxdepth/-size/-mtime/-prune/-exec/-delete)
+gg --find . \( -name .git -o -name vendor \) -prune -o -type f -name "*.go" -print
+gg --find ./src -type f -size +10k -exec wc -l {} +
+
+# Modern fd mode (smart-case regex, respects .gitignore, skips hidden, -x/-X placeholders)
+gg --fd "handler" -e go -t f -d 3
+gg --fd -e md "" . -x echo "{/.}" "{/}"
+```
+
 ### `ripgrep` Compatibility Notes
 
 `gg` parses all `rg 16.0.0` short (42/42) and long (108/108) flags, including `--pre`/`--pre-glob`, `--hyperlink-format`/`--hostname-bin`, `--line-buffered`, `--generate` (`man` & shell completions), and `--no-*` negations, and is verified by automated byte-for-byte parity tests against `rg 16.0.0`. Known engine differences:

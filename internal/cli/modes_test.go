@@ -1,0 +1,441 @@
+package cli_test
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ironpark/ggrep/internal/cli"
+)
+
+func sortedNonEmptyLines(s string) []string {
+	raw := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	var out []string
+	for _, line := range raw {
+		if line != "" {
+			out = append(out, line)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func makeModeFixture(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	files := map[string]string{
+		".git/HEAD":               "ref: refs/heads/main\n",
+		".gitignore":              "ignored.log\nbuild/\n",
+		".hidden.txt":             "secret hidden line\nneedle_hidden\n",
+		"alpha.go":                "package main\n// foo bar\nfunc AlphaHandler() {}\nfoo123bar\n",
+		"beta.txt":                "Hello World\nhello world\nfoo+bar (literal)\n",
+		"empty.txt":               "",
+		"ignored.log":             "needle_ignored\n",
+		"build/out.txt":           "needle_build\n",
+		"sub/nested.go":           "package sub\nfunc NestedHandler() {}\n",
+		"sub/deep/leaf.md":        "# Leaf\nneedle_leaf\n",
+		"vendor/dep.go":           "package dep\nfunc VendorHandler() {}\n",
+		"sub/empty_dir/.keep_del": "",
+	}
+	for rel, content := range files {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Make sub/empty_dir actually empty
+	_ = os.Remove(filepath.Join(dir, "sub", "empty_dir", ".keep_del"))
+	return dir
+}
+
+func TestGrepModeAndParity(t *testing.T) {
+	dir := makeModeFixture(t)
+
+	// 1. Stdin default (no paths, no -r) + BRE literal '+' and '('
+	{
+		var out, errBuf bytes.Buffer
+		in := strings.NewReader("foo+bar (literal)\nfoobar\n")
+		code := cli.Run([]string{"--grep", "foo+bar (literal)"}, in, &out, &errBuf)
+		if code != 0 || out.String() != "foo+bar (literal)\n" {
+			t.Fatalf("grep BRE stdin: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+
+	// 2. BRE escaped meta \( \), \+, \|
+	{
+		var out, errBuf bytes.Buffer
+		in := strings.NewReader("cat\ndog\nbird\nfoo123bar\n")
+		code := cli.Run([]string{"--grep", `cat\|foo[0-9]\+bar`}, in, &out, &errBuf)
+		if code != 0 || out.String() != "cat\nfoo123bar\n" {
+			t.Fatalf("grep BRE meta: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+
+	// 3. Recursive grep searches dotfiles & gitignored files (unlike rg!), respects --include/--exclude-dir
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--grep", "-rn", "needle_", dir}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("grep -rn exit=%d err=%q", code, errBuf.String())
+		}
+		got := out.String()
+		for _, wantSub := range []string{"needle_hidden", "needle_ignored", "needle_build", "needle_leaf"} {
+			if !strings.Contains(got, wantSub) {
+				t.Fatalf("grep -rn expected %q in output:\n%s", wantSub, got)
+			}
+		}
+	}
+
+	// 4. --include and --exclude-dir
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--grep", "-rl", "--include=*.go", "--exclude-dir=vendor", "Handler", dir}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("grep --include/--exclude-dir exit=%d err=%q", code, errBuf.String())
+		}
+		got := out.String()
+		if !strings.Contains(got, "alpha.go") || !strings.Contains(got, "nested.go") {
+			t.Fatalf("expected alpha.go and nested.go, got:\n%s", got)
+		}
+		if strings.Contains(got, "vendor") {
+			t.Fatalf("expected vendor excluded, got:\n%s", got)
+		}
+	}
+
+	// 5. -c prints 0 for non-matching files (GNU/BSD grep behavior)
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--grep", "-c", "AlphaHandler", filepath.Join(dir, "alpha.go"), filepath.Join(dir, "beta.txt")}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("grep -c exit=%d err=%q", code, errBuf.String())
+		}
+		if !strings.Contains(out.String(), ":1\n") || !strings.Contains(out.String(), ":0\n") {
+			t.Fatalf("grep -c expected both :1 and :0 counts, got:\n%s", out.String())
+		}
+	}
+
+	// 6. Directory without -r returns exit 2
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--grep", "Alpha", dir}, nil, &out, &errBuf)
+		if code != 2 {
+			t.Fatalf("grep on dir without -r: expected exit 2, got %d", code)
+		}
+	}
+
+	// 7. Parity check against system grep on Unix
+	if runtime.GOOS != "windows" {
+		if grepBin, err := exec.LookPath("grep"); err == nil {
+			alpha := filepath.Join(dir, "alpha.go")
+			beta := filepath.Join(dir, "beta.txt")
+			cases := [][]string{
+				{"-n", "AlphaHandler", alpha},
+				{"-i", "-n", "hello", beta},
+				{"-E", "-o", "foo[0-9]+bar", alpha},
+				{"-F", "foo+bar (literal)", beta},
+				{"-v", "-n", "World", beta},
+				{"-c", "AlphaHandler", alpha, beta},
+				{"-h", "Handler", alpha, filepath.Join(dir, "sub", "nested.go")},
+				{"-L", "AlphaHandler", alpha, beta},
+			}
+			for _, args := range cases {
+				cmd := exec.Command(grepBin, args...)
+				wantBytes, wantErr := cmd.Output()
+				wantCode := 0
+				if wantErr != nil {
+					if ee, ok := wantErr.(*exec.ExitError); ok {
+						wantCode = ee.ExitCode()
+					}
+				}
+				var gotOut, gotErr bytes.Buffer
+				gotCode := cli.Run(append([]string{"--grep"}, args...), nil, &gotOut, &gotErr)
+				if gotCode != wantCode || gotOut.String() != string(wantBytes) {
+					t.Fatalf("grep parity mismatch for %v:\nwant (code=%d): %q\ngot  (code=%d): %q (err=%q)",
+						args, wantCode, string(wantBytes), gotCode, gotOut.String(), gotErr.String())
+				}
+			}
+		}
+	}
+}
+
+func TestFindModeAndParity(t *testing.T) {
+	dir := makeModeFixture(t)
+
+	// 1. -name, -type f, -o, parentheses, !/-not
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--find", dir, "-type", "f", "(", "-name", "*.go", "-o", "-name", "*.md", ")", "!", "-path", "*/vendor/*"}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("find exit=%d err=%q", code, errBuf.String())
+		}
+		lines := sortedNonEmptyLines(out.String())
+		want := []string{
+			filepath.Join(dir, "alpha.go"),
+			filepath.Join(dir, "sub", "deep", "leaf.md"),
+			filepath.Join(dir, "sub", "nested.go"),
+		}
+		slices.Sort(want)
+		if !slices.Equal(lines, want) {
+			t.Fatalf("find got %v, want %v", lines, want)
+		}
+	}
+
+	// 2. -prune skips vendor and .git
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--find", dir, "(", "-name", ".git", "-o", "-name", "vendor", ")", "-prune", "-o", "-name", "*.go", "-print"}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("find -prune exit=%d err=%q", code, errBuf.String())
+		}
+		if strings.Contains(out.String(), "vendor") {
+			t.Fatalf("expected vendor pruned, got:\n%s", out.String())
+		}
+		if !strings.Contains(out.String(), "alpha.go") || !strings.Contains(out.String(), "nested.go") {
+			t.Fatalf("expected alpha.go & nested.go, got:\n%s", out.String())
+		}
+	}
+
+	// 3. -empty finds empty.txt and sub/empty_dir
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--find", dir, "-empty"}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("find -empty exit=%d err=%q", code, errBuf.String())
+		}
+		got := out.String()
+		if !strings.Contains(got, "empty.txt") || !strings.Contains(got, "empty_dir") {
+			t.Fatalf("find -empty expected empty.txt & empty_dir, got:\n%s", got)
+		}
+	}
+
+	// 4. -maxdepth & -mindepth
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--find", dir, "-mindepth", "1", "-maxdepth", "1", "-type", "f", "-name", "*.go"}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("find depth exit=%d err=%q", code, errBuf.String())
+		}
+		lines := sortedNonEmptyLines(out.String())
+		want := []string{filepath.Join(dir, "alpha.go")}
+		if !slices.Equal(lines, want) {
+			t.Fatalf("find depth got %v, want %v", lines, want)
+		}
+	}
+
+	// 5. -print0
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--find", dir, "-name", "alpha.go", "-print0"}, nil, &out, &errBuf)
+		if code != 0 || out.String() != filepath.Join(dir, "alpha.go")+"\x00" {
+			t.Fatalf("find -print0: code=%d out=%q", code, out.String())
+		}
+	}
+
+	// 5b. -exec {} ; and -exec {} + (Unix echo) and -delete
+	if runtime.GOOS != "windows" {
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--find", dir, "-name", "alpha.go", "-exec", "echo", "HIT:{}", ";"}, nil, &out, &errBuf)
+		if code != 0 || strings.TrimSpace(out.String()) != "HIT:"+filepath.Join(dir, "alpha.go") {
+			t.Fatalf("find -exec ;: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+
+		out.Reset()
+		errBuf.Reset()
+		code = cli.Run([]string{"--find", dir, "-name", "*.md", "-exec", "echo", "BATCH", "{}", "+"}, nil, &out, &errBuf)
+		if code != 0 || strings.TrimSpace(out.String()) != "BATCH "+filepath.Join(dir, "sub", "deep", "leaf.md") {
+			t.Fatalf("find -exec +: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+	{
+		victim := filepath.Join(dir, "delete_me.tmp")
+		if err := os.WriteFile(victim, []byte("bye"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--find", dir, "-name", "delete_me.tmp", "-delete"}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("find -delete: code=%d err=%q", code, errBuf.String())
+		}
+		if _, err := os.Stat(victim); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be deleted, err=%v", victim, err)
+		}
+	}
+
+	// 6. Parity check against system find on Unix
+	if runtime.GOOS != "windows" {
+		if findBin, err := exec.LookPath("find"); err == nil {
+			cases := [][]string{
+				{dir, "-type", "f", "-name", "*.go"},
+				{dir, "-maxdepth", "2", "-type", "d"},
+				{dir, "-name", "vendor", "-prune", "-o", "-type", "f", "-name", "*.go", "-print"},
+				{dir, "-type", "f", "-size", "+0c", "-name", "*.txt"},
+			}
+			for _, args := range cases {
+				wantBytes, err := exec.Command(findBin, args...).Output()
+				if err != nil {
+					t.Fatalf("system find %v failed: %v", args, err)
+				}
+				var gotOut, gotErr bytes.Buffer
+				code := cli.Run(append([]string{"--find"}, args...), nil, &gotOut, &gotErr)
+				if code != 0 {
+					t.Fatalf("gg --find %v exit=%d err=%q", args, code, gotErr.String())
+				}
+				wantLines := sortedNonEmptyLines(string(wantBytes))
+				gotLines := sortedNonEmptyLines(gotOut.String())
+				if !slices.Equal(gotLines, wantLines) {
+					t.Fatalf("find parity mismatch for %v:\nwant: %v\ngot:  %v", args, wantLines, gotLines)
+				}
+			}
+		}
+	}
+}
+
+func TestFdMode(t *testing.T) {
+	dir := makeModeFixture(t)
+
+	// 1. Default respects .gitignore & skips hidden dotfiles/dirs
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--fd", "", dir}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("fd default exit=%d err=%q", code, errBuf.String())
+		}
+		got := out.String()
+		if strings.Contains(got, ".hidden.txt") || strings.Contains(got, "ignored.log") || strings.Contains(got, "build") {
+			t.Fatalf("fd default should skip hidden & gitignored files, got:\n%s", got)
+		}
+		if !strings.Contains(got, "alpha.go") || !strings.Contains(got, "leaf.md") {
+			t.Fatalf("fd default missing expected files:\n%s", got)
+		}
+	}
+
+	// 2. -u (--unrestricted) includes hidden & gitignored files
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--fd", "-u", "hidden|ignored", dir}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("fd -u exit=%d err=%q", code, errBuf.String())
+		}
+		got := out.String()
+		if !strings.Contains(got, ".hidden.txt") || !strings.Contains(got, "ignored.log") {
+			t.Fatalf("fd -u expected hidden & ignored files, got:\n%s", got)
+		}
+	}
+
+	// 3. -e extension, -E exclude, -t f, smart-case
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--fd", "-e", "go", "-E", "vendor", "-t", "f", "nested", dir}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("fd -e/-E/-t exit=%d err=%q", code, errBuf.String())
+		}
+		lines := sortedNonEmptyLines(out.String())
+		want := []string{filepath.Join(dir, "sub", "nested.go")}
+		if !slices.Equal(lines, want) {
+			t.Fatalf("fd -e/-E/-t got %v, want %v", lines, want)
+		}
+	}
+
+	// 4. --changed-within filters out old files
+	{
+		oldFile := filepath.Join(dir, "beta.txt")
+		oldTime := time.Now().Add(-48 * time.Hour)
+		if err := os.Chtimes(oldFile, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--fd", "-t", "f", "--changed-within", "1h", "", dir}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("fd --changed-within exit=%d err=%q", code, errBuf.String())
+		}
+		if strings.Contains(out.String(), "beta.txt") {
+			t.Fatalf("expected old beta.txt excluded by --changed-within 1h, got:\n%s", out.String())
+		}
+		if !strings.Contains(out.String(), "alpha.go") {
+			t.Fatalf("expected recent alpha.go included, got:\n%s", out.String())
+		}
+	}
+
+	// 5. -1 / --max-results stops after 1 match
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--fd", "-1", "-t", "f", "", dir}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("fd -1 exit=%d err=%q", code, errBuf.String())
+		}
+		lines := sortedNonEmptyLines(out.String())
+		if len(lines) != 1 {
+			t.Fatalf("fd -1 expected 1 result, got %d: %v", len(lines), lines)
+		}
+	}
+
+	// 6. -x exec placeholder expansion (Unix echo)
+	if runtime.GOOS != "windows" {
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--fd", "-e", "md", "", dir, "-x", "echo", "{/.}", "{/}"}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("fd -x exit=%d err=%q", code, errBuf.String())
+		}
+		if strings.TrimSpace(out.String()) != "leaf leaf.md" {
+			t.Fatalf("fd -x placeholders got %q, want %q", strings.TrimSpace(out.String()), "leaf leaf.md")
+		}
+	}
+}
+
+func TestMultiCallArgv0Dispatch(t *testing.T) {
+	dir := makeModeFixture(t)
+
+	// argv[0] = grep -> BRE stdin
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.RunWithProgram("/usr/local/bin/grep", []string{"foo+bar"}, strings.NewReader("foo+bar\nfoooobar\n"), &out, &errBuf)
+		if code != 0 || out.String() != "foo+bar\n" {
+			t.Fatalf("argv0 grep: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+
+	// argv[0] = egrep -> ERE stdin
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.RunWithProgram("egrep", []string{"foo+bar"}, strings.NewReader("foo+bar\nfoooobar\n"), &out, &errBuf)
+		if code != 0 || out.String() != "foooobar\n" {
+			t.Fatalf("argv0 egrep: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+
+	// argv[0] = fgrep -> fixed strings stdin
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.RunWithProgram("fgrep.exe", []string{"a.*b"}, strings.NewReader("a.*b\naxxxb\n"), &out, &errBuf)
+		if code != 0 || out.String() != "a.*b\n" {
+			t.Fatalf("argv0 fgrep: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+
+	// argv[0] = find -> POSIX find mode
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.RunWithProgram("/usr/local/bin/find", []string{dir, "-name", "alpha.go"}, nil, &out, &errBuf)
+		if code != 0 || strings.TrimSpace(out.String()) != filepath.Join(dir, "alpha.go") {
+			t.Fatalf("argv0 find: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+
+	// argv[0] = fd -> fd mode
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.RunWithProgram("fd.exe", []string{"-e", "md", "", dir}, nil, &out, &errBuf)
+		if code != 0 || strings.TrimSpace(out.String()) != filepath.Join(dir, "sub", "deep", "leaf.md") {
+			t.Fatalf("argv0 fd: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+}

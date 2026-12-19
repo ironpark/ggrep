@@ -1,0 +1,1176 @@
+package cli
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/ironpark/ggrep/internal/ignore"
+	"github.com/ironpark/ggrep/internal/simdsearch"
+	"github.com/ironpark/ggrep/internal/walker"
+	ggregexp "github.com/ironpark/ggrep/regexp"
+)
+
+type fdSizeFilter struct {
+	op    cmpKind
+	bytes int64
+}
+
+type fdOptions struct {
+	Pattern       string
+	HasPattern    bool
+	Paths         []string
+	Hidden        bool
+	NoIgnore      bool
+	NoIgnoreVCS   bool
+	IgnoreCase    bool
+	CaseSensitive bool
+	FixedStrings  bool
+	Glob          bool
+	FullPath      bool
+	Follow        bool
+	OneFS         bool
+	AbsolutePath  bool
+	Print0        bool
+	Quiet         bool
+	Color         string // "auto", "always", "never"
+	MaxDepth      int    // 0 = unlimited
+	MinDepth      int    // 1 default
+	MaxResults    int    // 0 = unlimited
+	Threads       int
+	Types         map[byte]bool
+	Extensions    []string
+	Excludes      []string
+	Sizes         []fdSizeFilter
+	ChangedWithin time.Time // zero = unset
+	ChangedBefore time.Time // zero = unset
+	ExecCmd       []string  // -x per-match
+	ExecBatchCmd  []string  // -X batched
+	ShowHelp      bool
+	ShowVer       bool
+}
+
+func parseFdArgs(argv []string) (fdOptions, error) {
+	opts := fdOptions{
+		Color:    "auto",
+		MinDepth: 1,
+	}
+
+	var positionals []string
+	afterDoubleDash := false
+
+	for i := 0; i < len(argv); i++ {
+		arg := argv[i]
+		if afterDoubleDash || !strings.HasPrefix(arg, "-") || arg == "-" {
+			positionals = append(positionals, arg)
+			continue
+		}
+		if arg == "--" {
+			afterDoubleDash = true
+			continue
+		}
+
+		if strings.HasPrefix(arg, "--") {
+			name := arg[2:]
+			val := ""
+			hasEq := false
+			if eq := strings.IndexByte(name, '='); eq >= 0 {
+				val = name[eq+1:]
+				name = name[:eq]
+				hasEq = true
+			}
+			nextVal := func() (string, error) {
+				if hasEq {
+					return val, nil
+				}
+				if i+1 >= len(argv) {
+					return "", fmt.Errorf("option --%s requires a value", name)
+				}
+				i++
+				return argv[i], nil
+			}
+
+			if name == "exec" || name == "exec-batch" {
+				var cmd []string
+				for i+1 < len(argv) {
+					i++
+					if argv[i] == ";" {
+						break
+					}
+					cmd = append(cmd, argv[i])
+				}
+				if len(cmd) == 0 {
+					return opts, fmt.Errorf("option --%s requires a command", name)
+				}
+				if name == "exec" {
+					opts.ExecCmd = cmd
+				} else {
+					opts.ExecBatchCmd = cmd
+				}
+				continue
+			}
+
+			if err := applyFdLongFlag(&opts, name, nextVal); err != nil {
+				return opts, err
+			}
+			continue
+		}
+
+		cluster := arg[1:]
+		for j := 0; j < len(cluster); j++ {
+			ch := cluster[j]
+			rest := cluster[j+1:]
+
+			if ch == 'x' || ch == 'X' {
+				var cmd []string
+				if len(rest) > 0 {
+					cmd = append(cmd, rest)
+					j = len(cluster)
+				}
+				for i+1 < len(argv) {
+					i++
+					if argv[i] == ";" {
+						break
+					}
+					cmd = append(cmd, argv[i])
+				}
+				if len(cmd) == 0 {
+					return opts, fmt.Errorf("option -%c requires a command", ch)
+				}
+				if ch == 'x' {
+					opts.ExecCmd = cmd
+				} else {
+					opts.ExecBatchCmd = cmd
+				}
+				break
+			}
+
+			nextVal := func() (string, error) {
+				if len(rest) > 0 {
+					v := rest
+					j = len(cluster)
+					return v, nil
+				}
+				if i+1 >= len(argv) {
+					return "", fmt.Errorf("option -%c requires a value", ch)
+				}
+				i++
+				return argv[i], nil
+			}
+			if err := applyFdShortFlag(&opts, ch, nextVal); err != nil {
+				return opts, err
+			}
+		}
+	}
+
+	if opts.ShowHelp || opts.ShowVer {
+		return opts, nil
+	}
+
+	if len(positionals) >= 1 {
+		opts.Pattern = positionals[0]
+		opts.HasPattern = opts.Pattern != ""
+		if len(positionals) > 1 {
+			opts.Paths = append(opts.Paths, positionals[1:]...)
+		}
+	}
+	if len(opts.Paths) == 0 {
+		opts.Paths = []string{"."}
+	}
+
+	return opts, nil
+}
+
+func applyFdLongFlag(o *fdOptions, name string, nextVal func() (string, error)) error {
+	switch name {
+	case "help":
+		o.ShowHelp = true
+	case "version":
+		o.ShowVer = true
+	case "hidden":
+		o.Hidden = true
+	case "no-hidden":
+		o.Hidden = false
+	case "no-ignore":
+		o.NoIgnore = true
+	case "no-ignore-vcs":
+		o.NoIgnoreVCS = true
+	case "unrestricted":
+		o.Hidden = true
+		o.NoIgnore = true
+	case "ignore-case":
+		o.IgnoreCase = true
+		o.CaseSensitive = false
+	case "case-sensitive":
+		o.CaseSensitive = true
+		o.IgnoreCase = false
+	case "fixed-strings":
+		o.FixedStrings = true
+	case "glob":
+		o.Glob = true
+	case "full-path":
+		o.FullPath = true
+	case "follow":
+		o.Follow = true
+	case "one-file-system":
+		o.OneFS = true
+	case "absolute-path":
+		o.AbsolutePath = true
+	case "print0":
+		o.Print0 = true
+	case "quiet":
+		o.Quiet = true
+	case "color":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		o.Color = v
+	case "type":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		return addFdType(o, v)
+	case "extension":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		ext := strings.ToLower(strings.TrimPrefix(v, "."))
+		o.Extensions = append(o.Extensions, ext)
+	case "exclude":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		o.Excludes = append(o.Excludes, v)
+	case "search-path":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		o.Paths = append(o.Paths, v)
+	case "max-depth":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return fmt.Errorf("invalid --max-depth: %s", v)
+		}
+		o.MaxDepth = n
+	case "min-depth":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return fmt.Errorf("invalid --min-depth: %s", v)
+		}
+		o.MinDepth = n
+	case "exact-depth":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return fmt.Errorf("invalid --exact-depth: %s", v)
+		}
+		o.MinDepth = n
+		o.MaxDepth = n
+	case "size":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		sf, err := parseFdSize(v)
+		if err != nil {
+			return err
+		}
+		o.Sizes = append(o.Sizes, sf)
+	case "changed-within":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		t, err := parseFdTimeBound(v, time.Now())
+		if err != nil {
+			return err
+		}
+		o.ChangedWithin = t
+	case "changed-before":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		t, err := parseFdTimeBound(v, time.Now())
+		if err != nil {
+			return err
+		}
+		o.ChangedBefore = t
+	case "max-results":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return fmt.Errorf("invalid --max-results: %s", v)
+		}
+		o.MaxResults = n
+	case "threads":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return fmt.Errorf("invalid --threads: %s", v)
+		}
+		o.Threads = n
+	case "strip-cwd-prefix":
+		// Default behavior in fd mode.
+	default:
+		return fmt.Errorf("unrecognized fd option --%s", name)
+	}
+	return nil
+}
+
+func applyFdShortFlag(o *fdOptions, ch byte, nextVal func() (string, error)) error {
+	switch ch {
+	case 'h':
+		o.ShowHelp = true
+	case 'V':
+		o.ShowVer = true
+	case 'H':
+		o.Hidden = true
+	case 'I':
+		o.NoIgnore = true
+	case 'u':
+		o.Hidden = true
+		o.NoIgnore = true
+	case 'i':
+		o.IgnoreCase = true
+		o.CaseSensitive = false
+	case 's':
+		o.CaseSensitive = true
+		o.IgnoreCase = false
+	case 'F':
+		o.FixedStrings = true
+	case 'g':
+		o.Glob = true
+	case 'p':
+		o.FullPath = true
+	case 'L':
+		o.Follow = true
+	case 'a':
+		o.AbsolutePath = true
+	case '0':
+		o.Print0 = true
+	case 'q':
+		o.Quiet = true
+	case '1':
+		o.MaxResults = 1
+	case 'c':
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		o.Color = v
+	case 't':
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		return addFdType(o, v)
+	case 'e':
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		o.Extensions = append(o.Extensions, strings.ToLower(strings.TrimPrefix(v, ".")))
+	case 'E':
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		o.Excludes = append(o.Excludes, v)
+	case 'd':
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return fmt.Errorf("invalid -d: %s", v)
+		}
+		o.MaxDepth = n
+	case 'S':
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		sf, err := parseFdSize(v)
+		if err != nil {
+			return err
+		}
+		o.Sizes = append(o.Sizes, sf)
+	case 'j':
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return fmt.Errorf("invalid -j: %s", v)
+		}
+		o.Threads = n
+	default:
+		return fmt.Errorf("invalid fd option -%c", ch)
+	}
+	return nil
+}
+
+func addFdType(o *fdOptions, v string) error {
+	if o.Types == nil {
+		o.Types = make(map[byte]bool, 4)
+	}
+	switch strings.ToLower(v) {
+	case "f", "file":
+		o.Types['f'] = true
+	case "d", "dir", "directory":
+		o.Types['d'] = true
+	case "l", "symlink":
+		o.Types['l'] = true
+	case "x", "executable":
+		o.Types['x'] = true
+	case "e", "empty":
+		o.Types['e'] = true
+	case "s", "socket":
+		o.Types['s'] = true
+	case "p", "pipe":
+		o.Types['p'] = true
+	default:
+		return fmt.Errorf("invalid --type %q (expected f, d, l, x, e, s, p)", v)
+	}
+	return nil
+}
+
+func parseFdSize(s string) (fdSizeFilter, error) {
+	if s == "" {
+		return fdSizeFilter{}, fmt.Errorf("empty --size value")
+	}
+	op := cmpEq
+	if s[0] == '+' {
+		op = cmpGt
+		s = s[1:]
+	} else if s[0] == '-' {
+		op = cmpLt
+		s = s[1:]
+	}
+	sLower := strings.ToLower(s)
+	var mult int64 = 1
+	numStr := sLower
+	suffixes := []struct {
+		sfx  string
+		mult int64
+	}{
+		{"ti", 1 << 40},
+		{"gi", 1 << 30},
+		{"mi", 1 << 20},
+		{"ki", 1 << 10},
+		{"tb", 1_000_000_000_000},
+		{"gb", 1_000_000_000},
+		{"mb", 1_000_000},
+		{"kb", 1_000},
+		{"t", 1_000_000_000_000},
+		{"g", 1_000_000_000},
+		{"m", 1_000_000},
+		{"k", 1_000},
+		{"b", 1},
+	}
+	for _, item := range suffixes {
+		if strings.HasSuffix(sLower, item.sfx) {
+			numStr = strings.TrimSuffix(sLower, item.sfx)
+			mult = item.mult
+			break
+		}
+	}
+	n, err := strconv.ParseInt(numStr, 10, 64)
+	if err != nil || n < 0 {
+		return fdSizeFilter{}, fmt.Errorf("invalid --size value %q", s)
+	}
+	return fdSizeFilter{op: op, bytes: n * mult}, nil
+}
+
+func parseFdTimeBound(s string, now time.Time) (time.Time, error) {
+	// Try ISO date/datetime formats first.
+	for _, layout := range []string{time.RFC3339, "2006-01-02 15:04:05", "2006-01-02"} {
+		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
+			return t, nil
+		}
+	}
+	// Try Go/fd duration shorthands: 10s, 5min, 2h, 7d, 2w
+	low := strings.ToLower(strings.TrimSpace(s))
+	var d time.Duration
+	switch {
+	case strings.HasSuffix(low, "min"):
+		n, err := strconv.ParseFloat(strings.TrimSuffix(low, "min"), 64)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("invalid duration %q", s)
+		}
+		d = time.Duration(n * float64(time.Minute))
+	case strings.HasSuffix(low, "sec"):
+		n, err := strconv.ParseFloat(strings.TrimSuffix(low, "sec"), 64)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("invalid duration %q", s)
+		}
+		d = time.Duration(n * float64(time.Second))
+	case strings.HasSuffix(low, "d"):
+		n, err := strconv.ParseFloat(strings.TrimSuffix(low, "d"), 64)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("invalid duration %q", s)
+		}
+		d = time.Duration(n * float64(24*time.Hour))
+	case strings.HasSuffix(low, "w"):
+		n, err := strconv.ParseFloat(strings.TrimSuffix(low, "w"), 64)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("invalid duration %q", s)
+		}
+		d = time.Duration(n * float64(7*24*time.Hour))
+	default:
+		parsed, err := time.ParseDuration(low)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("invalid time/duration %q", s)
+		}
+		d = parsed
+	}
+	return now.Add(-d), nil
+}
+
+func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
+	opts, err := parseFdArgs(argv)
+	if err != nil {
+		fmt.Fprintf(stderr, "gg --fd: %v\n", err)
+		return 1
+	}
+	if opts.ShowHelp {
+		fmt.Fprint(stdout, fdHelpText)
+		return 0
+	}
+	if opts.ShowVer {
+		fmt.Fprintf(stdout, "gg --fd %s (ggrep, %s, Go %s)\n", resolvedVersion(), simdsearch.SIMDBackend, runtime.Version())
+		return 0
+	}
+
+	// Smart-case by default (case-insensitive unless pattern contains uppercase or -s is set).
+	ci := opts.IgnoreCase
+	if !opts.IgnoreCase && !opts.CaseSensitive && opts.HasPattern {
+		hasUpper := false
+		for i := 0; i < len(opts.Pattern); i++ {
+			if opts.Pattern[i] >= 'A' && opts.Pattern[i] <= 'Z' {
+				hasUpper = true
+				break
+			}
+		}
+		ci = !hasUpper
+	}
+
+	var matchFn func(target string) bool
+	if !opts.HasPattern {
+		matchFn = func(string) bool { return true }
+	} else if opts.FixedStrings {
+		needle := opts.Pattern
+		if ci {
+			needle = strings.ToLower(needle)
+			matchFn = func(s string) bool { return strings.Contains(strings.ToLower(s), needle) }
+		} else {
+			matchFn = func(s string) bool { return strings.Contains(s, needle) }
+		}
+	} else if opts.Glob {
+		pat := opts.Pattern
+		matchFn = func(s string) bool { return fnmatchGlob(pat, s, ci) }
+	} else {
+		pat := opts.Pattern
+		if ci {
+			pat = "(?i)" + pat
+		}
+		re, err := ggregexp.Compile(pat)
+		if err != nil {
+			fmt.Fprintf(stderr, "gg --fd: invalid pattern %q: %v\n", opts.Pattern, err)
+			return 1
+		}
+		matchFn = func(s string) bool { return re.MatchString(s) }
+	}
+
+	var excludeFilter *ignore.CLIGlobFilter
+	if len(opts.Excludes) > 0 {
+		var negs []string
+		for _, e := range opts.Excludes {
+			negs = append(negs, "!"+e)
+		}
+		excludeFilter = ignore.NewCLIGlobFilter(negs, nil, nil, false)
+	}
+
+	useColor := false
+	switch opts.Color {
+	case "always":
+		useColor = true
+	case "auto":
+		useColor = isTTY(stdout) && !opts.Print0 && len(opts.ExecCmd) == 0 && len(opts.ExecBatchCmd) == 0
+	}
+
+	threads := opts.Threads
+	if threads <= 0 {
+		threads = runtime.GOMAXPROCS(0)
+	}
+
+	type fdDirJob struct {
+		diskPath    string
+		displayPath string
+		depth       int
+		scope       *ignore.Scope
+		inGitRepo   bool
+		rootDev     uint64
+		hasRootDev  bool
+	}
+
+	var jobMu sync.Mutex
+	var queue []fdDirJob
+	cond := sync.NewCond(&jobMu)
+	var pending atomic.Int64
+	var stop atomic.Bool
+	var matchCount atomic.Int64
+	var hadError atomic.Bool
+
+	bw := bufio.NewWriterSize(stdout, 64*1024)
+	var outMu sync.Mutex
+	var execBatchPaths []string
+	var execWg sync.WaitGroup
+	execSem := make(chan struct{}, threads)
+
+	triggerStop := func() {
+		stop.Store(true)
+		cond.Broadcast()
+	}
+
+	emitMatch := func(displayPath string, mode fs.FileMode) {
+		if opts.MaxResults > 0 {
+			n := matchCount.Add(1)
+			if int(n) > opts.MaxResults {
+				triggerStop()
+				return
+			}
+			if int(n) == opts.MaxResults {
+				triggerStop()
+			}
+		} else {
+			matchCount.Add(1)
+		}
+
+		if opts.Quiet {
+			triggerStop()
+			return
+		}
+
+		outPath := displayPath
+		if opts.AbsolutePath {
+			if abs, err := filepath.Abs(displayPath); err == nil {
+				outPath = abs
+			}
+		}
+
+		if len(opts.ExecCmd) > 0 {
+			execWg.Add(1)
+			execSem <- struct{}{}
+			go func(p string) {
+				defer execWg.Done()
+				defer func() { <-execSem }()
+				argv := expandFdPlaceholders(opts.ExecCmd[1:], p)
+				c := exec.Command(opts.ExecCmd[0], argv...)
+				out, err := c.CombinedOutput()
+				if len(out) > 0 {
+					outMu.Lock()
+					_, _ = bw.Write(out)
+					outMu.Unlock()
+				}
+				if err != nil {
+					hadError.Store(true)
+				}
+			}(outPath)
+			return
+		}
+
+		if len(opts.ExecBatchCmd) > 0 {
+			outMu.Lock()
+			execBatchPaths = append(execBatchPaths, outPath)
+			outMu.Unlock()
+			return
+		}
+
+		outMu.Lock()
+		if useColor && mode.IsDir() {
+			_, _ = bw.WriteString("\x1b[1;34m")
+			_, _ = bw.WriteString(outPath)
+			_, _ = bw.WriteString("\x1b[0m")
+		} else if useColor && mode&fs.ModeSymlink != 0 {
+			_, _ = bw.WriteString("\x1b[36m")
+			_, _ = bw.WriteString(outPath)
+			_, _ = bw.WriteString("\x1b[0m")
+		} else {
+			_, _ = bw.WriteString(outPath)
+		}
+		if opts.Print0 {
+			_ = bw.WriteByte(0)
+		} else {
+			_ = bw.WriteByte('\n')
+		}
+		outMu.Unlock()
+	}
+
+	needInfo := len(opts.Sizes) > 0 || !opts.ChangedWithin.IsZero() || !opts.ChangedBefore.IsZero() ||
+		(opts.Types != nil && (opts.Types['x'] || opts.Types['e']))
+
+	var globalScope *ignore.Scope
+	if !opts.NoIgnore && !opts.NoIgnoreVCS {
+		if rules := ignore.LoadGlobalGitignore(false); len(rules) > 0 {
+			globalScope = ignore.NewScope(nil, "", rules)
+		}
+	}
+
+	for _, root := range opts.Paths {
+		fi, serr := os.Stat(root)
+		if serr != nil {
+			fmt.Fprintf(stderr, "gg --fd: %s: %v\n", root, serr)
+			hadError.Store(true)
+			continue
+		}
+		if !fi.IsDir() {
+			continue
+		}
+		rootDev, hasRootDev := walker.DeviceID(root, fi)
+		inGit := false
+		if !opts.NoIgnore && !opts.NoIgnoreVCS {
+			inGit = fdHasGitAncestor(root)
+		}
+		display := root
+		if root == "." {
+			display = ""
+		} else {
+			display = strings.TrimRight(root, "/\\")
+		}
+		queue = append(queue, fdDirJob{
+			diskPath:    root,
+			displayPath: display,
+			depth:       0,
+			scope:       globalScope,
+			inGitRepo:   inGit,
+			rootDev:     rootDev,
+			hasRootDev:  hasRootDev,
+		})
+		pending.Add(1)
+	}
+
+	enqueue := func(j fdDirJob) {
+		pending.Add(1)
+		jobMu.Lock()
+		queue = append(queue, j)
+		jobMu.Unlock()
+		cond.Signal()
+	}
+
+	var wg sync.WaitGroup
+	for range threads {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				jobMu.Lock()
+				for len(queue) == 0 && pending.Load() > 0 && !stop.Load() {
+					cond.Wait()
+				}
+				if stop.Load() || (len(queue) == 0 && pending.Load() == 0) {
+					jobMu.Unlock()
+					return
+				}
+				job := queue[len(queue)-1]
+				queue = queue[:len(queue)-1]
+				jobMu.Unlock()
+
+				processFdDir := func() {
+					defer func() {
+						if pending.Add(-1) == 0 {
+							cond.Broadcast()
+						}
+					}()
+					if stop.Load() {
+						return
+					}
+
+					scope := job.scope
+					inGit := job.inGitRepo
+					if !opts.NoIgnore {
+						if !opts.NoIgnoreVCS && !inGit {
+							if _, err := os.Lstat(filepath.Join(job.diskPath, ".git")); err == nil {
+								inGit = true
+							}
+						}
+						var dirRules []ignore.Rule
+						if !opts.NoIgnoreVCS && inGit {
+							if r, err := ignore.ParseFile(filepath.Join(job.diskPath, ".gitignore"), false); err == nil {
+								dirRules = append(dirRules, r...)
+							}
+						}
+						for _, igName := range []string{".ignore", ".fdignore"} {
+							if r, err := ignore.ParseFile(filepath.Join(job.diskPath, igName), false); err == nil {
+								dirRules = append(dirRules, r...)
+							}
+						}
+						if len(dirRules) > 0 {
+							scope = ignore.NewScope(scope, job.diskPath, dirRules)
+						}
+					}
+
+					entries, err := os.ReadDir(job.diskPath)
+					if err != nil {
+						fmt.Fprintf(stderr, "gg --fd: %s: %v\n", job.diskPath, err)
+						hadError.Store(true)
+						return
+					}
+
+					nextDepth := job.depth + 1
+					for _, de := range entries {
+						if stop.Load() {
+							return
+						}
+						name := de.Name()
+						if !opts.Hidden && strings.HasPrefix(name, ".") {
+							continue
+						}
+
+						childDisk := filepath.Join(job.diskPath, name)
+						childDisplay := name
+						if job.displayPath != "" {
+							childDisplay = job.displayPath + string(filepath.Separator) + name
+						}
+
+						dType := de.Type()
+						isLink := dType&fs.ModeSymlink != 0
+						isDir := dType.IsDir()
+						var fi os.FileInfo
+						if opts.Follow && isLink {
+							if sfi, serr := os.Stat(childDisk); serr == nil {
+								fi = sfi
+								isDir = sfi.IsDir()
+								dType = sfi.Mode()
+							}
+						}
+
+						// Apply --exclude
+						if excludeFilter != nil {
+							if excludeFilter.Match(filepath.ToSlash(childDisplay), name, isDir) == ignore.Ignored {
+								continue
+							}
+						}
+
+						// Apply .gitignore / .ignore / .fdignore
+						if scope != nil {
+							if scope.MatchSplit(job.diskPath, name, isDir) == ignore.Ignored {
+								continue
+							}
+						}
+
+						// Recurse into directories before or alongside matching
+						if isDir && (opts.MaxDepth == 0 || nextDepth < opts.MaxDepth) {
+							okDev := true
+							if opts.OneFS && job.hasRootDev {
+								if fi == nil {
+									fi, _ = de.Info()
+								}
+								if dev, ok := walker.DeviceID(childDisk, fi); ok && dev != job.rootDev {
+									okDev = false
+								}
+							}
+							if okDev {
+								enqueue(fdDirJob{
+									diskPath:    childDisk,
+									displayPath: childDisplay,
+									depth:       nextDepth,
+									scope:       scope,
+									inGitRepo:   inGit,
+									rootDev:     job.rootDev,
+									hasRootDev:  job.hasRootDev,
+								})
+							}
+						}
+
+						if nextDepth < opts.MinDepth {
+							continue
+						}
+
+						// Extension filter (applies to files/symlinks)
+						if len(opts.Extensions) > 0 {
+							if isDir {
+								continue
+							}
+							ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(name), "."))
+							matchedExt := false
+							for _, want := range opts.Extensions {
+								if ext == want {
+									matchedExt = true
+									break
+								}
+							}
+							if !matchedExt {
+								continue
+							}
+						}
+
+						// Pattern match
+						target := name
+						if opts.FullPath {
+							target = filepath.ToSlash(childDisplay)
+						}
+						if !matchFn(target) {
+							continue
+						}
+
+						// Info-requiring filters (type x/e, size, changed-within/before)
+						if needInfo && fi == nil {
+							if opts.Follow && isLink {
+								fi, _ = os.Stat(childDisk)
+							} else {
+								fi, _ = de.Info()
+							}
+						}
+
+						if opts.Types != nil {
+							if !matchFdType(childDisk, name, dType, fi, opts.Types) {
+								continue
+							}
+						}
+
+						if len(opts.Sizes) > 0 {
+							if fi == nil || fi.IsDir() {
+								continue
+							}
+							sz := fi.Size()
+							sizeOK := true
+							for _, sf := range opts.Sizes {
+								if !compareInt64(sz, sf.op, sf.bytes) {
+									sizeOK = false
+									break
+								}
+							}
+							if !sizeOK {
+								continue
+							}
+						}
+
+						if !opts.ChangedWithin.IsZero() {
+							if fi == nil || fi.ModTime().Before(opts.ChangedWithin) {
+								continue
+							}
+						}
+						if !opts.ChangedBefore.IsZero() {
+							if fi == nil || fi.ModTime().After(opts.ChangedBefore) {
+								continue
+							}
+						}
+
+						emitMatch(childDisplay, dType)
+					}
+				}
+				processFdDir()
+			}
+		}()
+	}
+
+	wg.Wait()
+	execWg.Wait()
+
+	if len(opts.ExecBatchCmd) > 0 && len(execBatchPaths) > 0 {
+		argv := expandFdBatchPlaceholders(opts.ExecBatchCmd[1:], execBatchPaths)
+		c := exec.Command(opts.ExecBatchCmd[0], argv...)
+		c.Stdout = bw
+		c.Stderr = stderr
+		if err := c.Run(); err != nil {
+			hadError.Store(true)
+		}
+	}
+
+	_ = bw.Flush()
+
+	if opts.Quiet {
+		if matchCount.Load() > 0 {
+			return 0
+		}
+		return 1
+	}
+	if hadError.Load() {
+		return 1
+	}
+	return 0
+}
+
+func fdHasGitAncestor(dir string) bool {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	cur := abs
+	for {
+		if _, err := os.Lstat(filepath.Join(cur, ".git")); err == nil {
+			return true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+		cur = parent
+	}
+}
+
+func matchFdType(path, name string, mode fs.FileMode, fi os.FileInfo, allowed map[byte]bool) bool {
+	if allowed['l'] && mode&fs.ModeSymlink != 0 {
+		return true
+	}
+	if allowed['d'] && mode.IsDir() {
+		return true
+	}
+	if allowed['f'] && mode.IsRegular() {
+		return true
+	}
+	if allowed['s'] && mode&fs.ModeSocket != 0 {
+		return true
+	}
+	if allowed['p'] && mode&fs.ModeNamedPipe != 0 {
+		return true
+	}
+	if allowed['x'] && fi != nil && !fi.IsDir() {
+		if runtime.GOOS == "windows" {
+			ext := strings.ToLower(filepath.Ext(name))
+			if ext == ".exe" || ext == ".bat" || ext == ".cmd" || ext == ".ps1" {
+				return true
+			}
+		} else if fi.Mode().Perm()&0o111 != 0 {
+			return true
+		}
+	}
+	if allowed['e'] && fi != nil {
+		if fi.IsDir() {
+			if f, err := os.Open(path); err == nil {
+				names, rerr := f.Readdirnames(1)
+				_ = f.Close()
+				if len(names) == 0 && (rerr == nil || rerr == io.EOF) {
+					return true
+				}
+			}
+		} else if fi.Mode().IsRegular() && fi.Size() == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// expandFdPlaceholders replaces fd command placeholders:
+// {} = path, {/} = basename, {//} = parent dir, {.} = path without ext, {/.} = basename without ext.
+func expandFdPlaceholders(tmpl []string, path string) []string {
+	base := filepath.Base(path)
+	dir := filepath.Dir(path)
+	ext := filepath.Ext(path)
+	noExt := strings.TrimSuffix(path, ext)
+	baseNoExt := strings.TrimSuffix(base, filepath.Ext(base))
+
+	hasPlaceholder := false
+	out := make([]string, len(tmpl))
+	for i, a := range tmpl {
+		r := a
+		if strings.Contains(r, "{") {
+			r = strings.ReplaceAll(r, "{/.}", baseNoExt)
+			r = strings.ReplaceAll(r, "{//}", dir)
+			r = strings.ReplaceAll(r, "{/}", base)
+			r = strings.ReplaceAll(r, "{.}", noExt)
+			r = strings.ReplaceAll(r, "{}", path)
+			if r != a {
+				hasPlaceholder = true
+			}
+		}
+		out[i] = r
+	}
+	if !hasPlaceholder {
+		out = append(out, path)
+	}
+	return out
+}
+
+func expandFdBatchPlaceholders(tmpl []string, paths []string) []string {
+	var out []string
+	hasPlaceholder := false
+	for _, a := range tmpl {
+		if strings.Contains(a, "{") {
+			hasPlaceholder = true
+			for _, p := range paths {
+				out = append(out, expandFdPlaceholders([]string{a}, p)[0])
+			}
+		} else {
+			out = append(out, a)
+		}
+	}
+	if !hasPlaceholder {
+		out = append(out, paths...)
+	}
+	return out
+}
+
+const fdHelpText = `gg --fd - modern fd-compatible file finder respecting .gitignore
+
+USAGE:
+  gg --fd [OPTIONS] [PATTERN] [PATH ...]
+
+OPTIONS:
+  -H, --hidden               Search hidden files and directories
+  -I, --no-ignore            Do not respect .(git|fd)ignore files
+      --no-ignore-vcs        Do not respect .gitignore files
+  -u, --unrestricted         Alias for --hidden --no-ignore
+  -i, --ignore-case          Case-insensitive search
+  -s, --case-sensitive       Case-sensitive search (default: smart-case)
+  -F, --fixed-strings        Treat pattern as a literal string
+  -g, --glob                 Glob-based search instead of regex
+  -p, --full-path            Match pattern against full path instead of filename
+  -t, --type=TYPE            Filter by type: f (file), d (dir), l (symlink), x (exec), e (empty), s, p
+  -e, --extension=EXT        Filter by file extension (repeatable)
+  -E, --exclude=GLOB         Exclude entries matching GLOB (repeatable)
+  -d, --max-depth=NUM        Set maximum search depth
+      --min-depth=NUM        Only show entries at least NUM levels deep
+      --exact-depth=NUM      Only show entries at exactly NUM levels deep
+  -S, --size=[+|-]N[UNIT]    Filter by file size (b, k, m, g, t, ki, mi, gi, ti)
+      --changed-within=TIME  Filter by modification time (e.g. 10min, 2h, 7d, 2026-01-01)
+      --changed-before=TIME  Filter by modification time before TIME
+  -L, --follow               Follow symbolic links
+      --one-file-system      Do not cross filesystem boundaries
+  -a, --absolute-path        Show absolute paths
+  -0, --print0               Separate results by NUL character
+  -c, --color=WHEN           Colorize output (auto, always, never)
+  -q, --quiet                Print nothing; exit 0 if at least one match is found
+  -1, --max-results=NUM      Limit number of search results
+  -x, --exec CMD [ARGS] [;]  Execute CMD for each match (supports {}, {/}, {//}, {.}, {/.})
+  -X, --exec-batch CMD [;]   Execute CMD once with all matches
+  -j, --threads=NUM          Number of worker threads
+  -V, --version              Print version information
+  -h, --help                 Display this help and exit
+`

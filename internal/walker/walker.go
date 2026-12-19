@@ -92,6 +92,11 @@ type dirJob struct {
 	hasRootDev  bool
 }
 
+// DeviceID returns the filesystem/volume device ID for path/fi, if supported on the current OS.
+func DeviceID(path string, fi os.FileInfo) (uint64, bool) {
+	return getDeviceID(path, fi)
+}
+
 // Walk traverses Config.Paths in parallel and invokes visit(workerID, diskPath, displayPath)
 // for each matching file. If visit returns false, traversal stops early (e.g. for -q).
 func Walk(cfg Config, visit func(workerID int, diskPath, displayPath string) bool) {

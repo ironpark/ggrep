@@ -12,5 +12,5 @@ func main() {
 	if os.Getenv("GOGC") == "" {
 		debug.SetGCPercent(400)
 	}
-	os.Exit(cli.Run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	os.Exit(cli.RunWithProgram(os.Args[0], os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
