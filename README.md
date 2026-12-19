@@ -42,7 +42,86 @@ Install into `$GOPATH/bin`:
 make install
 ```
 
-## Usage
+## Using as a Go Library
+
+Add `ggrep` to your Go 1.27+ project (build/run with `GOEXPERIMENT=simd`):
+
+```bash
+go get github.com/ironpark/ggrep
+```
+
+### Quick Search
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/ironpark/ggrep"
+)
+
+func main() {
+	ctx := context.Background()
+
+	// Parallel directory search respecting .gitignore, skipping hidden & binary files
+	matches, err := ggrep.Search(ctx, "TODO|FIXME", []string{"./src"},
+		ggrep.WithTypes("go"),
+		ggrep.WithContext(1),
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	for _, m := range matches {
+		fmt.Printf("%s:%d:%d: %s\n", m.Path, m.LineNumber, m.Column, m.Line)
+	}
+}
+```
+
+### Reusable Concurrent `Engine` & Streaming Callbacks
+
+```go
+// Compile once, reuse safely across goroutines
+eng, err := ggrep.Compile(`func [A-Za-z_]+\(`,
+	ggrep.WithIgnoreCase(),
+	ggrep.WithGlobs("*.go", "!*_test.go"),
+)
+if err != nil {
+	log.Fatal(err)
+}
+
+// Stream results with early termination (return false to stop)
+err = eng.SearchFunc(ctx, []string{"."}, func(m ggrep.Match) bool {
+	fmt.Printf("%s:%d: %s\n", m.Path, m.LineNumber, m.Line)
+	return true
+})
+
+// Fast in-memory SIMD/LazyDFA helpers
+found := eng.HasMatch(data)
+count := eng.Count(data)
+inMem := eng.SearchBytes(data)
+
+// Embedded ripgrep-compatible CLI
+exitCode := ggrep.RunCLI([]string{"-n", "pattern", "./src"}, os.Stdin, os.Stdout, os.Stderr)
+```
+
+### Searching Any `io/fs.FS` (`embed.FS`, `fstest.MapFS`, `zip.Reader`, `os.DirFS`)
+
+```go
+// Search directly over any io/fs.FS with full .gitignore, glob, and type filtering
+matches, err := ggrep.SearchFS(ctx, embeddedFS, "TODO|FIXME", nil,
+	ggrep.WithTypes("go"),
+	ggrep.WithSort("path", false),
+)
+
+// Or bind an fs.FS to a reusable Engine with WithFS
+eng, err := ggrep.Compile("needle", ggrep.WithFS(zipReader))
+matches, err = eng.Search(ctx)
+```
+
+## CLI Usage
 
 `ggrep` is a drop-in replacement for `rg`:
 

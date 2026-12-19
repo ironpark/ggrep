@@ -275,9 +275,9 @@ func ApplyTypeAdd(defs map[string][]string, spec string) error {
 	if !ok || name == "" || glob == "" {
 		return fmt.Errorf("invalid --type-add specification %q (expected NAME:GLOB)", spec)
 	}
-	if strings.HasPrefix(glob, "include:") {
-		included := strings.Split(strings.TrimPrefix(glob, "include:"), ",")
-		for _, inc := range included {
+	if after, ok0 := strings.CutPrefix(glob, "include:"); ok0 {
+		included := strings.SplitSeq(after, ",")
+		for inc := range included {
 			defs[name] = append(defs[name], defs[strings.TrimSpace(inc)]...)
 		}
 		return nil

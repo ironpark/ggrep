@@ -37,7 +37,7 @@ func TestIndexByte2And3(t *testing.T) {
 		if got := IndexByte3(buf, 'a', 'b', 'c'); got != -1 {
 			t.Fatalf("IndexByte3 size=%d: got %d", sz, got)
 		}
-		for pos := 0; pos < sz; pos++ {
+		for pos := range sz {
 			buf[pos] = 'b'
 			if got := IndexByte2(buf, 'a', 'b'); got != pos {
 				t.Fatalf("IndexByte2 size=%d pos=%d: got %d", sz, pos, got)
@@ -58,7 +58,7 @@ func TestLastIndexByte(t *testing.T) {
 		if got := LastIndexByte(buf, '\n'); got != -1 {
 			t.Fatalf("size=%d: expected -1, got %d", sz, got)
 		}
-		for pos := 0; pos < sz; pos++ {
+		for pos := range sz {
 			buf[pos] = '\n'
 			if got := LastIndexByte(buf, '\n'); got != pos {
 				t.Fatalf("size=%d pos=%d: got %d", sz, pos, got)

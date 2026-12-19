@@ -73,7 +73,7 @@ func pickRareBytes(needle []byte, caseInsensitive bool) (rare1Idx, rare2Idx int)
 	// Pick rare2 preferring a byte value different from rare1.
 	rare2Idx = -1
 	r2Rank := 1 << 30
-	for i := 0; i < len(needle); i++ {
+	for i := range needle {
 		if i == rare1Idx {
 			continue
 		}

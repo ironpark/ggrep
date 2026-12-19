@@ -2,6 +2,7 @@ package matcher
 
 import (
 	"regexp/syntax"
+	"slices"
 	"unicode"
 	"unicode/utf8"
 
@@ -26,11 +27,11 @@ type astAnalysis struct {
 	unicodeFoldLits []string // non-empty when pure Unicode case-folded literal(s)
 
 	// Otherwise, SIMD prefilter extracted from AST
-	prefKind      prefilterKind
-	prefLiteral   []byte
-	prefLiterals  [][]byte
-	prefFoldCI    bool
-	prefASCIISet  []byte
+	prefKind     prefilterKind
+	prefLiteral  []byte
+	prefLiterals [][]byte
+	prefFoldCI   bool
+	prefASCIISet []byte
 }
 
 func isASCIIBytes(b []byte) bool {
@@ -322,11 +323,8 @@ func expandFiniteLiterals(re *syntax.Regexp, maxCount int) ([][]byte, bool, bool
 			if ci {
 				anyCI = true
 			} else {
-				for _, p := range parts {
-					if hasASCIILetter(p) {
-						allCI = false
-						break
-					}
+				if slices.ContainsFunc(parts, hasASCIILetter) {
+					allCI = false
 				}
 			}
 			out = append(out, parts...)
@@ -379,10 +377,7 @@ func scoreLiteral(lit []byte, ci bool) int {
 		}
 	}
 	// Favor longer literals (up to 16 bytes) and rarer bytes.
-	l := len(lit)
-	if l > 16 {
-		l = 16
-	}
+	l := min(len(lit), 16)
 	return (260 - minFreq) + l*25
 }
 
@@ -521,7 +516,7 @@ func extractLeadingASCIISet(re *syntax.Regexp) ([]byte, bool) {
 		return nil, false
 	}
 	var out []byte
-	for b := 0; b < 128; b++ {
+	for b := range 128 {
 		if seen[b] {
 			out = append(out, byte(b))
 		}
@@ -615,10 +610,8 @@ func expandUnicodeFoldLiterals(re *syntax.Regexp, maxCount int) ([]string, bool)
 		}
 		if (re.Flags & syntax.FoldCase) == 0 {
 			// Still allow non-folded punctuation/spaces inside a folded concat
-			for _, r := range re.Rune {
-				if unicode.IsLetter(r) {
-					return nil, false
-				}
+			if slices.ContainsFunc(re.Rune, unicode.IsLetter) {
+				return nil, false
 			}
 		}
 		return []string{string(re.Rune)}, true
@@ -740,10 +733,7 @@ func extractUnicodeFoldPrefixes(re *syntax.Regexp, maxTotal int) ([][]byte, bool
 		if len(re.Sub) < 2 || len(re.Sub) > 16 {
 			return nil, false
 		}
-		perBranch := maxTotal / len(re.Sub)
-		if perBranch < 2 {
-			perBranch = 2
-		}
+		perBranch := max(maxTotal/len(re.Sub), 2)
 		var out [][]byte
 		for _, sub := range re.Sub {
 			lits, ok := extractUnicodeFoldPrefixes(sub, perBranch)
@@ -788,12 +778,7 @@ func requiresNonASCII(re *syntax.Regexp) bool {
 	case syntax.OpRepeat:
 		return re.Min >= 1 && len(re.Sub) == 1 && requiresNonASCII(re.Sub[0])
 	case syntax.OpConcat:
-		for _, sub := range re.Sub {
-			if requiresNonASCII(sub) {
-				return true
-			}
-		}
-		return false
+		return slices.ContainsFunc(re.Sub, requiresNonASCII)
 	case syntax.OpAlternate:
 		if len(re.Sub) == 0 {
 			return false

@@ -40,7 +40,7 @@ func IndexByte(haystack []byte, c byte) int {
 		return -1
 	}
 	if n < 16 {
-		for i := 0; i < n; i++ {
+		for i := range n {
 			if haystack[i] == c {
 				return i
 			}
@@ -108,7 +108,7 @@ func IndexByte2(haystack []byte, c1, c2 byte) int {
 		return -1
 	}
 	if n < 16 {
-		for i := 0; i < n; i++ {
+		for i := range n {
 			b := haystack[i]
 			if b == c1 || b == c2 {
 				return i
@@ -175,7 +175,7 @@ func IndexByte3(haystack []byte, c1, c2, c3 byte) int {
 		return -1
 	}
 	if n < 16 {
-		for i := 0; i < n; i++ {
+		for i := range n {
 			b := haystack[i]
 			if b == c1 || b == c2 || b == c3 {
 				return i
@@ -306,7 +306,7 @@ func CountByte(haystack []byte, c byte) int {
 	}
 	if n < 16 {
 		cnt := 0
-		for i := 0; i < n; i++ {
+		for i := range n {
 			if haystack[i] == c {
 				cnt++
 			}
@@ -323,10 +323,7 @@ func CountByte(haystack []byte, c byte) int {
 	// without uint8 lane overflow.
 	for i+64 <= n {
 		var acc0, acc1, acc2, acc3 archsimd.Uint8x16
-		limit := i + 255*64
-		if limit > n-63 {
-			limit = n - 63
-		}
+		limit := min(i+255*64, n-63)
 		for i < limit {
 			v0 := archsimd.LoadUint8x16Array((*[16]byte)(unsafe.Add(base, i)))
 			v1 := archsimd.LoadUint8x16Array((*[16]byte)(unsafe.Add(base, i+16)))
@@ -373,7 +370,7 @@ func IndexRange(haystack []byte, lo, hi byte) int {
 	}
 	span := hi - lo
 	if n < 16 {
-		for i := 0; i < n; i++ {
+		for i := range n {
 			if haystack[i]-lo <= span {
 				return i
 			}
@@ -439,7 +436,7 @@ func IndexNonASCII(haystack []byte) int {
 		return -1
 	}
 	if n < 16 {
-		for i := 0; i < n; i++ {
+		for i := range n {
 			if haystack[i] >= 0x80 {
 				return i
 			}
@@ -499,7 +496,7 @@ var asciiHiBitLUT = [16]byte{1, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0
 func indexASCIISetSIMD(haystack []byte, loLUT *[16]byte) int {
 	n := len(haystack)
 	if n < 16 {
-		for i := 0; i < n; i++ {
+		for i := range n {
 			b := haystack[i]
 			if b < 128 && (loLUT[b&0x0F]&(1<<(b>>4))) != 0 {
 				return i
@@ -564,10 +561,7 @@ func memmemSIMD(haystack, needle []byte, rare1Idx, rare2Idx int) int {
 		return IndexByte(haystack, needle[0])
 	}
 
-	maxRare := rare1Idx
-	if rare2Idx > maxRare {
-		maxRare = rare2Idx
-	}
+	maxRare := max(rare2Idx, rare1Idx)
 
 	end := hLen - nLen + 1
 	vR1 := archsimd.BroadcastUint8x16(needle[rare1Idx])
@@ -694,10 +688,7 @@ func memmemCaseFoldSIMD(haystack, needleLower []byte, rare1Idx, rare2Idx int) in
 	r1Letter := r1 >= 'a' && r1 <= 'z'
 	r2Letter := r2 >= 'a' && r2 <= 'z'
 
-	maxRare := rare1Idx
-	if rare2Idx > maxRare {
-		maxRare = rare2Idx
-	}
+	maxRare := max(rare2Idx, rare1Idx)
 
 	end := hLen - nLen + 1
 	vR1 := archsimd.BroadcastUint8x16(r1)
@@ -979,7 +970,7 @@ func (t *Teddy) find3SIMD(haystack []byte) (int, int) {
 func (t *Teddy) verifyVec16(haystack []byte, base int, cand archsimd.Uint8x16) (int, int) {
 	q := cand.ReshapeToUint64s()
 	if lo := q.GetElem(0); lo != 0 {
-		for off := 0; off < 8; off++ {
+		for off := range 8 {
 			bmask := byte(lo >> (off * 8))
 			if bmask != 0 {
 				if patLen := t.verifyBuckets(haystack, base+off, bmask); patLen >= 0 {
@@ -989,7 +980,7 @@ func (t *Teddy) verifyVec16(haystack []byte, base int, cand archsimd.Uint8x16) (
 		}
 	}
 	if hi := q.GetElem(1); hi != 0 {
-		for off := 0; off < 8; off++ {
+		for off := range 8 {
 			bmask := byte(hi >> (off * 8))
 			if bmask != 0 {
 				if patLen := t.verifyBuckets(haystack, base+8+off, bmask); patLen >= 0 {

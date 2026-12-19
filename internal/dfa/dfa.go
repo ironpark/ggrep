@@ -2,7 +2,7 @@ package dfa
 
 import (
 	"regexp/syntax"
-	"sort"
+	"slices"
 	"sync"
 	"unsafe"
 
@@ -75,7 +75,7 @@ func Compile(re *syntax.Regexp, lineTerm byte) (*LazyDFA, error) {
 
 	var rep [256]byte
 	var haveRep [256]bool
-	for b := 0; b < 256; b++ {
+	for b := range 256 {
 		c := nfa.classes.table[b]
 		if !haveRep[c] {
 			haveRep[c] = true
@@ -123,7 +123,7 @@ func (d *LazyDFA) computeStartClosure() []uint32 {
 			out = append(out, id)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	slices.Sort(out)
 	return out
 }
 

@@ -16,7 +16,7 @@ func bytesEqual(a, b []byte) bool {
 // equalFoldASCII compares a against bLower (where bLower already has ASCII letters lowercased).
 // Caller guarantees len(a) == len(bLower).
 func equalFoldASCII(a, bLower []byte) bool {
-	for i := 0; i < len(bLower); i++ {
+	for i := range bLower {
 		c := a[i]
 		if c >= 'A' && c <= 'Z' {
 			c |= 0x20

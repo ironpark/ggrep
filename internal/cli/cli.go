@@ -11,11 +11,11 @@ import (
 // Options holds all parsed ripgrep-compatible CLI flags and positional arguments.
 type Options struct {
 	// Patterns & Paths
-	Patterns    []string
+	Patterns     []string
 	PatternFiles []string
-	Paths       []string
-	InputFiles  []string
-	InputFiles0 []string
+	Paths        []string
+	InputFiles   []string
+	InputFiles0  []string
 	// StdinConsumed is set when -f - or --in - read stdin, so it must not
 	// also be searched when no path is given.
 	StdinConsumed bool
@@ -278,7 +278,7 @@ func ParseArgs(argv []string) (Options, error) {
 		if err != nil {
 			return opts, err
 		}
-		for _, p := range strings.Split(string(data), "\x00") {
+		for p := range strings.SplitSeq(string(data), "\x00") {
 			if p != "" {
 				opts.Paths = append(opts.Paths, p)
 			}
@@ -288,7 +288,8 @@ func ParseArgs(argv []string) (Options, error) {
 	return opts, nil
 }
 
-func boolPtr(b bool) *bool { return &b }
+//go:fix inline
+func boolPtr(b bool) *bool { return new(b) }
 
 func applyLongFlag(o *Options, name string, nextVal func() (string, error)) error {
 	switch name {
@@ -618,17 +619,17 @@ func applyLongFlag(o *Options, name string, nextVal func() (string, error)) erro
 		}
 		o.ColorSpecs = append(o.ColorSpecs, v)
 	case "column":
-		o.Column = boolPtr(true)
+		o.Column = new(true)
 	case "no-column":
-		o.Column = boolPtr(false)
+		o.Column = new(false)
 	case "heading":
-		o.Heading = boolPtr(true)
+		o.Heading = new(true)
 	case "no-heading":
-		o.Heading = boolPtr(false)
+		o.Heading = new(false)
 	case "line-number":
-		o.LineNumber = boolPtr(true)
+		o.LineNumber = new(true)
 	case "no-line-number":
-		o.LineNumber = boolPtr(false)
+		o.LineNumber = new(false)
 	case "max-columns":
 		v, err := nextVal()
 		if err != nil {
@@ -695,9 +696,9 @@ func applyLongFlag(o *Options, name string, nextVal func() (string, error)) erro
 	case "vimgrep":
 		o.Vimgrep = true
 	case "with-filename":
-		o.WithFilename = boolPtr(true)
+		o.WithFilename = new(true)
 	case "no-filename":
-		o.WithFilename = boolPtr(false)
+		o.WithFilename = new(false)
 	case "include-zero":
 		o.IncludeZero = true
 	case "line-buffered", "block-buffered":
@@ -867,9 +868,9 @@ func applyShortFlag(o *Options, ch byte, nextVal func() (string, error)) error {
 	case 'b':
 		o.ByteOffset = true
 	case 'n':
-		o.LineNumber = boolPtr(true)
+		o.LineNumber = new(true)
 	case 'N':
-		o.LineNumber = boolPtr(false)
+		o.LineNumber = new(false)
 	case 'M':
 		v, err := nextVal()
 		if err != nil {
@@ -895,9 +896,9 @@ func applyShortFlag(o *Options, ch byte, nextVal func() (string, error)) error {
 		}
 		o.Replace = &v
 	case 'H':
-		o.WithFilename = boolPtr(true)
+		o.WithFilename = new(true)
 	case 'I':
-		o.WithFilename = boolPtr(false)
+		o.WithFilename = new(false)
 	case 'c':
 		o.Count = true
 	case 'l':

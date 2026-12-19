@@ -35,17 +35,14 @@ type Teddy struct {
 func pickTeddyOffsets(patterns [][]byte, minLen, fpLen int, asciiCI bool) [3]int {
 	var offs [3]int
 	if minLen <= fpLen {
-		for i := 0; i < fpLen; i++ {
+		for i := range fpLen {
 			offs[i] = i
 		}
 		return offs
 	}
 
 	// Score every position 0..minLen-1 (cap scan window to first 16 bytes)
-	limit := minLen
-	if limit > 16 {
-		limit = 16
-	}
+	limit := min(minLen, 16)
 	type posScore struct {
 		pos   int
 		score int
@@ -72,13 +69,13 @@ func pickTeddyOffsets(patterns [][]byte, minLen, fpLen int, asciiCI bool) [3]int
 			commonSum += int(byteFreq[b])
 		}
 		// Higher score = more selective
-		sc := distinct*200 - (leadBytes*500)/len(patterns) - (commonSum/len(patterns))
+		sc := distinct*200 - (leadBytes*500)/len(patterns) - (commonSum / len(patterns))
 		scores[pos] = posScore{pos: pos, score: sc}
 	}
 
 	// Pick top fpLen positions (simple selection sort for tiny fpLen <= 3)
 	used := make([]bool, limit)
-	for k := 0; k < fpLen; k++ {
+	for k := range fpLen {
 		bestIdx := -1
 		bestSc := -1 << 30
 		for i := 0; i < limit; i++ {
@@ -95,7 +92,7 @@ func pickTeddyOffsets(patterns [][]byte, minLen, fpLen int, asciiCI bool) [3]int
 	}
 
 	// Sort selected offsets ascending for sequential memory access
-	for i := 0; i < fpLen; i++ {
+	for i := range fpLen {
 		for j := i + 1; j < fpLen; j++ {
 			if offs[j] < offs[i] {
 				offs[i], offs[j] = offs[j], offs[i]
@@ -122,10 +119,7 @@ func NewTeddy(patterns [][]byte, caseInsensitive bool) *Teddy {
 		}
 	}
 
-	fpLen := minLen
-	if fpLen > 3 {
-		fpLen = 3
-	}
+	fpLen := min(minLen, 3)
 
 	fpOff := pickTeddyOffsets(patterns, minLen, fpLen, caseInsensitive)
 	maxOff := 0
@@ -266,10 +260,7 @@ func NewTeddyUnicodeFold(patterns []string) *Teddy {
 		return nil
 	}
 
-	fpLen := minPrefixLen
-	if fpLen > 3 {
-		fpLen = 3
-	}
+	fpLen := min(minPrefixLen, 3)
 	fpOff := pickTeddyOffsets(allPrefixes, minPrefixLen, fpLen, false)
 	maxOff := 0
 	for i := 0; i < fpLen; i++ {

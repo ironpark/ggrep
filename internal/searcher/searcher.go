@@ -80,10 +80,7 @@ type Searcher struct {
 
 // New creates a Searcher with dedicated per-worker scratch buffers.
 func New(cfg Config) *Searcher {
-	n := cfg.Threads
-	if n < 1 {
-		n = 1
-	}
+	n := max(cfg.Threads, 1)
 	workers := make([]workerState, n)
 	for i := range workers {
 		workers[i].readBuf = make([]byte, mmapThreshold)
@@ -221,10 +218,7 @@ func (s *Searcher) SearchReader(r io.Reader, displayPath string) bool {
 		if !checkedBinary && total > 0 {
 			checkedBinary = true
 			if s.cfg.Binary == BinarySkip {
-				sniff := total
-				if sniff > binarySniff {
-					sniff = binarySniff
-				}
+				sniff := min(total, binarySniff)
 				if simdsearch.ContainsZeroByte(buf[:sniff]) {
 					return true
 				}
@@ -309,10 +303,7 @@ func (s *Searcher) searchBuffer(w *workerState, data []byte, displayPath string)
 	// Binary check via SIMD ContainsZeroByte on first 8KB
 	isBinary := false
 	if s.cfg.Binary != BinaryText {
-		sniffLen := len(data)
-		if sniffLen > binarySniff {
-			sniffLen = binarySniff
-		}
+		sniffLen := min(len(data), binarySniff)
 		if simdsearch.ContainsZeroByte(data[:sniffLen]) {
 			if s.cfg.Binary == BinarySkip {
 				return true
@@ -802,10 +793,7 @@ func (s *Searcher) searchWithContext(w *workerState, data []byte, displayPath st
 		}
 
 		// Compute before-context start position (up to BeforeContext lines before ls, not overlapping lastEmittedEnd)
-		minBefore := 0
-		if lastEmittedEnd > 0 {
-			minBefore = lastEmittedEnd
-		}
+		minBefore := max(lastEmittedEnd, 0)
 		beforeStart := ls
 		if s.cfg.BeforeContext > 0 && ls > minBefore {
 			cur := ls
@@ -1016,14 +1004,8 @@ func (s *Searcher) searchMultiline(w *workerState, data []byte, displayPath stri
 				cle := findLineEnd(data, cur, lt)
 				var spans [][2]int
 				// Compute overlap of [ms, me] with [cur, cle]
-				ovS := ms
-				if ovS < cur {
-					ovS = cur
-				}
-				ovE := me
-				if ovE > cle {
-					ovE = cle
-				}
+				ovS := max(ms, cur)
+				ovE := min(me, cle)
 				if ovS < ovE {
 					spans = [][2]int{{ovS - cur, ovE - cur}}
 				}

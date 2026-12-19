@@ -10,6 +10,45 @@ import (
 	"os"
 )
 
+// WithFileBytes opens diskPath and passes its contents to fn.
+func WithFileBytes(diskPath string, _ bool, maxBytes int64, searchZip bool, scratch *[]byte, fn func(data []byte) bool) (bool, error) {
+	f, err := os.Open(diskPath)
+	if err != nil {
+		return true, err
+	}
+	defer f.Close()
+
+	fi, err := f.Stat()
+	if err != nil || fi.IsDir() {
+		return true, err
+	}
+	if fi.Size() == 0 {
+		return fn(nil), nil
+	}
+
+	var r io.Reader = f
+	if searchZip {
+		var magic [3]byte
+		n, _ := f.ReadAt(magic[:], 0)
+		if n >= 2 && magic[0] == 0x1f && magic[1] == 0x8b {
+			if gz, gerr := gzip.NewReader(f); gerr == nil {
+				defer gz.Close()
+				r = gz
+			}
+		} else if n >= 3 && magic[0] == 'B' && magic[1] == 'Z' && magic[2] == 'h' {
+			r = bzip2.NewReader(f)
+		}
+	}
+	if maxBytes > 0 {
+		r = io.LimitReader(r, maxBytes)
+	}
+	data, rerr := io.ReadAll(r)
+	if rerr != nil {
+		return true, rerr
+	}
+	return fn(data), nil
+}
+
 func (s *Searcher) searchFilePlatform(w *workerState, diskPath, displayPath string) bool {
 	f, err := os.Open(diskPath)
 	if err != nil {

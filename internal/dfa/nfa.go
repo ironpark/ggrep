@@ -3,6 +3,7 @@ package dfa
 import (
 	"errors"
 	"regexp/syntax"
+	"slices"
 	"unicode"
 	"unicode/utf8"
 )
@@ -35,12 +36,12 @@ type nfaInst struct {
 }
 
 type byteNFA struct {
-	insts       []nfaInst
-	start       uint32
-	anchored    bool // true if pattern starts with ^ (BeginLine / BeginText)
-	hasEndLine  bool // true if pattern uses $ (EndLine / EndText)
-	lineTerm    byte
-	classes     ByteClasses
+	insts      []nfaInst
+	start      uint32
+	anchored   bool // true if pattern starts with ^ (BeginLine / BeginText)
+	hasEndLine bool // true if pattern uses $ (EndLine / EndText)
+	lineTerm   byte
+	classes    ByteClasses
 }
 
 // ByteClasses maps each of the 256 byte values to a compact equivalence class ID [0..numClasses-1].
@@ -202,8 +203,8 @@ func (b *nfaBuilder) compile(re *syntax.Regexp, next uint32) (uint32, error) {
 	case syntax.OpLiteral:
 		cur := next
 		ci := (re.Flags & syntax.FoldCase) != 0
-		for i := len(re.Rune) - 1; i >= 0; i-- {
-			r := re.Rune[i]
+		for _, r := range slices.Backward(re.Rune) {
+
 			if ci {
 				folds := simpleFolds(r)
 				if len(folds) > 1 {
@@ -249,9 +250,9 @@ func (b *nfaBuilder) compile(re *syntax.Regexp, next uint32) (uint32, error) {
 
 	case syntax.OpConcat:
 		cur := next
-		for i := len(re.Sub) - 1; i >= 0; i-- {
+		for _, v := range slices.Backward(re.Sub) {
 			var err error
-			cur, err = b.compile(re.Sub[i], cur)
+			cur, err = b.compile(v, cur)
 			if err != nil {
 				return 0, err
 			}
@@ -547,7 +548,7 @@ func computeByteClasses(insts []nfaInst, lineTerm byte) ByteClasses {
 
 	var bc ByteClasses
 	cls := 0
-	for b := 0; b < 256; b++ {
+	for b := range 256 {
 		bc.table[b] = uint8(cls)
 		if boundary[b] {
 			cls++

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -17,30 +18,30 @@ import (
 
 // Config controls directory traversal and file filtering.
 type Config struct {
-	Paths                  []string
-	Threads                int
-	Hidden                 bool
-	FollowSymlinks         bool
-	MaxDepth               int // 0 means unlimited
-	MaxFilesize            int64
-	OneFileSystem          bool
-	NoIgnore               bool
-	NoIgnoreDot            bool
-	NoIgnoreVCS            bool
-	NoIgnoreParent         bool
-	NoIgnoreGlobal         bool
-	NoIgnoreExclude        bool
-	NoIgnoreFiles          bool
-	NoRequireGit           bool
-	IgnoreFileCaseInsens   bool
-	ExtraIgnoreFiles       []string
-	GlobFilter             *ignore.CLIGlobFilter
-	TypeFilter             *types.Matcher
-	SortBy                 string // "", "path", "modified", "accessed", "created"
-	SortReverse            bool
-	NoMessages             bool
-	PathSeparator          string
-	ErrWriter              io.Writer
+	Paths                []string
+	Threads              int
+	Hidden               bool
+	FollowSymlinks       bool
+	MaxDepth             int // 0 means unlimited
+	MaxFilesize          int64
+	OneFileSystem        bool
+	NoIgnore             bool
+	NoIgnoreDot          bool
+	NoIgnoreVCS          bool
+	NoIgnoreParent       bool
+	NoIgnoreGlobal       bool
+	NoIgnoreExclude      bool
+	NoIgnoreFiles        bool
+	NoRequireGit         bool
+	IgnoreFileCaseInsens bool
+	ExtraIgnoreFiles     []string
+	GlobFilter           *ignore.CLIGlobFilter
+	TypeFilter           *types.Matcher
+	SortBy               string // "", "path", "modified", "accessed", "created"
+	SortReverse          bool
+	NoMessages           bool
+	PathSeparator        string
+	ErrWriter            io.Writer
 }
 
 type dirJob struct {
@@ -513,8 +514,8 @@ func buildParentScope(startDir string, base *ignore.Scope, cfg Config) (*ignore.
 
 	// Apply ancestors from outermost to innermost so closer parent rules override outer rules.
 	scope := base
-	for i := len(ancestors) - 1; i >= 0; i-- {
-		dir := ancestors[i]
+	for _, dir := range slices.Backward(ancestors) {
+
 		var rules []ignore.Rule
 		if inGit && !cfg.NoIgnoreVCS && !cfg.NoIgnoreExclude {
 			if r, err := ignore.ParseFile(filepath.Join(dir, ".git", "info", "exclude"), cfg.IgnoreFileCaseInsens); err == nil {

@@ -43,7 +43,7 @@ func NewAhoCorasick(patterns [][]byte, caseInsensitive bool) *AhoCorasick {
 	// Build failure links via BFS and complete DFA transitions.
 	fail := make([]int32, len(ac.next))
 	queue := make([]int32, 0, len(ac.next))
-	for c := 0; c < 256; c++ {
+	for c := range 256 {
 		if nxt := ac.next[0][c]; nxt != 0 {
 			queue = append(queue, nxt)
 		}
@@ -55,7 +55,7 @@ func NewAhoCorasick(patterns [][]byte, caseInsensitive bool) *AhoCorasick {
 		if ac.matchLen[u] == 0 && ac.matchLen[f] != 0 {
 			ac.matchLen[u] = ac.matchLen[f]
 		}
-		for c := 0; c < 256; c++ {
+		for c := range 256 {
 			v := ac.next[u][c]
 			if v != 0 {
 				fail[v] = ac.next[f][c]

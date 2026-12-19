@@ -56,10 +56,7 @@ func (s *Searcher) canSearchParallel(data []byte) bool {
 // splitLines cuts data into roughly equal chunks that each end just after a line
 // terminator (or at the end of data), so every chunk starts at a line start.
 func splitLines(data []byte, lt byte, workers int) [][2]int {
-	target := len(data) / (workers * chunksPerWorker)
-	if target < parallelMinChunk {
-		target = parallelMinChunk
-	}
+	target := max(len(data)/(workers*chunksPerWorker), parallelMinChunk)
 	chunks := make([][2]int, 0, len(data)/target+1)
 	start := 0
 	for start < len(data) {

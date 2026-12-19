@@ -67,7 +67,7 @@ func dfaLines(d *LazyDFA, re *regexp.Regexp, buf []byte) []string {
 
 func wantLines(re *regexp.Regexp, buf []byte) []string {
 	var out []string
-	for _, line := range bytes.Split(buf, []byte{'\n'}) {
+	for line := range bytes.SplitSeq(buf, []byte{'\n'}) {
 		if re.Match(line) {
 			out = append(out, string(line))
 		}

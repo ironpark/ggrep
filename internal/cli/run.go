@@ -63,12 +63,10 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	threads := opts.Threads
 	if threads <= 0 {
-		threads = runtime.GOMAXPROCS(0)
-		// Cap default thread count to 12 (matching ripgrep) to avoid OS VFS lock contention
-		// on high-core-count machines; users can still override with -j/--threads.
-		if threads > 12 {
-			threads = 12
-		}
+		threads = min(
+			// Cap default thread count to 12 (matching ripgrep) to avoid OS VFS lock contention
+			// on high-core-count machines; users can still override with -j/--threads.
+			runtime.GOMAXPROCS(0), 12)
 	}
 
 	// Wrap stdout in a large buffered writer for high throughput, flushed before exit.

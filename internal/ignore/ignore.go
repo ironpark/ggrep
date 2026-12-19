@@ -2,6 +2,8 @@ package ignore
 
 import (
 	"bufio"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -354,22 +356,36 @@ func computeRel(baseDir, fullPath string) string {
 	return rel
 }
 
-// ParseFile loads all rules from an ignore file (such as .gitignore, .ignore, .rgignore).
+// ParseReader loads all gitignore-style rules from r.
+func ParseReader(r io.Reader, caseInsensitive bool) ([]Rule, error) {
+	var rules []Rule
+	sc := bufio.NewScanner(r)
+	for sc.Scan() {
+		if rule, ok := ParseRule(sc.Text(), caseInsensitive); ok {
+			rules = append(rules, rule)
+		}
+	}
+	return rules, sc.Err()
+}
+
+// ParseFile loads all rules from an ignore file on disk (such as .gitignore, .ignore, .rgignore).
 func ParseFile(path string, caseInsensitive bool) ([]Rule, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	return ParseReader(f, caseInsensitive)
+}
 
-	var rules []Rule
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		if r, ok := ParseRule(sc.Text(), caseInsensitive); ok {
-			rules = append(rules, r)
-		}
+// ParseFSFile loads all rules from an ignore file inside an io/fs.FS.
+func ParseFSFile(fsys fs.FS, name string, caseInsensitive bool) ([]Rule, error) {
+	f, err := fsys.Open(name)
+	if err != nil {
+		return nil, err
 	}
-	return rules, sc.Err()
+	defer f.Close()
+	return ParseReader(f, caseInsensitive)
 }
 
 // CLIGlobFilter evaluates ripgrep's -g / --glob / --iglob / -G / --glob-not overrides.

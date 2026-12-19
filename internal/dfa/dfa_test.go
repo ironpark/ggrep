@@ -71,7 +71,7 @@ func TestLazyDFAAccuracy(t *testing.T) {
 
 			// Collect lines matched by stdlib regexp
 			var wantLines []string
-			for _, line := range bytes.Split(corpus, []byte{'\n'}) {
+			for line := range bytes.SplitSeq(corpus, []byte{'\n'}) {
 				if re.Match(line) {
 					wantLines = append(wantLines, string(line))
 				}
