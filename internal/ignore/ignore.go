@@ -2,10 +2,12 @@ package ignore
 
 import (
 	"bufio"
+	"cmp"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -362,6 +364,7 @@ func (s *Scope) compile() {
 	if len(s.Rules) == 0 {
 		return
 	}
+	spilled := false
 	for i, r := range s.Rules {
 		if r.Anchored {
 			s.hasAnchored = true
@@ -380,6 +383,7 @@ func (s *Scope) compile() {
 					s.slowRules = append(s.slowRules, indexedRule{idx: prev.idx, rule: s.Rules[prev.idx]})
 					delete(s.exactMap, r.literal)
 					s.slowRules = append(s.slowRules, indexedRule{idx: i, rule: r})
+					spilled = true
 				} else {
 					s.exactMap[r.literal] = fastRuleEntry{idx: i, negated: r.Negated, dirOnly: r.DirOnly}
 				}
@@ -393,6 +397,7 @@ func (s *Scope) compile() {
 					s.slowRules = append(s.slowRules, indexedRule{idx: prev.idx, rule: s.Rules[prev.idx]})
 					delete(s.extMap, r.literal)
 					s.slowRules = append(s.slowRules, indexedRule{idx: i, rule: r})
+					spilled = true
 				} else {
 					s.extMap[r.literal] = fastRuleEntry{idx: i, negated: r.Negated, dirOnly: r.DirOnly}
 				}
@@ -400,6 +405,11 @@ func (s *Scope) compile() {
 			}
 		}
 		s.slowRules = append(s.slowRules, indexedRule{idx: i, rule: r})
+	}
+	if spilled {
+		slices.SortFunc(s.slowRules, func(a, b indexedRule) int {
+			return cmp.Compare(a.idx, b.idx)
+		})
 	}
 }
 
