@@ -374,7 +374,7 @@ func (e *Engine) SearchFunc(ctx context.Context, paths []string, fn func(Match) 
 		}
 
 		var fileMatches []Match
-		_, _ = searcher.WithFileBytes(diskPath, e.opts.useMmap, e.opts.maxBytes, e.opts.searchZip, &scratches[workerID], func(data []byte) bool {
+		_, readErr := searcher.WithFileBytes(diskPath, e.opts.useMmap, e.opts.maxBytes, e.opts.searchZip, &scratches[workerID], func(data []byte) bool {
 			if len(data) == 0 {
 				return true
 			}
@@ -393,6 +393,12 @@ func (e *Engine) SearchFunc(ctx context.Context, paths []string, fn func(Match) 
 			})
 			return true
 		})
+
+		if readErr != nil && e.opts.errHandler != nil {
+			emitMu.Lock()
+			e.opts.errHandler(displayPath, readErr)
+			emitMu.Unlock()
+		}
 
 		if len(fileMatches) == 0 {
 			return !stopped.Load() && ctx.Err() == nil
@@ -476,6 +482,7 @@ func (e *Engine) SearchReader(ctx context.Context, r io.Reader) ([]Match, error)
 }
 
 // SearchReaderFunc searches an io.Reader and invokes fn for each Match.
+// For single-line searches without context lines, streams in line-aligned chunks with bounded memory.
 func (e *Engine) SearchReaderFunc(ctx context.Context, r io.Reader, fn func(Match) bool) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -483,24 +490,121 @@ func (e *Engine) SearchReaderFunc(ctx context.Context, r io.Reader, fn func(Matc
 	if e.opts.maxBytes > 0 {
 		r = io.LimitReader(r, e.opts.maxBytes)
 	}
-	data, err := io.ReadAll(r)
-	if err != nil {
-		return err
-	}
-	if ctx.Err() != nil {
+
+	// Multiline or context modes require buffering the stream.
+	if e.matcher.IsMultiline() || e.opts.beforeContext > 0 || e.opts.afterContext > 0 {
+		data, err := io.ReadAll(r)
+		if err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		e.scanBuffer(data, "", func(m Match) bool {
+			if ctx.Err() != nil {
+				return false
+			}
+			return fn(m)
+		})
 		return ctx.Err()
 	}
-	e.scanBuffer(data, "", func(m Match) bool {
+
+	// Stream in 256KB line-aligned chunks so multi-GB readers use O(1) memory.
+	const chunkSize = 256 * 1024
+	buf := make([]byte, chunkSize)
+	lt := e.matcher.LineTerm()
+	carry := 0
+	lineNum := 1
+	absOffset := int64(0)
+	matchedTotal := 0
+	checkedBinary := false
+
+	for {
 		if ctx.Err() != nil {
-			return false
+			return ctx.Err()
 		}
-		return fn(m)
-	})
+		if carry == len(buf) {
+			nb := make([]byte, len(buf)*2)
+			copy(nb, buf)
+			buf = nb
+		}
+		n, rerr := r.Read(buf[carry:])
+		total := carry + n
+		if total == 0 && rerr != nil {
+			if rerr == io.EOF {
+				break
+			}
+			return rerr
+		}
+
+		if !checkedBinary && total > 0 {
+			checkedBinary = true
+			if !e.opts.binaryText {
+				sniff := min(total, binarySniffLen)
+				if simdsearch.ContainsZeroByte(buf[:sniff]) {
+					return ctx.Err()
+				}
+			}
+		}
+
+		processEnd := total
+		if rerr == nil {
+			lastNL := simdsearch.LastIndexByte(buf[:total], lt)
+			if lastNL >= 0 {
+				processEnd = lastNL + 1
+			} else {
+				carry = total
+				continue
+			}
+		}
+
+		chunk := buf[:processEnd]
+		stopped := false
+		remMax := 0
+		if e.opts.maxCount > 0 {
+			remMax = e.opts.maxCount - matchedTotal
+			if remMax <= 0 {
+				break
+			}
+		}
+		e.scanBufferOffset(chunk, "", lineNum, absOffset, remMax, func(m Match) bool {
+			if ctx.Err() != nil {
+				stopped = true
+				return false
+			}
+			matchedTotal++
+			if !fn(m) {
+				stopped = true
+				return false
+			}
+			return true
+		})
+		if stopped || (e.opts.maxCount > 0 && matchedTotal >= e.opts.maxCount) {
+			break
+		}
+
+		lineNum += simdsearch.CountByte(chunk, lt)
+		absOffset += int64(processEnd)
+		carry = total - processEnd
+		if carry > 0 {
+			copy(buf[:carry], buf[processEnd:total])
+		}
+		if rerr != nil {
+			if rerr == io.EOF {
+				break
+			}
+			return rerr
+		}
+	}
 	return ctx.Err()
 }
 
 // scanBuffer scans data and emits Match structs to fn.
 func (e *Engine) scanBuffer(data []byte, path string, fn func(Match) bool) bool {
+	return e.scanBufferOffset(data, path, 1, 0, e.opts.maxCount, fn)
+}
+
+func (e *Engine) scanBufferOffset(data []byte, path string, startLineNum int, baseOffset int64, maxCount int, fn func(Match) bool) bool {
 	if len(data) == 0 {
 		return true
 	}
@@ -512,10 +616,10 @@ func (e *Engine) scanBuffer(data []byte, path string, fn func(Match) bool) bool 
 	}
 
 	if e.opts.invertMatch {
-		return e.scanInverted(data, path, fn)
+		return e.scanInvertedOffset(data, path, startLineNum, baseOffset, maxCount, fn)
 	}
 
-	lineNum := 1
+	lineNum := startLineNum
 	lastCounted := 0
 	pos := 0
 	matched := 0
@@ -544,7 +648,7 @@ func (e *Engine) scanBuffer(data []byte, path string, fn func(Match) bool) bool 
 			Path:       path,
 			LineNumber: lineNum,
 			Column:     col,
-			ByteOffset: int64(ls),
+			ByteOffset: baseOffset + int64(ls),
 			Line:       string(lineBytes),
 			Submatches: spans,
 		}
@@ -559,7 +663,7 @@ func (e *Engine) scanBuffer(data []byte, path string, fn func(Match) bool) bool 
 			return false
 		}
 		matched++
-		if e.opts.maxCount > 0 && matched >= e.opts.maxCount {
+		if maxCount > 0 && matched >= maxCount {
 			break
 		}
 		if le < len(data) {
@@ -571,11 +675,11 @@ func (e *Engine) scanBuffer(data []byte, path string, fn func(Match) bool) bool 
 	return true
 }
 
-func (e *Engine) scanInverted(data []byte, path string, fn func(Match) bool) bool {
+func (e *Engine) scanInvertedOffset(data []byte, path string, startLineNum int, baseOffset int64, maxCount int, fn func(Match) bool) bool {
 	m := e.matcher
 	lt := m.LineTerm()
 	pos := 0
-	lineNum := 1
+	lineNum := startLineNum
 	matched := 0
 
 	for pos < len(data) {
@@ -590,7 +694,7 @@ func (e *Engine) scanInverted(data []byte, path string, fn func(Match) bool) boo
 			res := Match{
 				Path:       path,
 				LineNumber: lineNum,
-				ByteOffset: int64(cur),
+				ByteOffset: baseOffset + int64(cur),
 				Line:       string(data[cur:cle]),
 			}
 			if e.opts.beforeContext > 0 {
@@ -603,7 +707,7 @@ func (e *Engine) scanInverted(data []byte, path string, fn func(Match) bool) boo
 				return false
 			}
 			matched++
-			if e.opts.maxCount > 0 && matched >= e.opts.maxCount {
+			if maxCount > 0 && matched >= maxCount {
 				return true
 			}
 			lineNum++

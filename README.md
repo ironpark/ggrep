@@ -26,7 +26,9 @@
 
 ## Requirements
 
-- **Go 1.27+** with `GOEXPERIMENT=simd`
+- **Go 1.27+**
+  - Builds cleanly out-of-the-box with standard `go build` / `go get` (pure-Go fallback).
+  - Build with **`GOEXPERIMENT=simd`** to unlock hardware **ARM64 NEON** / **AMD64 AVX2** SIMD acceleration.
 
 ## Build & Install
 
@@ -39,7 +41,7 @@ GOEXPERIMENT=simd go build -ldflags="-s -w" -o ggrep ./cmd/ggrep
 Install into `$GOPATH/bin`:
 
 ```bash
-make install
+GOEXPERIMENT=simd go install github.com/ironpark/ggrep/cmd/ggrep@latest
 ```
 
 ## Using as a Go Library
@@ -147,6 +149,13 @@ ggrep -c "sync.Mutex"
 ggrep --json "pattern" file.go
 ggrep --debug "func [A-Za-z_]+\("
 ```
+
+### `ripgrep` Compatibility Notes
+
+`ggrep` aims for drop-in parity with `rg` on everyday search, filtering, and output workflows (verified by 38 automated byte-for-byte parity tests against `rg 16.0.0`). Known non-goals / unsupported flags:
+
+- `-P` / `--pcre2`: accepted for CLI compatibility, but `ggrep` uses its linear-time SIMD + Lazy DFA + Go RE2 engine (PCRE2 lookarounds and backreferences are not supported).
+- `-E` / `--encoding`, `--pre`, `--hyperlink-format`, `--generate`: currently accepted as no-ops or not yet implemented.
 
 ## Testing & Official `ripgrep` Benchsuite
 

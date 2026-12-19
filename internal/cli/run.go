@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"sync"
 
 	"github.com/ironpark/ggrep/internal/ignore"
@@ -17,7 +18,19 @@ import (
 	"github.com/ironpark/ggrep/internal/walker"
 )
 
-const Version = "0.1.0"
+// Version is set at build time via -ldflags="-X github.com/ironpark/ggrep/internal/cli.Version=...".
+// When unset ("dev"), resolvedVersion falls back to Go module build info (e.g. go install ...@v0.1.0).
+var Version = "dev"
+
+func resolvedVersion() string {
+	if Version != "" && Version != "dev" {
+		return Version
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return Version
+}
 
 // Run executes ggrep with the given arguments and streams, returning a ripgrep-compatible exit code:
 // 0 = match found (or info command succeeded), 1 = no match found, 2 = error.
@@ -33,7 +46,7 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if opts.ShowVer {
-		fmt.Fprintf(stdout, "ggrep %s (%s, Go %s, GOEXPERIMENT=simd)\n", Version, simdsearch.SIMDBackend, runtime.Version())
+		fmt.Fprintf(stdout, "ggrep %s (%s, Go %s)\n", resolvedVersion(), simdsearch.SIMDBackend, runtime.Version())
 		return 0
 	}
 

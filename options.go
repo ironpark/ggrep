@@ -59,6 +59,7 @@ type options struct {
 	sortBy               string
 	sortReverse          bool
 	unrestricted         int
+	errHandler           func(path string, err error)
 }
 
 func defaultOptions() options {
@@ -332,4 +333,11 @@ func WithSort(by string, reverse bool) Option {
 // as the default filesystem for Search, SearchFunc, SearchFile, Walk, and Files calls.
 func WithFS(fsys fs.FS) Option {
 	return func(o *options) { o.fsys = fsys }
+}
+
+// WithErrorHandler registers a callback invoked whenever a file or directory cannot be read
+// during Search, SearchFunc, SearchFS, or SearchFSFunc. Calls are serialized so fn does not
+// need external synchronization.
+func WithErrorHandler(fn func(path string, err error)) Option {
+	return func(o *options) { o.errHandler = fn }
 }

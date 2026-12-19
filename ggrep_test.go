@@ -193,3 +193,53 @@ func TestRunCLI(t *testing.T) {
 		t.Fatalf("RunCLI code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 }
+
+func TestStreamingSearchReaderAndErrorHandler(t *testing.T) {
+	// Build a >600KB multi-chunk stream crossing the 256KB streaming chunk boundary
+	line := strings.Repeat("a", 99) + "\n" // 100 bytes per line
+	var sb strings.Builder
+	for i := 1; i <= 6500; i++ {
+		if i == 10 || i == 2561 || i == 6499 {
+			sb.WriteString("TARGET_LINE_HERE\n")
+		} else {
+			sb.WriteString(line)
+		}
+	}
+	data := []byte(sb.String())
+
+	eng, err := ggrep.Compile("TARGET_LINE_HERE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := eng.SearchBytes(data)
+	got, err := eng.SearchReader(context.Background(), bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(want) || len(got) != 3 {
+		t.Fatalf("streaming SearchReader count got=%d want=%d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i].LineNumber != want[i].LineNumber || got[i].ByteOffset != want[i].ByteOffset || got[i].Line != want[i].Line {
+			t.Fatalf("streaming SearchReader[%d] mismatch:\ngot =%+v\nwant=%+v", i, got[i], want[i])
+		}
+	}
+
+	// WithErrorHandler on an unreadable file
+	dir := t.TempDir()
+	unreadable := filepath.Join(dir, "secret.txt")
+	if err := os.WriteFile(unreadable, []byte("needle\n"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(unreadable, 0o644)
+
+	if os.Geteuid() != 0 { // skip chmod 000 check if running as root
+		var gotErrs []string
+		_, _ = ggrep.Search(context.Background(), "needle", []string{dir}, ggrep.WithErrorHandler(func(path string, err error) {
+			gotErrs = append(gotErrs, path)
+		}))
+		if len(gotErrs) != 1 {
+			t.Fatalf("expected 1 error callback for unreadable file, got %v", gotErrs)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 GOEXPERIMENT ?= simd
 BINARY ?= ggrep
-LDFLAGS ?= -s -w
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+LDFLAGS ?= -s -w -X github.com/ironpark/ggrep/internal/cli.Version=$(VERSION)
 
 .PHONY: build test bench install clean check-amd64 benchsuite-download benchsuite-linux benchsuite-subtitles benchsuite-all
 

@@ -46,11 +46,16 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      - name: Test with race detector (unit, rg parity, fs.FS, homun PBT)
+      - name: Test with race detector (GOEXPERIMENT=simd: unit, rg parity, fs.FS, homun PBT)
         env:
           HOMUN_STATS: '1'
           HOMUN_CORPUS_STRICT: '1'
         run: go test -count=1 -race -v ./...
+
+      - name: Test pure-Go fallback (without GOEXPERIMENT=simd)
+        env:
+          GOEXPERIMENT: ''
+        run: go test -count=1 ./...
 
       - name: Build CLI & smoke test
         run: |

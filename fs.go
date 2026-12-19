@@ -115,7 +115,15 @@ func (e *Engine) SearchFSFunc(ctx context.Context, fsys fs.FS, paths []string, f
 		}
 
 		data, err := readFSFileBytes(fsys, fsPath, e.opts.maxBytes, e.opts.searchZip)
-		if err != nil || len(data) == 0 {
+		if err != nil {
+			if e.opts.errHandler != nil {
+				emitMu.Lock()
+				e.opts.errHandler(displayPath, err)
+				emitMu.Unlock()
+			}
+			return !stopped.Load() && ctx.Err() == nil
+		}
+		if len(data) == 0 {
 			return !stopped.Load() && ctx.Err() == nil
 		}
 
