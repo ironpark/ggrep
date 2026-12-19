@@ -1,4 +1,4 @@
-//go:build !darwin && !linux
+//go:build !darwin && !linux && !windows
 
 package walker
 
@@ -16,6 +16,7 @@ type rawDirent struct {
 	nameOff int
 	nameLen int
 	kind    uint8
+	hidden  bool
 }
 
 // readDirRaw portable fallback using os.Open + ReadDir(-1).

@@ -7,7 +7,7 @@ import (
 	"syscall"
 )
 
-func getDeviceID(fi os.FileInfo) (uint64, bool) {
+func getDeviceID(_ string, fi os.FileInfo) (uint64, bool) {
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
 		return uint64(st.Dev), true
 	}

@@ -1001,11 +1001,20 @@ func (m *Matcher) ReplaceLine(line []byte) []byte {
 	if !m.hasReplace {
 		return line
 	}
+	trimmed := m.trimLineForMatch(line)
+	hasCR := len(trimmed) < len(line)
 	if m.re != nil {
-		return m.re.ReplaceAll(line, []byte(m.replaceStr))
+		replaced := m.re.ReplaceAll(trimmed, []byte(m.replaceStr))
+		if !hasCR {
+			return replaced
+		}
+		out := make([]byte, len(replaced)+1)
+		copy(out, replaced)
+		out[len(replaced)] = '\r'
+		return out
 	}
 	// Pure literal/Teddy/AC replacement without capture groups
-	spans := m.FindAllLineMatches(line, nil)
+	spans := m.FindAllLineMatches(trimmed, nil)
 	if len(spans) == 0 {
 		return line
 	}
@@ -1014,11 +1023,14 @@ func (m *Matcher) ReplaceLine(line []byte) []byte {
 	out.Grow(len(line))
 	prev := 0
 	for _, sp := range spans {
-		out.Write(line[prev:sp[0]])
+		out.Write(trimmed[prev:sp[0]])
 		out.Write(rep)
 		prev = sp[1]
 	}
-	out.Write(line[prev:])
+	out.Write(trimmed[prev:])
+	if hasCR {
+		out.WriteByte('\r')
+	}
 	return out.Bytes()
 }
 

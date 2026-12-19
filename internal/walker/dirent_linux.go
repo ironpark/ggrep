@@ -19,6 +19,7 @@ type rawDirent struct {
 	nameOff int
 	nameLen int
 	kind    uint8
+	hidden  bool
 }
 
 // readDirRaw reads all directory entries from diskPath using raw syscall.Getdents

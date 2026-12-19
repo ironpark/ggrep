@@ -16,6 +16,7 @@ type rawDirent struct {
 	nameOff int
 	nameLen int
 	kind    uint8
+	hidden  bool
 }
 
 // On Darwin, syscall.Getdirentries is emulated in Go stdlib via Seek + openat(".") + fdopendir + closedir

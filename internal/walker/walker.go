@@ -263,7 +263,7 @@ func WalkFast(cfg Config, visit func(workerID int, ent *FileEntry) bool) {
 		var rootDev uint64
 		var hasRootDev bool
 		if cfg.OneFileSystem {
-			rootDev, hasRootDev = getDeviceID(fi)
+			rootDev, hasRootDev = getDeviceID(p, fi)
 		}
 		if cfg.FollowSymlinks {
 			if realP, rerr := filepath.EvalSymlinks(p); rerr == nil {
@@ -421,7 +421,7 @@ func processDirRaw(
 		e := ents[i]
 		nOff := e.nameOff
 		nLen := e.nameLen
-		isHidden := buf[nOff] == '.'
+		isHidden := buf[nOff] == '.' || e.hidden
 
 		if isHidden && !cfg.Hidden && cfg.GlobFilter == nil && !scope.HasHiddenWhitelist() {
 			continue
@@ -501,7 +501,7 @@ func processDirRaw(
 			childDisk := joinFast(job.diskPath, ownedName)
 			if cfg.OneFileSystem && job.hasRootDev {
 				if fi, serr := os.Lstat(childDisk); serr == nil {
-					if dev, ok := getDeviceID(fi); ok && dev != job.rootDev {
+					if dev, ok := getDeviceID(childDisk, fi); ok && dev != job.rootDev {
 						continue
 					}
 				}

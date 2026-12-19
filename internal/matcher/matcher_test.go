@@ -256,3 +256,62 @@ func TestUnicodeSpecialFoldKS(t *testing.T) {
 		})
 	}
 }
+
+func TestReplaceLineCRLF(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+	cases := []struct {
+		name string
+		cfg  Config
+		line string
+		want string
+	}{
+		{
+			name: "regex end anchor on CRLF line",
+			cfg:  Config{Patterns: []string{"$"}, CRLF: true, Replace: strPtr("!")},
+			line: "alpha\r",
+			want: "alpha!\r",
+		},
+		{
+			name: "regex end anchor on LF line with CRLF enabled",
+			cfg:  Config{Patterns: []string{"$"}, CRLF: true, Replace: strPtr("!")},
+			line: "alpha",
+			want: "alpha!",
+		},
+		{
+			name: "fixed literal replace preserves trailing CR",
+			cfg:  Config{Patterns: []string{"world"}, FixedStrings: true, CRLF: true, Replace: strPtr("WORLD")},
+			line: "hello world\r",
+			want: "hello WORLD\r",
+		},
+		{
+			name: "regex literal replace preserves trailing CR",
+			cfg:  Config{Patterns: []string{"world$"}, CRLF: true, Replace: strPtr("WORLD")},
+			line: "hello world\r",
+			want: "hello WORLD\r",
+		},
+		{
+			name: "fixed literal replace with no match preserves line",
+			cfg:  Config{Patterns: []string{"missing"}, FixedStrings: true, CRLF: true, Replace: strPtr("X")},
+			line: "hello world\r",
+			want: "hello world\r",
+		},
+		{
+			name: "disabled CRLF leaves CR untouched",
+			cfg:  Config{Patterns: []string{"$"}, CRLF: false, Replace: strPtr("!")},
+			line: "alpha\r",
+			want: "alpha\r!",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := Compile(tc.cfg)
+			if err != nil {
+				t.Fatalf("Compile error: %v", err)
+			}
+			got := string(m.ReplaceLine([]byte(tc.line)))
+			if got != tc.want {
+				t.Fatalf("ReplaceLine(%q) = %q, want %q", tc.line, got, tc.want)
+			}
+		})
+	}
+}
