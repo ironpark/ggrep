@@ -151,3 +151,108 @@ func BenchmarkPrefilterRegex1MB(b *testing.B) {
 		}
 	}
 }
+
+func TestUnicodeSpecialFoldKS(t *testing.T) {
+	cases := []struct {
+		name    string
+		cfg     Config
+		hay     string
+		wantHit bool
+	}{
+		{
+			name:    "long-s pattern matches long-s text",
+			cfg:     Config{Patterns: []string{"\u017ftart"}, IgnoreCase: true},
+			hay:     "begin \u017ftart end\n",
+			wantHit: true,
+		},
+		{
+			name:    "long-s pattern matches ascii start",
+			cfg:     Config{Patterns: []string{"\u017ftart"}, IgnoreCase: true},
+			hay:     "begin START end\n",
+			wantHit: true,
+		},
+		{
+			name:    "ascii start matches long-s text",
+			cfg:     Config{Patterns: []string{"start"}, IgnoreCase: true},
+			hay:     "begin \u017ftart end\n",
+			wantHit: true,
+		},
+		{
+			name:    "kelvin pattern matches kelvin text",
+			cfg:     Config{Patterns: []string{"\u212aelvin"}, IgnoreCase: true},
+			hay:     "temp 300 \u212aelvin\n",
+			wantHit: true,
+		},
+		{
+			name:    "ascii kelvin matches kelvin sign",
+			cfg:     Config{Patterns: []string{"kelvin"}, IgnoreCase: true},
+			hay:     "temp 300 \u212aelvin\n",
+			wantHit: true,
+		},
+		{
+			name:    "fixed-strings -F -i start matches long-s",
+			cfg:     Config{Patterns: []string{"start"}, FixedStrings: true, IgnoreCase: true},
+			hay:     "begin \u017ftart end\n",
+			wantHit: true,
+		},
+		{
+			name:    "fixed-strings -F -i kelvin matches kelvin sign",
+			cfg:     Config{Patterns: []string{"kelvin"}, FixedStrings: true, IgnoreCase: true},
+			hay:     "temp 300 \u212aelvin\n",
+			wantHit: true,
+		},
+		{
+			name:    "single rune -i s matches long-s",
+			cfg:     Config{Patterns: []string{"s"}, IgnoreCase: true},
+			hay:     "only \u017f here\n",
+			wantHit: true,
+		},
+		{
+			name:    "single rune -i k matches kelvin sign",
+			cfg:     Config{Patterns: []string{"k"}, IgnoreCase: true},
+			hay:     "only \u212a here\n",
+			wantHit: true,
+		},
+		{
+			name:    "short ks -i matches long-s and kelvin",
+			cfg:     Config{Patterns: []string{"sk"}, IgnoreCase: true},
+			hay:     "a \u017f\u212a b\n",
+			wantHit: true,
+		},
+		{
+			name:    "alternation -i matches long-s and kelvin",
+			cfg:     Config{Patterns: []string{"start|kelvin"}, IgnoreCase: true},
+			hay:     "a \u017ftart b\n",
+			wantHit: true,
+		},
+		{
+			name:    "regex with k/s prefix matches kelvin",
+			cfg:     Config{Patterns: []string{`kelvin\d+`}, IgnoreCase: true},
+			hay:     "x \u212aelvin42 y\n",
+			wantHit: true,
+		},
+		{
+			name:    "single rune -i s does not match unrelated",
+			cfg:     Config{Patterns: []string{"s"}, IgnoreCase: true},
+			hay:     "abc def 123\n",
+			wantHit: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := Compile(tc.cfg)
+			if err != nil {
+				t.Fatalf("Compile(%+v) error: %v", tc.cfg, err)
+			}
+			got := m.HasAnyMatch([]byte(tc.hay))
+			if got != tc.wantHit {
+				t.Fatalf("strategy=%s HasAnyMatch=%v want %v", m.StrategyName(), got, tc.wantHit)
+			}
+			_, _, foundLine := m.FindNextMatchingLine([]byte(tc.hay), 0)
+			if foundLine != tc.wantHit {
+				t.Fatalf("strategy=%s FindNextMatchingLine=%v want %v", m.StrategyName(), foundLine, tc.wantHit)
+			}
+		})
+	}
+}

@@ -94,6 +94,19 @@ func analyzeRegex(re *syntax.Regexp) astAnalysis {
 
 	// 2b. Check for pure Unicode case-folded literal or alternation of literals (e.g. -i 'Шерлок Холмс|Джон Уотсон')
 	if uLits, ok := extractPureUnicodeFoldLiterals(re); ok && len(uLits) > 0 && len(uLits) <= 16 {
+		// For a single ASCII-canonicalized literal (which only bypassed step 1 due to
+		// 'k'/'s' folding to U+212A/U+017F), prefer a 36 GB/s MemmemCaseFold prefilter
+		// on a strong non-k/s ASCII substring (e.g. "herloc" in "Sherlock Holmes")
+		// over slower 3-byte Teddy when available.
+		if len(uLits) == 1 && isASCIIString(uLits[0]) {
+			if bestLit, bestCI, hasLit := extractBestRequiredLiteral(re); hasLit && len(bestLit) >= 3 {
+				return astAnalysis{
+					prefKind:    prefilterSingle,
+					prefLiteral: bestLit,
+					prefFoldCI:  bestCI,
+				}
+			}
+		}
 		return astAnalysis{
 			isPureLiteral:   true,
 			unicodeFoldLits: uLits,
@@ -170,11 +183,13 @@ func extractPureLiteral(re *syntax.Regexp) ([]byte, bool, bool) {
 			if !ok {
 				return nil, false, false
 			}
-			// Guard against ASCII 'k' / 's' Unicode folding (Kelvin U+212A, long s U+017F)
-			// Only an issue if non-ASCII UTF-8 bytes exist; ripgrep/Go FoldCase folds K<->U+212A, S<->U+017F.
-			// Actually if the pattern is ASCII and we are in exact-literal mode, let's check:
-			// in practice, ripgrep only folds ASCII unless Unicode characters appear, EXCEPT Go's FoldCase
-			// matches U+212A for 'k'. That's virtually never in source code, and for `-F -i` ASCII fold is standard.
+			// ASCII 'k'/'K' folds to U+212A (Kelvin sign 'K') and 's'/'S' folds to U+017F
+			// (long s 'ſ') under Unicode SimpleFold. Because regexp/syntax canonicalizes
+			// U+212A -> 'K' and U+017F -> 'S', treating folded literals containing 'k'/'s'
+			// as ASCII-only misses both `ggrep -i 'ſtart'` and `ggrep -i 'start'` on `ſtart`.
+			if hasSpecialASCIIFoldRune(re.Rune) {
+				return nil, false, false
+			}
 			return b, true, true
 		}
 		return runesToUTF8Bytes(re.Rune), false, true
@@ -208,6 +223,39 @@ func extractPureLiteral(re *syntax.Regexp) ([]byte, bool, bool) {
 		return out, firstCI, true
 	}
 	return nil, false, false
+}
+
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 128 {
+			return false
+		}
+	}
+	return true
+}
+
+// isSpecialASCIIFoldRune reports whether r is an ASCII letter whose Unicode SimpleFold
+// orbit contains a non-ASCII rune: 'K'/'k' <-> U+212A ('K') and 'S'/'s' <-> U+017F ('ſ').
+func isSpecialASCIIFoldRune(r rune) bool {
+	return r == 'k' || r == 'K' || r == 's' || r == 'S'
+}
+
+func hasSpecialASCIIFoldRune(rs []rune) bool {
+	for _, r := range rs {
+		if isSpecialASCIIFoldRune(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSpecialASCIIFoldByte(b []byte) bool {
+	for _, c := range b {
+		if c == 'k' || c == 'K' || c == 's' || c == 'S' {
+			return true
+		}
+	}
+	return false
 }
 
 func hasASCIILetter(b []byte) bool {
@@ -391,6 +439,35 @@ func extractBestRequiredLiteral(re *syntax.Regexp) ([]byte, bool, bool) {
 		if b, ci, ok := extractPureLiteral(re); ok && len(b) > 0 {
 			return b, ci, true
 		}
+		// For case-folded literals that contain 'k'/'s' (which also fold to U+212A/U+017F)
+		// or mixed ASCII/non-ASCII runes, extract the highest-scoring contiguous ASCII
+		// run that has no non-ASCII fold equivalents (e.g. "herloc" from "Sherlock Holmes",
+		// "tart" from "ſtart", "elvin" from "Kelvin").
+		if (re.Flags & syntax.FoldCase) != 0 {
+			var best []byte
+			bestScore := -1
+			var cur []byte
+			flush := func() {
+				if len(cur) > 0 {
+					if sc := scoreLiteral(cur, true); sc > bestScore {
+						bestScore = sc
+						best = append([]byte(nil), cur...)
+					}
+					cur = cur[:0]
+				}
+			}
+			for _, r := range re.Rune {
+				if r < 128 && !isSpecialASCIIFoldRune(r) {
+					cur = append(cur, byte(r))
+				} else {
+					flush()
+				}
+			}
+			flush()
+			if len(best) > 0 {
+				return best, true, true
+			}
+		}
 		return nil, false, false
 
 	case syntax.OpPlus:
@@ -542,6 +619,9 @@ func collectLeadingASCII(re *syntax.Regexp, seen *[128]bool) bool {
 		}
 		seen[byte(r)] = true
 		if (re.Flags & syntax.FoldCase) != 0 {
+			if isSpecialASCIIFoldRune(r) {
+				return false
+			}
 			if r >= 'a' && r <= 'z' {
 				seen[byte(r&^0x20)] = true
 			} else if r >= 'A' && r <= 'Z' {

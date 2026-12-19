@@ -381,7 +381,7 @@ func (m *Matcher) tryCompileFixedStrings() bool {
 			return false
 		}
 		b := []byte(p)
-		if m.cfg.IgnoreCase && !isASCIIBytes(b) {
+		if m.cfg.IgnoreCase && (!isASCIIBytes(b) || (!m.cfg.NoUnicode && hasSpecialASCIIFoldByte(b))) {
 			return false
 		}
 		if m.cfg.WordRegexp && !isASCIIBytes(b) {
