@@ -38,7 +38,7 @@
     @keyframes bounce {
       0% { transform: translateX(480px); opacity: 1; }
       5% { transform: translate(0, 0) rotate(0turn) scale(1); opacity: 1; }
-      8.5% { transform: translate(var(--mid)) rotate(var(--spin)) scale(.72); opacity: 1; }
+      8.5% { transform: translate(var(--mid)) rotate(var(--spin)) scale(.72); }
       12%, 100% { transform: translate(var(--exit)) rotate(calc(2 * var(--spin))) scale(.48); opacity: 0; }
     }
     @keyframes burst {
@@ -58,9 +58,31 @@
   </style>
   <defs>
     <path id="g" d="M26 0H124L117 29H38L33 34V77L38 82H89V69H59V49H124V89L103 110H20L0 90V25Z"/>
-    <g id="page" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
-      <path d="M1 -13H14L21 -6V13H1Z M14 -13V-6H21"/>
-      <path d="M6 0H16M6 5H13"/>
+    <!-- Monochrome language marks. Cutouts show the README background. -->
+    <g id="icon-go">
+      <path d="M0 -5H6L5 -3H1Z M0 -1H5L4 1H0Z M1 3H5L6 5H2Z"/>
+      <path d="M16 -4A6 6 0 1 0 17 0H12" fill="none" stroke="currentColor" stroke-width="3"/>
+      <ellipse cx="23" cy="0" rx="5" ry="6" fill="none" stroke="currentColor" stroke-width="3"/>
+    </g>
+    <g id="icon-py">
+      <path id="snake" fill-rule="evenodd" d="M5 6Q0 6 0 0Q0 -6 5 -6H12V-7.5H6V-9Q6 -13 12 -13T18 -9V-5Q18 -1 14 -1H10Q5 -1 5 4Z M9 -10.8a1.2 1.2 0 1 0 .01 0Z"/>
+      <use xlink:href="#snake" transform="rotate(180 12 0)"/>
+    </g>
+    <g id="icon-rs">
+      <circle cx="12" r="11" fill="none" stroke="currentColor" stroke-width="2.5"/>
+      <circle cx="12" r="12" fill="none" stroke="currentColor" stroke-width="3" stroke-dasharray="3.14 3.14"/>
+      <path fill-rule="evenodd" d="M6 -6H14Q21 -6 17 1L20 6H15L12 2H10V6H6Z M10 -3V-1H14V-3Z"/>
+    </g>
+    <path id="icon-c" fill-rule="evenodd" d="M12 -14L24 -7V7L12 14L0 7V-7Z M19 -4A8 8 0 1 0 19 4L15.5 2A4 4 0 1 1 15.5 -2Z"/>
+    <path id="icon-ts" fill-rule="evenodd" d="M0 -12H24V12H0Z M3 -3H13V0H9.5V9H6.5V0H3Z
+      M22 -2Q14 -5 14 .5C14 5 20 4 19 6Q18 7 14 5V8Q22 11 22 5C22 1 16 2 17 0Q18 -1 22 1Z"/>
+    <path id="icon-rb" d="M5 -10H19L25 -3L12 11L-1 -3Z M-1 -3H25M5 -10L6 -3L12 11L18 -3L19 -10M6 -3L12 -10L18 -3"
+          fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+    <path id="icon-js" fill-rule="evenodd" d="M0 -12H24V12H0Z M9 -3H12V5Q12 11 4 8V5Q9 7 9 5Z
+      M22 -2Q14 -5 14 .5C14 5 20 4 19 6Q18 7 14 5V8Q22 11 22 5C22 1 16 2 17 0Q18 -1 22 1Z"/>
+    <g id="icon-sh" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round">
+      <rect x="1" y="-10" width="24" height="20" rx="3"/>
+      <path d="M6 -5L11 0L6 5M13 5H20"/>
     </g>
     <path id="rays" d="M-2 -19L-6 -38L-10 -36Z M9 -17L24 -31L20 -34Z M-3 19L-9 37L-5 38Z M9 17L20 34L24 31Z"/>
   </defs>
@@ -80,49 +102,49 @@
     <!-- Each file and its impact share a clock and a contact point on the G. -->
     <g font-family="ui-monospace, Menlo, Consolas, monospace" font-size="20" font-weight="600">
       <g class="upper" style="--delay: -0.16s">
-        <g class="file"><use xlink:href="#page"/><text x="31" y="7">main.go</text></g>
+        <g class="file"><use xlink:href="#icon-go"/><text x="36" y="7">main.go</text></g>
         <use class="impact" xlink:href="#rays"/>
       </g>
       <g class="lower" style="--delay: 0.64s">
-        <g class="file"><use xlink:href="#page"/><text x="31" y="7">app.py</text></g>
+        <g class="file"><use xlink:href="#icon-py"/><text x="36" y="7">app.py</text></g>
         <use class="impact" xlink:href="#rays"/>
       </g>
       <!-- Two files, 140 ms apart. -->
       <g class="upper" style="--delay: 1.44s">
-        <g class="file"><use xlink:href="#page"/><text x="31" y="7">lib.rs</text></g>
+        <g class="file"><use xlink:href="#icon-rs"/><text x="36" y="7">lib.rs</text></g>
         <use class="impact" xlink:href="#rays"/>
       </g>
       <g class="lower" style="--delay: 1.58s">
-        <g class="file"><use xlink:href="#page"/><text x="31" y="7">util.c</text></g>
+        <g class="file"><use xlink:href="#icon-c"/><text x="36" y="7">util.c</text></g>
         <use class="impact" xlink:href="#rays"/>
       </g>
       <g class="upper" style="--delay: 2.24s">
-        <g class="file"><use xlink:href="#page"/><text x="31" y="7">index.ts</text></g>
+        <g class="file"><use xlink:href="#icon-ts"/><text x="36" y="7">index.ts</text></g>
         <use class="impact" xlink:href="#rays"/>
       </g>
       <g class="lower" style="--delay: 3.04s">
-        <g class="file"><use xlink:href="#page"/><text x="31" y="7">api.rb</text></g>
+        <g class="file"><use xlink:href="#icon-rb"/><text x="36" y="7">api.rb</text></g>
         <use class="impact" xlink:href="#rays"/>
       </g>
       <g class="upper" style="--delay: 3.84s">
-        <g class="file"><use xlink:href="#page"/><text x="31" y="7">view.js</text></g>
+        <g class="file"><use xlink:href="#icon-js"/><text x="36" y="7">view.js</text></g>
         <use class="impact" xlink:href="#rays"/>
       </g>
       <!-- Three files, 140 ms apart. -->
       <g class="lower" style="--delay: 4.64s">
-        <g class="file"><use xlink:href="#page"/><text x="31" y="7">cli.go</text></g>
+        <g class="file"><use xlink:href="#icon-go"/><text x="36" y="7">cli.go</text></g>
         <use class="impact" xlink:href="#rays"/>
       </g>
       <g class="upper" style="--delay: 4.78s">
-        <g class="file"><use xlink:href="#page"/><text x="31" y="7">io.rs</text></g>
+        <g class="file"><use xlink:href="#icon-rs"/><text x="36" y="7">io.rs</text></g>
         <use class="impact" xlink:href="#rays"/>
       </g>
       <g class="lower" style="--delay: 4.92s">
-        <g class="file"><use xlink:href="#page"/><text x="31" y="7">db.py</text></g>
+        <g class="file"><use xlink:href="#icon-py"/><text x="36" y="7">db.py</text></g>
         <use class="impact" xlink:href="#rays"/>
       </g>
       <g class="upper" style="--delay: 5.44s">
-        <g class="file"><use xlink:href="#page"/><text x="31" y="7">run.sh</text></g>
+        <g class="file"><use xlink:href="#icon-sh"/><text x="36" y="7">run.sh</text></g>
         <use class="impact" xlink:href="#rays"/>
       </g>
     </g>
