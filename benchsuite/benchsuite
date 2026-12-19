@@ -1,0 +1,627 @@
+#!/usr/bin/env python3
+
+'''
+Official ripgrep benchsuite adapted for comparing ggrep vs ripgrep (rg).
+Based directly on https://github.com/BurntSushi/ripgrep/blob/master/benchsuite/benchsuite
+with the exact same corpora (BurntSushi/linux, OpenSubtitles en.sample.txt, ru.txt)
+and the exact same 25 benchmark patterns & methodology.
+'''
+
+import argparse
+import csv
+import os
+import os.path as path
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+
+SUBTITLES_DIR = 'subtitles'
+SUBTITLES_EN_NAME = 'en.txt'
+SUBTITLES_EN_NAME_SAMPLE = 'en.sample.txt'
+SUBTITLES_EN_URL = 'https://object.pouta.csc.fi/OPUS-OpenSubtitles/v2016/mono/en.txt.gz'
+SUBTITLES_RU_NAME = 'ru.txt'
+SUBTITLES_RU_NAME_GZ = '%s.gz' % SUBTITLES_RU_NAME
+SUBTITLES_RU_URL = 'https://object.pouta.csc.fi/OPUS-OpenSubtitles/v2016/mono/ru.txt.gz'
+
+LINUX_DIR = 'linux'
+LINUX_CLONE = 'https://github.com/BurntSushi/linux'
+
+GGREP_BIN = path.abspath(path.join(path.dirname(__file__), '..', 'ggrep'))
+
+
+def ggrep_cmd(*args):
+    return [GGREP_BIN, '--no-config'] + list(args)
+
+
+def rg_cmd(*args):
+    return ['rg', '--no-config'] + list(args)
+
+
+def bench_linux_literal_default(suite_dir):
+    require(suite_dir, 'linux')
+    cwd = path.join(suite_dir, LINUX_DIR)
+    pat = 'PM_RESUME'
+    mk = lambda name, cmd: Command(name, cmd, cwd=cwd)
+    return Benchmark(pattern=pat, commands=[
+        mk('rg', rg_cmd(pat)),
+        mk('ggrep', ggrep_cmd(pat)),
+    ])
+
+
+def bench_linux_literal(suite_dir):
+    require(suite_dir, 'linux')
+    cwd = path.join(suite_dir, LINUX_DIR)
+    pat = 'PM_RESUME'
+    mk = lambda name, cmd: Command(name, cmd, cwd=cwd)
+    return Benchmark(pattern=pat, commands=[
+        mk('rg', rg_cmd('-n', pat)),
+        mk('rg (mmap)', rg_cmd('-n', '--mmap', pat)),
+        mk('ggrep', ggrep_cmd('-n', pat)),
+        mk('ggrep (no-mmap)', ggrep_cmd('-n', '--no-mmap', pat)),
+    ])
+
+
+def bench_linux_literal_casei(suite_dir):
+    require(suite_dir, 'linux')
+    cwd = path.join(suite_dir, LINUX_DIR)
+    pat = 'PM_RESUME'
+    mk = lambda name, cmd: Command(name, cmd, cwd=cwd)
+    return Benchmark(pattern=pat, commands=[
+        mk('rg', rg_cmd('-n', '-i', pat)),
+        mk('rg (mmap)', rg_cmd('-n', '-i', '--mmap', pat)),
+        mk('ggrep', ggrep_cmd('-n', '-i', pat)),
+    ])
+
+
+def bench_linux_re_literal_suffix(suite_dir):
+    require(suite_dir, 'linux')
+    cwd = path.join(suite_dir, LINUX_DIR)
+    pat = '[A-Z]+_RESUME'
+    mk = lambda name, cmd: Command(name, cmd, cwd=cwd)
+    return Benchmark(pattern=pat, commands=[
+        mk('rg', rg_cmd('-n', pat)),
+        mk('ggrep', ggrep_cmd('-n', pat)),
+    ])
+
+
+def bench_linux_word(suite_dir):
+    require(suite_dir, 'linux')
+    cwd = path.join(suite_dir, LINUX_DIR)
+    pat = 'PM_RESUME'
+    mk = lambda name, cmd: Command(name, cmd, cwd=cwd)
+    return Benchmark(pattern=pat, commands=[
+        mk('rg', rg_cmd('-n', '-w', pat)),
+        mk('ggrep', ggrep_cmd('-n', '-w', pat)),
+    ])
+
+
+def bench_linux_unicode_greek(suite_dir):
+    require(suite_dir, 'linux')
+    cwd = path.join(suite_dir, LINUX_DIR)
+    pat = r'\p{Greek}'
+    mk = lambda name, cmd: Command(name, cmd, cwd=cwd)
+    return Benchmark(pattern=pat, commands=[
+        mk('rg', rg_cmd('-n', pat)),
+        mk('ggrep', ggrep_cmd('-n', pat)),
+    ])
+
+
+def bench_linux_unicode_greek_casei(suite_dir):
+    require(suite_dir, 'linux')
+    cwd = path.join(suite_dir, LINUX_DIR)
+    pat = r'\p{Greek}'
+    mk = lambda name, cmd: Command(name, cmd, cwd=cwd)
+    return Benchmark(pattern=pat, commands=[
+        mk('rg', rg_cmd('-n', '-i', pat)),
+        mk('ggrep', ggrep_cmd('-n', '-i', pat)),
+    ])
+
+
+def bench_linux_unicode_word(suite_dir):
+    require(suite_dir, 'linux')
+    cwd = path.join(suite_dir, LINUX_DIR)
+    pat = r'\wAh'
+    mk = lambda name, cmd: Command(name, cmd, cwd=cwd)
+    return Benchmark(pattern=pat, commands=[
+        mk('rg', rg_cmd('-n', pat)),
+        mk('ggrep', ggrep_cmd('-n', pat)),
+        mk('rg (ASCII)', rg_cmd('-n', '(?-u)' + pat)),
+        mk('ggrep (ASCII)', ggrep_cmd('-n', '(?-u)' + pat)),
+    ])
+
+
+def bench_linux_no_literal(suite_dir):
+    require(suite_dir, 'linux')
+    cwd = path.join(suite_dir, LINUX_DIR)
+    pat = r'\w{5}\s+\w{5}\s+\w{5}\s+\w{5}\s+\w{5}'
+    mk = lambda name, cmd: Command(name, cmd, cwd=cwd)
+    return Benchmark(pattern=pat, commands=[
+        mk('rg', rg_cmd('-n', pat)),
+        mk('ggrep', ggrep_cmd('-n', pat)),
+        mk('rg (ASCII)', rg_cmd('-n', '(?-u)' + pat)),
+        mk('ggrep (ASCII)', ggrep_cmd('-n', '(?-u)' + pat)),
+    ])
+
+
+def bench_linux_alternates(suite_dir):
+    require(suite_dir, 'linux')
+    cwd = path.join(suite_dir, LINUX_DIR)
+    pat = 'ERR_SYS|PME_TURN_OFF|LINK_REQ_RST|CFG_BME_EVT'
+    mk = lambda name, cmd: Command(name, cmd, cwd=cwd)
+    return Benchmark(pattern=pat, commands=[
+        mk('rg', rg_cmd('-n', pat)),
+        mk('ggrep', ggrep_cmd('-n', pat)),
+    ])
+
+
+def bench_linux_alternates_casei(suite_dir):
+    require(suite_dir, 'linux')
+    cwd = path.join(suite_dir, LINUX_DIR)
+    pat = 'ERR_SYS|PME_TURN_OFF|LINK_REQ_RST|CFG_BME_EVT'
+    mk = lambda name, cmd: Command(name, cmd, cwd=cwd)
+    return Benchmark(pattern=pat, commands=[
+        mk('rg', rg_cmd('-n', '-i', pat)),
+        mk('ggrep', ggrep_cmd('-n', '-i', pat)),
+    ])
+
+
+def bench_subtitles_en_literal(suite_dir):
+    require(suite_dir, 'subtitles-en')
+    en = path.join(suite_dir, SUBTITLES_DIR, SUBTITLES_EN_NAME_SAMPLE)
+    pat = 'Sherlock Holmes'
+    return Benchmark(pattern=pat, commands=[
+        Command('rg', rg_cmd(pat, en)),
+        Command('ggrep', ggrep_cmd(pat, en)),
+        Command('rg (no mmap)', rg_cmd('--no-mmap', pat, en)),
+        Command('ggrep (no mmap)', ggrep_cmd('--no-mmap', pat, en)),
+        Command('rg (lines)', rg_cmd('-n', pat, en)),
+        Command('ggrep (lines)', ggrep_cmd('-n', pat, en)),
+    ])
+
+
+def bench_subtitles_en_literal_casei(suite_dir):
+    require(suite_dir, 'subtitles-en')
+    en = path.join(suite_dir, SUBTITLES_DIR, SUBTITLES_EN_NAME_SAMPLE)
+    pat = 'Sherlock Holmes'
+    return Benchmark(pattern=pat, commands=[
+        Command('rg', rg_cmd('-i', pat, en)),
+        Command('ggrep', ggrep_cmd('-i', pat, en)),
+        Command('rg (lines)', rg_cmd('-n', '-i', pat, en)),
+        Command('ggrep (lines)', ggrep_cmd('-n', '-i', pat, en)),
+    ])
+
+
+def bench_subtitles_en_literal_word(suite_dir):
+    require(suite_dir, 'subtitles-en')
+    en = path.join(suite_dir, SUBTITLES_DIR, SUBTITLES_EN_NAME_SAMPLE)
+    pat = 'Sherlock Holmes'
+    return Benchmark(pattern=pat, commands=[
+        Command('rg', rg_cmd('-nw', pat, en)),
+        Command('ggrep', ggrep_cmd('-nw', pat, en)),
+        Command('rg (ASCII)', rg_cmd('-n', r'(?-u:\b)' + pat + r'(?-u:\b)', en)),
+        Command('ggrep (ASCII)', ggrep_cmd('-n', '--no-unicode', '-w', pat, en)),
+    ])
+
+
+def bench_subtitles_en_alternate(suite_dir):
+    require(suite_dir, 'subtitles-en')
+    en = path.join(suite_dir, SUBTITLES_DIR, SUBTITLES_EN_NAME_SAMPLE)
+    pat = '|'.join([
+        'Sherlock Holmes',
+        'John Watson',
+        'Irene Adler',
+        'Inspector Lestrade',
+        'Professor Moriarty',
+    ])
+    return Benchmark(pattern=pat, commands=[
+        Command('rg', rg_cmd(pat, en)),
+        Command('ggrep', ggrep_cmd(pat, en)),
+        Command('rg (lines)', rg_cmd('-n', pat, en)),
+        Command('ggrep (lines)', ggrep_cmd('-n', pat, en)),
+    ])
+
+
+def bench_subtitles_en_alternate_casei(suite_dir):
+    require(suite_dir, 'subtitles-en')
+    en = path.join(suite_dir, SUBTITLES_DIR, SUBTITLES_EN_NAME_SAMPLE)
+    pat = '|'.join([
+        'Sherlock Holmes',
+        'John Watson',
+        'Irene Adler',
+        'Inspector Lestrade',
+        'Professor Moriarty',
+    ])
+    return Benchmark(pattern=pat, commands=[
+        Command('rg', rg_cmd('-n', '-i', pat, en)),
+        Command('ggrep', ggrep_cmd('-n', '-i', pat, en)),
+    ])
+
+
+def bench_subtitles_en_surrounding_words(suite_dir):
+    require(suite_dir, 'subtitles-en')
+    en = path.join(suite_dir, SUBTITLES_DIR, SUBTITLES_EN_NAME_SAMPLE)
+    pat = r'\w+\s+Holmes\s+\w+'
+    return Benchmark(pattern=pat, commands=[
+        Command('rg', rg_cmd('-n', pat, en)),
+        Command('ggrep', ggrep_cmd('-n', pat, en)),
+        Command('rg (ASCII)', rg_cmd('-n', '(?-u)' + pat, en)),
+        Command('ggrep (ASCII)', ggrep_cmd('-n', '(?-u)' + pat, en)),
+    ])
+
+
+def bench_subtitles_en_no_literal(suite_dir):
+    require(suite_dir, 'subtitles-en')
+    en = path.join(suite_dir, SUBTITLES_DIR, SUBTITLES_EN_NAME_SAMPLE)
+    pat = r'\w{5}\s+\w{5}\s+\w{5}\s+\w{5}\s+\w{5}\s+\w{5}\s+\w{5}'
+    return Benchmark(pattern=pat, commands=[
+        Command('rg', rg_cmd('-n', pat, en)),
+        Command('ggrep', ggrep_cmd('-n', pat, en)),
+        Command('rg (ASCII)', rg_cmd('-n', '(?-u)' + pat, en)),
+        Command('ggrep (ASCII)', ggrep_cmd('-n', '(?-u)' + pat, en)),
+    ])
+
+
+def bench_subtitles_ru_literal(suite_dir):
+    require(suite_dir, 'subtitles-ru')
+    ru = path.join(suite_dir, SUBTITLES_DIR, SUBTITLES_RU_NAME)
+    pat = 'Шерлок Холмс'
+    return Benchmark(pattern=pat, commands=[
+        Command('rg', rg_cmd(pat, ru)),
+        Command('ggrep', ggrep_cmd(pat, ru)),
+        Command('rg (lines)', rg_cmd('-n', pat, ru)),
+        Command('ggrep (lines)', ggrep_cmd('-n', pat, ru)),
+    ])
+
+
+def bench_subtitles_ru_literal_casei(suite_dir):
+    require(suite_dir, 'subtitles-ru')
+    ru = path.join(suite_dir, SUBTITLES_DIR, SUBTITLES_RU_NAME)
+    pat = 'Шерлок Холмс'
+    return Benchmark(pattern=pat, commands=[
+        Command('rg', rg_cmd('-i', pat, ru)),
+        Command('ggrep', ggrep_cmd('-i', pat, ru)),
+        Command('rg (lines)', rg_cmd('-n', '-i', pat, ru)),
+        Command('ggrep (lines)', ggrep_cmd('-n', '-i', pat, ru)),
+    ])
+
+
+def bench_subtitles_ru_literal_word(suite_dir):
+    require(suite_dir, 'subtitles-ru')
+    ru = path.join(suite_dir, SUBTITLES_DIR, SUBTITLES_RU_NAME)
+    pat = 'Шерлок Холмс'
+    return Benchmark(pattern=pat, commands=[
+        Command('rg', rg_cmd('-nw', pat, ru)),
+        Command('ggrep', ggrep_cmd('-nw', pat, ru)),
+    ])
+
+
+def bench_subtitles_ru_alternate(suite_dir):
+    require(suite_dir, 'subtitles-ru')
+    ru = path.join(suite_dir, SUBTITLES_DIR, SUBTITLES_RU_NAME)
+    pat = '|'.join([
+        'Шерлок Холмс',
+        'Джон Уотсон',
+        'Ирен Адлер',
+        'инспектор Лестрейд',
+        'профессор Мориарти',
+    ])
+    return Benchmark(pattern=pat, commands=[
+        Command('rg', rg_cmd(pat, ru)),
+        Command('ggrep', ggrep_cmd(pat, ru)),
+        Command('rg (lines)', rg_cmd('-n', pat, ru)),
+        Command('ggrep (lines)', ggrep_cmd('-n', pat, ru)),
+    ])
+
+
+def bench_subtitles_ru_alternate_casei(suite_dir):
+    require(suite_dir, 'subtitles-ru')
+    ru = path.join(suite_dir, SUBTITLES_DIR, SUBTITLES_RU_NAME)
+    pat = '|'.join([
+        'Шерлок Холмс',
+        'Джон Уотсон',
+        'Ирен Адлер',
+        'инспектор Лестрейд',
+        'профессор Мориарти',
+    ])
+    return Benchmark(pattern=pat, commands=[
+        Command('rg', rg_cmd('-n', '-i', pat, ru)),
+        Command('ggrep', ggrep_cmd('-n', '-i', pat, ru)),
+    ])
+
+
+def bench_subtitles_ru_surrounding_words(suite_dir):
+    require(suite_dir, 'subtitles-ru')
+    ru = path.join(suite_dir, SUBTITLES_DIR, SUBTITLES_RU_NAME)
+    pat = r'\w+\s+Холмс\s+\w+'
+    return Benchmark(pattern=pat, commands=[
+        Command('rg', rg_cmd('-n', pat, ru)),
+        Command('ggrep', ggrep_cmd('-n', pat, ru)),
+    ])
+
+
+def bench_subtitles_ru_no_literal(suite_dir):
+    require(suite_dir, 'subtitles-ru')
+    ru = path.join(suite_dir, SUBTITLES_DIR, SUBTITLES_RU_NAME)
+    pat = r'\w{5}\s+\w{5}\s+\w{5}\s+\w{5}\s+\w{5}\s+\w{5}\s+\w{5}'
+    return Benchmark(pattern=pat, commands=[
+        Command('rg', rg_cmd('-n', pat, ru)),
+        Command('ggrep', ggrep_cmd('-n', pat, ru)),
+    ])
+
+
+class MissingDependencies(Exception):
+    def __init__(self, missing_names):
+        self.missing_names = missing_names
+
+
+class MissingCommands(Exception):
+    def __init__(self, missing_names):
+        self.missing_names = sorted(set(missing_names))
+
+
+class Benchmark:
+    def __init__(self, name=None, pattern=None, commands=None,
+                 warmup_count=1, count=3, line_count=True,
+                 allow_missing_commands=False, order=0):
+        self.name = name
+        self.pattern = pattern
+        self.commands = commands or []
+        self.warmup_count = warmup_count
+        self.count = count
+        self.line_count = line_count
+        self.allow_missing_commands = allow_missing_commands
+        self.order = order
+
+    def raise_if_missing(self):
+        missing = [c.binary_name for c in self.commands if not c.exists()]
+        if not self.allow_missing_commands and missing:
+            raise MissingCommands(missing)
+
+    def run(self):
+        self.raise_if_missing()
+        result = Result(self)
+        for cmd in self.commands:
+            if self.allow_missing_commands and not cmd.exists():
+                continue
+            for _ in range(self.warmup_count):
+                self.run_one(cmd)
+            for _ in range(self.count):
+                result.add(cmd, **self.run_one(cmd))
+        return result
+
+    def run_one(self, cmd):
+        cmd.kwargs['stderr'] = subprocess.DEVNULL
+        cmd.kwargs['stdout'] = subprocess.PIPE if self.line_count else subprocess.DEVNULL
+        start = time.perf_counter()
+        completed = cmd.run()
+        end = time.perf_counter()
+        lc = completed.stdout.count(b'\n') if self.line_count else None
+        return {'duration': end - start, 'line_count': lc}
+
+
+class Result:
+    def __init__(self, benchmark):
+        self.benchmark = benchmark
+        self.samples = []
+
+    def add(self, cmd, duration, line_count=None):
+        self.samples.append({'cmd': cmd, 'duration': duration, 'line_count': line_count})
+
+    def fastest_sample(self):
+        return min(self.samples, key=lambda s: s['duration'])
+
+    def fastest_cmd(self):
+        means = []
+        for cmd in self.benchmark.commands:
+            mean, _ = self.distribution_for(cmd)
+            if mean is not None:
+                means.append((cmd, mean))
+        return min(means, key=lambda t: t[1])[0]
+
+    def samples_for(self, cmd):
+        return [s for s in self.samples if s['cmd'].name == cmd.name]
+
+    def line_counts_for(self, cmd):
+        return {s['line_count'] for s in self.samples_for(cmd) if s['line_count'] is not None}
+
+    def distribution_for(self, cmd):
+        samples = [s['duration'] for s in self.samples_for(cmd)]
+        if not samples:
+            return None, None
+        stdev = statistics.stdev(samples) if len(samples) > 1 else 0.0
+        return statistics.mean(samples), stdev
+
+
+class Command:
+    def __init__(self, name, cmd, *args, **kwargs):
+        self.name = name
+        self.cmd = cmd
+        self.args = args
+        self.kwargs = kwargs
+
+    def exists(self):
+        return shutil.which(self.binary_name) is not None or path.isfile(self.binary_name)
+
+    @property
+    def binary_name(self):
+        return self.cmd[0]
+
+    def run(self):
+        return subprocess.run(self.cmd, *self.args, **self.kwargs)
+
+
+def eprint(*args, **kwargs):
+    print(*args, file=sys.stderr, **kwargs)
+
+
+def run_cmd(cmd, *args, **kwargs):
+    eprint('# %s' % ' '.join(cmd))
+    kwargs['check'] = True
+    return subprocess.run(cmd, *args, **kwargs)
+
+
+def require(suite_dir, *names):
+    errs = [n for n in names if not globals()['has_%s' % n.replace('-', '_')](suite_dir)]
+    if errs:
+        raise MissingDependencies(errs)
+
+
+def download_linux(suite_dir):
+    checkout_dir = path.join(suite_dir, LINUX_DIR)
+    if not path.isdir(checkout_dir):
+        os.makedirs(suite_dir, exist_ok=True)
+        run_cmd(['git', 'clone', '--depth', '1', LINUX_CLONE, checkout_dir])
+
+
+def has_linux(suite_dir):
+    checkout_dir = path.join(suite_dir, LINUX_DIR)
+    return path.isdir(path.join(checkout_dir, '.git'))
+
+
+def download_subtitles_en(suite_dir):
+    subtitle_dir = path.join(suite_dir, SUBTITLES_DIR)
+    en_sample = path.join(subtitle_dir, SUBTITLES_EN_NAME_SAMPLE)
+    os.makedirs(subtitle_dir, exist_ok=True)
+    if not path.exists(en_sample):
+        eprint('# Streaming first 55,000,000 lines of OpenSubtitles EN into %s ...' % en_sample)
+        cmd = f'curl -fsSL "{SUBTITLES_EN_URL}" | gunzip -c | head -n 55000000 > "{en_sample}.tmp" && mv "{en_sample}.tmp" "{en_sample}"'
+        subprocess.run(cmd, shell=True, check=False)
+        if not path.exists(en_sample):
+            # head closes pipe early -> SIGPIPE on curl/gunzip, check tmp file
+            tmp = en_sample + '.tmp'
+            if path.exists(tmp) and path.getsize(tmp) > 100 * 1024 * 1024:
+                os.rename(tmp, en_sample)
+            else:
+                raise RuntimeError('Failed to download OpenSubtitles EN sample')
+
+
+def has_subtitles_en(suite_dir):
+    return path.exists(path.join(suite_dir, SUBTITLES_DIR, SUBTITLES_EN_NAME_SAMPLE))
+
+
+def download_subtitles_ru(suite_dir):
+    subtitle_dir = path.join(suite_dir, SUBTITLES_DIR)
+    ru_gz = path.join(subtitle_dir, SUBTITLES_RU_NAME_GZ)
+    ru_path = path.join(subtitle_dir, SUBTITLES_RU_NAME)
+    os.makedirs(subtitle_dir, exist_ok=True)
+    if not path.exists(ru_path):
+        if not path.exists(ru_gz):
+            run_cmd(['curl', '-fsSL', '-o', ru_gz, SUBTITLES_RU_URL])
+        run_cmd(['gunzip', ru_gz])
+
+
+def has_subtitles_ru(suite_dir):
+    return path.exists(path.join(suite_dir, SUBTITLES_DIR, SUBTITLES_RU_NAME))
+
+
+def download(suite_dir, choices):
+    for c in choices:
+        if c == 'linux':
+            download_linux(suite_dir)
+        elif c == 'subtitles-en':
+            download_subtitles_en(suite_dir)
+        elif c == 'subtitles-ru':
+            download_subtitles_ru(suite_dir)
+        elif c == 'all':
+            download_linux(suite_dir)
+            download_subtitles_en(suite_dir)
+            download_subtitles_ru(suite_dir)
+
+
+def collect_benchmarks(suite_dir, filter_pat=None, allow_missing=False, warmup=1, iters=3):
+    benchmarks = []
+    for gname, fun in list(globals().items()):
+        if not gname.startswith('bench_'):
+            continue
+        name = re.sub('^bench_', '', gname)
+        if filter_pat and not re.search(filter_pat, name):
+            continue
+        try:
+            b = fun(suite_dir)
+            b.name = name
+            b.warmup_count = warmup
+            b.count = iters
+            b.allow_missing_commands = allow_missing
+            b.order = fun.__code__.co_firstlineno
+            b.raise_if_missing()
+            benchmarks.append(b)
+        except MissingDependencies as e:
+            eprint('missing: %s, skipping %s' % (', '.join(e.missing_names), name))
+        except MissingCommands as e:
+            eprint('missing commands: %s, skipping %s' % (', '.join(e.missing_names), name))
+    return sorted(benchmarks, key=lambda b: b.order)
+
+
+def main():
+    default_dir = path.join(path.dirname(path.abspath(__file__)), 'data')
+    p = argparse.ArgumentParser('Official ripgrep benchsuite comparing ggrep vs rg')
+    p.add_argument('--dir', default=default_dir)
+    p.add_argument('--download', action='append', choices=['all', 'linux', 'subtitles-en', 'subtitles-ru'])
+    p.add_argument('--allow-missing', action='store_true')
+    p.add_argument('--list', action='store_true')
+    p.add_argument('--raw', metavar='PATH')
+    p.add_argument('--warmup-iter', type=int, default=1)
+    p.add_argument('--bench-iter', type=int, default=3)
+    p.add_argument('bench', nargs='?')
+    args = p.parse_args()
+
+    if args.download:
+        download(args.dir, args.download)
+        return
+
+    benchmarks = collect_benchmarks(
+        args.dir, args.bench, args.allow_missing, args.warmup_iter, args.bench_iter)
+    if args.list:
+        for b in benchmarks:
+            print(b.name)
+        return
+
+    raw_wtr = None
+    raw_f = None
+    if args.raw:
+        raw_f = open(args.raw, 'w', newline='')
+        fields = ['benchmark', 'name', 'command', 'duration', 'lines']
+        raw_wtr = csv.DictWriter(raw_f, fields)
+        raw_wtr.writeheader()
+
+    for i, b in enumerate(benchmarks):
+        res = b.run()
+        fastest_cmd = res.fastest_cmd()
+        fastest_sample = res.fastest_sample()
+        max_len = max(len(c.name) for c in b.commands)
+
+        if i > 0:
+            print()
+        header = f'{b.name} (pattern: {b.pattern})'
+        print(f'{header}\n{"-" * len(header)}')
+        for cmd in b.commands:
+            mean, stdev = res.distribution_for(cmd)
+            if mean is None:
+                continue
+            name = cmd.name + ('*' if fastest_sample['cmd'].name == cmd.name else '')
+            fast_mark = '*' if fastest_cmd.name == cmd.name else ''
+            lcs = res.line_counts_for(cmd)
+            lc_str = ' (lines: %s)' % ', '.join(map(str, sorted(lcs))) if lcs else ''
+            print(f'{name:{max_len+2}} {mean:0.3f} +/- {stdev:0.3f}{lc_str}{fast_mark}')
+        sys.stdout.flush()
+
+        if raw_wtr:
+            for s in res.samples:
+                raw_wtr.writerow({
+                    'benchmark': b.name,
+                    'name': s['cmd'].name,
+                    'command': ' '.join(s['cmd'].cmd),
+                    'duration': f'{s["duration"]:.6f}',
+                    'lines': s['line_count'] if s['line_count'] is not None else '',
+                })
+            raw_f.flush()
+
+    if raw_f:
+        raw_f.close()
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,65 @@
+//go:build !unix
+
+package searcher
+
+import (
+	"compress/bzip2"
+	"compress/gzip"
+	"fmt"
+	"io"
+	"os"
+)
+
+func (s *Searcher) searchFilePlatform(w *workerState, diskPath, displayPath string) bool {
+	f, err := os.Open(diskPath)
+	if err != nil {
+		if !s.cfg.NoMessages && s.cfg.ErrWriter != nil {
+			fmt.Fprintf(s.cfg.ErrWriter, "ggrep: %s: %v\n", diskPath, err)
+		}
+		return true
+	}
+	defer f.Close()
+
+	fi, err := f.Stat()
+	if err != nil || fi.IsDir() {
+		return true
+	}
+	size := fi.Size()
+	if s.cfg.MaxBytes > 0 && size > s.cfg.MaxBytes {
+		size = s.cfg.MaxBytes
+	}
+	if size == 0 {
+		s.stats.Searches.Add(1)
+		return s.handleEmptyFile(w, displayPath)
+	}
+	if s.cfg.SearchZip {
+		var magic [3]byte
+		n, _ := f.ReadAt(magic[:], 0)
+		if n >= 2 && magic[0] == 0x1f && magic[1] == 0x8b {
+			if gz, gerr := gzip.NewReader(f); gerr == nil {
+				defer gz.Close()
+				return s.SearchReader(gz, displayPath)
+			}
+		} else if n >= 3 && magic[0] == 'B' && magic[1] == 'Z' && magic[2] == 'h' {
+			return s.SearchReader(bzip2.NewReader(f), displayPath)
+		}
+	}
+
+	need := int(size)
+	if cap(w.readBuf) < need {
+		w.readBuf = make([]byte, need)
+	}
+	buf := w.readBuf[:need]
+	total := 0
+	for total < need {
+		n, rerr := f.Read(buf[total:])
+		total += n
+		if rerr != nil {
+			if rerr == io.EOF {
+				break
+			}
+			return true
+		}
+	}
+	return s.searchBuffer(w, buf[:total], displayPath)
+}

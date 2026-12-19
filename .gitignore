@@ -1,0 +1,8 @@
+/ggrep
+*.test
+*.out
+*.prof
+.DS_Store
+/benchsuite/data/
+/benchsuite/results*.csv
+

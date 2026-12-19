@@ -1,0 +1,448 @@
+package cli
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"os"
+	"runtime"
+	"sync"
+
+	"github.com/ironpark/ggrep/internal/ignore"
+	"github.com/ironpark/ggrep/internal/matcher"
+	"github.com/ironpark/ggrep/internal/printer"
+	"github.com/ironpark/ggrep/internal/searcher"
+	"github.com/ironpark/ggrep/internal/simdsearch"
+	"github.com/ironpark/ggrep/internal/types"
+	"github.com/ironpark/ggrep/internal/walker"
+)
+
+const Version = "0.1.0"
+
+// Run executes ggrep with the given arguments and streams, returning a ripgrep-compatible exit code:
+// 0 = match found (or info command succeeded), 1 = no match found, 2 = error.
+func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	opts, err := ParseArgs(argv)
+	if err != nil {
+		fmt.Fprintf(stderr, "ggrep: %v\n", err)
+		return 2
+	}
+
+	if opts.ShowHelp {
+		fmt.Fprint(stdout, helpText)
+		return 0
+	}
+	if opts.ShowVer {
+		fmt.Fprintf(stdout, "ggrep %s (%s, Go %s, GOEXPERIMENT=simd)\n", Version, simdsearch.SIMDBackend, runtime.Version())
+		return 0
+	}
+
+	// Build file type registry
+	typeReg := types.NewRegistry()
+	for _, clr := range opts.TypeClear {
+		delete(typeReg, clr)
+	}
+	for _, addSpec := range opts.TypeAdd {
+		if err := types.ApplyTypeAdd(typeReg, addSpec); err != nil {
+			fmt.Fprintf(stderr, "ggrep: %v\n", err)
+			return 2
+		}
+	}
+	if opts.TypeList {
+		fmt.Fprint(stdout, types.FormatTypeList(typeReg))
+		return 0
+	}
+
+	typeFilter, err := types.Build(typeReg, opts.Types, opts.TypesNot)
+	if err != nil {
+		fmt.Fprintf(stderr, "ggrep: %v\n", err)
+		return 2
+	}
+
+	globFilter := ignore.NewCLIGlobFilter(opts.Globs, opts.IGlobs, opts.GlobNots, opts.GlobCaseInsensitive)
+
+	threads := opts.Threads
+	if threads <= 0 {
+		threads = runtime.GOMAXPROCS(0)
+		// Cap default thread count to 12 (matching ripgrep) to avoid OS VFS lock contention
+		// on high-core-count machines; users can still override with -j/--threads.
+		if threads > 12 {
+			threads = 12
+		}
+	}
+
+	// Wrap stdout in a large buffered writer for high throughput, flushed before exit.
+	outBuf := bufio.NewWriterSize(stdout, 64*1024)
+	defer outBuf.Flush()
+
+	isOutTTY := isTTY(stdout)
+	isInTTY := isTTY(stdin)
+
+	// Handle --files mode (list files that would be searched)
+	if opts.Files {
+		var outMu sync.Mutex
+		found := false
+		pCfg := printer.Config{
+			Color:         resolveColor(opts, isOutTTY),
+			Colors:        buildColors(opts),
+			NullAfterPath: opts.NullAfterPath,
+		}
+		wCfg := buildWalkerConfig(opts, threads, globFilter, typeFilter, stderr)
+		walker.Walk(wCfg, func(_ int, _, displayPath string) bool {
+			outMu.Lock()
+			found = true
+			if pCfg.Color && pCfg.Colors.Path != "" {
+				outBuf.WriteString(pCfg.Colors.Path)
+				outBuf.WriteString(displayPath)
+				outBuf.WriteString(pCfg.Colors.Reset)
+			} else {
+				outBuf.WriteString(displayPath)
+			}
+			if pCfg.NullAfterPath {
+				outBuf.WriteByte(0)
+			} else {
+				outBuf.WriteByte('\n')
+			}
+			outMu.Unlock()
+			return true
+		})
+		if found {
+			return 0
+		}
+		return 1
+	}
+
+	// Compile SIMD-accelerated pattern matcher
+	m, err := matcher.Compile(matcher.Config{
+		Patterns:        opts.Patterns,
+		FixedStrings:    opts.FixedStrings,
+		IgnoreCase:      opts.IgnoreCase,
+		SmartCase:       opts.SmartCase,
+		WordRegexp:      opts.WordRegexp,
+		LineRegexp:      opts.LineRegexp,
+		Multiline:       opts.Multiline,
+		MultilineDotall: opts.MultilineDotall,
+		CRLF:            opts.CRLF,
+		NullData:        opts.NullData,
+		NoUnicode:       opts.NoUnicode,
+		Replace:         opts.Replace,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "ggrep: %v\n", err)
+		return 2
+	}
+
+	if opts.Debug {
+		fmt.Fprintf(stderr, "DEBUG: backend=%s strategy=%s threads=%d\n", simdsearch.SIMDBackend, m.StrategyName(), threads)
+	}
+
+	// Decide whether we are reading from stdin (no paths given and stdin is piped, or explicit "-")
+	readStdin := false
+	if len(opts.Paths) == 0 && !isInTTY && stdin != nil {
+		readStdin = true
+	}
+
+	// Resolve ripgrep-compatible output defaults
+	pCfg := buildPrinterConfig(opts, m, isOutTTY, readStdin)
+
+	binMode := searcher.BinarySkip
+	if opts.Text {
+		binMode = searcher.BinaryText
+	} else if opts.Binary {
+		binMode = searcher.BinaryAuto
+	} else if len(opts.Paths) == 1 && isRegularFile(opts.Paths[0]) {
+		// Ripgrep searches explicitly-passed single files with binary auto-detection
+		binMode = searcher.BinaryAuto
+	}
+
+	s := searcher.New(searcher.Config{
+		Matcher:        m,
+		Printer:        pCfg,
+		Threads:        threads,
+		UseMmap:        opts.UseMmap,
+		Binary:         binMode,
+		InvertMatch:    opts.InvertMatch,
+		Passthru:       opts.Passthru,
+		BeforeContext:  opts.BeforeContext,
+		AfterContext:   opts.AfterContext,
+		MaxCount:       opts.MaxCount,
+		MaxBytes:       opts.MaxBytes,
+		StopOnNonMatch: opts.StopOnNonMatch,
+		SearchZip:      opts.SearchZip,
+		Stats:          opts.Stats,
+		NoMessages:     opts.NoMessages,
+		OutWriter:      outBuf,
+		ErrWriter:      stderr,
+	})
+
+	if readStdin {
+		s.SearchReader(stdin, "<stdin>")
+	} else {
+		// Separate explicit "-" stdin args from filesystem paths
+		var fsPaths []string
+		hasDash := false
+		for _, p := range opts.Paths {
+			if p == "-" {
+				hasDash = true
+			} else {
+				fsPaths = append(fsPaths, p)
+			}
+		}
+		if hasDash && stdin != nil {
+			s.SearchReader(stdin, "<stdin>")
+		}
+		if !hasDash || len(fsPaths) > 0 {
+			wCfg := buildWalkerConfig(opts, threads, globFilter, typeFilter, stderr)
+			wCfg.Paths = fsPaths
+			walker.Walk(wCfg, func(workerID int, diskPath, displayPath string) bool {
+				return s.SearchFile(workerID, diskPath, displayPath)
+			})
+		}
+	}
+
+	s.WriteSummary()
+	_ = outBuf.Flush()
+
+	if s.FoundAny() {
+		return 0
+	}
+	return 1
+}
+
+func buildWalkerConfig(opts Options, threads int, globFilter *ignore.CLIGlobFilter, typeFilter *types.Matcher, stderr io.Writer) walker.Config {
+	return walker.Config{
+		Paths:                opts.Paths,
+		Threads:              threads,
+		Hidden:               opts.Hidden,
+		FollowSymlinks:       opts.FollowSymlinks,
+		MaxDepth:             opts.MaxDepth,
+		MaxFilesize:          opts.MaxFilesize,
+		OneFileSystem:        opts.OneFileSystem,
+		NoIgnore:             opts.NoIgnore,
+		NoIgnoreDot:          opts.NoIgnoreDot,
+		NoIgnoreVCS:          opts.NoIgnoreVCS,
+		NoIgnoreParent:       opts.NoIgnoreParent,
+		NoIgnoreGlobal:       opts.NoIgnoreGlobal,
+		NoIgnoreExclude:      opts.NoIgnoreExclude,
+		NoIgnoreFiles:        opts.NoIgnoreFiles,
+		NoRequireGit:         opts.NoRequireGit,
+		IgnoreFileCaseInsens: opts.IgnoreFileCaseInsens,
+		ExtraIgnoreFiles:     opts.ExtraIgnoreFiles,
+		GlobFilter:           globFilter,
+		TypeFilter:           typeFilter,
+		SortBy:               opts.SortBy,
+		SortReverse:          opts.SortReverse,
+		NoMessages:           opts.NoMessages,
+		PathSeparator:        opts.PathSeparator,
+		ErrWriter:            stderr,
+	}
+}
+
+func buildPrinterConfig(opts Options, m *matcher.Matcher, isOutTTY bool, readStdin bool) printer.Config {
+	mode := printer.ModeStandard
+	switch {
+	case opts.Quiet:
+		mode = printer.ModeQuiet
+	case opts.JSON:
+		mode = printer.ModeJSON
+	case opts.Vimgrep:
+		mode = printer.ModeVimgrep
+	case opts.FilesWithMatches:
+		mode = printer.ModeFilesWithMatches
+	case opts.FilesWithoutMatch:
+		mode = printer.ModeFilesWithoutMatch
+	case opts.CountMatches:
+		mode = printer.ModeCountMatches
+	case opts.Count:
+		mode = printer.ModeCount
+	}
+
+	// Determine WithFilename default:
+	// true if searching directory or multiple paths; false if single file or stdin.
+	withFilename := true
+	if readStdin {
+		withFilename = false
+	} else if len(opts.Paths) == 1 && (opts.Paths[0] == "-" || isRegularFile(opts.Paths[0])) {
+		withFilename = false
+	}
+	if opts.WithFilename != nil {
+		withFilename = *opts.WithFilename
+	}
+
+	// Determine Color, Heading, LineNumber defaults (exact ripgrep TTY semantics)
+	color := resolveColor(opts, isOutTTY)
+	heading := isOutTTY
+	lineNumber := isOutTTY
+
+	if opts.Pretty {
+		color = true
+		heading = true
+		lineNumber = true
+	}
+	if opts.Heading != nil {
+		heading = *opts.Heading
+	}
+	if opts.LineNumber != nil {
+		lineNumber = *opts.LineNumber
+	}
+
+	column := false
+	if opts.Column != nil {
+		column = *opts.Column
+		if column && opts.LineNumber == nil {
+			lineNumber = true // ripgrep enables line numbers when --column is requested
+		}
+	}
+	if opts.Vimgrep {
+		lineNumber = true
+		column = true
+		heading = false
+		color = false
+		if opts.WithFilename == nil && !readStdin {
+			withFilename = true
+		}
+	}
+
+	return printer.Config{
+		Mode:               mode,
+		WithFilename:       withFilename,
+		LineNumber:         lineNumber,
+		Column:             column,
+		ByteOffset:         opts.ByteOffset,
+		Heading:            heading,
+		Color:              color,
+		Colors:             buildColors(opts),
+		OnlyMatching:       opts.OnlyMatching,
+		NullAfterPath:      opts.NullAfterPath,
+		ContextSeparator:   opts.ContextSeparator,
+		NoContextSeparator: opts.NoContextSeparator,
+		FieldMatchSep:      opts.FieldMatchSep,
+		FieldContextSep:    opts.FieldContextSep,
+		MaxColumns:         opts.MaxColumns,
+		MaxColumnsPreview:  opts.MaxColumnsPreview,
+		Trim:               opts.Trim,
+		IncludeZero:        opts.IncludeZero,
+		LineTerm:           m.LineTerm(),
+	}
+}
+
+func resolveColor(opts Options, isOutTTY bool) bool {
+	if opts.Pretty {
+		return true
+	}
+	switch opts.ColorWhen {
+	case "always", "ansi":
+		return true
+	case "never":
+		return false
+	default: // "auto"
+		return isOutTTY
+	}
+}
+
+func buildColors(opts Options) printer.ColorSpec {
+	c := printer.DefaultColorSpec()
+	for _, spec := range opts.ColorSpecs {
+		c.ApplyColorFlag(spec)
+	}
+	return c
+}
+
+func isTTY(v any) bool {
+	f, ok := v.(*os.File)
+	if !ok {
+		return false
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return (fi.Mode() & os.ModeCharDevice) != 0
+}
+
+func isRegularFile(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && !fi.IsDir()
+}
+
+const helpText = `ggrep - hyper-fast SIMD-accelerated drop-in replacement for ripgrep (Go 1.27+ GOEXPERIMENT=simd)
+
+USAGE:
+  ggrep [OPTIONS] PATTERN [PATH ...]
+  ggrep [OPTIONS] -e PATTERN ... [PATH ...]
+  ggrep [OPTIONS] -f PATTERNFILE ... [PATH ...]
+  ggrep [OPTIONS] --files [PATH ...]
+
+SEARCH OPTIONS:
+  -e, --regexp=PATTERN       A pattern to search for (repeatable)
+  -f, --file=PATTERNFILE     Search for patterns from the given file
+  -F, --fixed-strings        Treat patterns as literal strings (SIMD Memmem / Teddy)
+  -i, --ignore-case          Case-insensitive search
+  -s, --case-sensitive       Case-sensitive search (default)
+  -S, --smart-case           Case-insensitive if pattern is all lowercase
+  -v, --invert-match         Invert matching
+  -w, --word-regexp          Only show matches surrounded by word boundaries
+  -x, --line-regexp          Only show matches surrounded by line boundaries
+  -U, --multiline            Enable matching across multiple lines
+      --multiline-dotall     Allow '.' to match newlines
+      --crlf                 Use CRLF line terminators
+      --null-data            Use NUL as line terminator
+  -a, --text                 Search binary files as text
+      --binary               Search binary files (report matches)
+  -m, --max-count=NUM        Limit matching lines per file
+      --max-bytes=NUM        Limit bytes examined per file
+      --mmap / --no-mmap     Enable or disable memory-mapped file I/O
+  -z, --search-zip           Search inside gzip/bzip2 compressed files
+  -j, --threads=NUM          Number of worker threads
+
+FILTER OPTIONS:
+  -., --hidden               Search hidden files and directories
+  -L, --follow               Follow symbolic links
+  -g, --glob=GLOB            Include or exclude files/directories matching GLOB
+      --iglob=GLOB           Case-insensitive --glob
+  -G, --glob-not=GLOB        Exclude files/directories matching GLOB
+  -d, --max-depth=NUM        Descend at most NUM directories
+      --max-filesize=NUM     Ignore files larger than NUM (supports K, M, G)
+      --no-ignore            Don't respect .gitignore/.ignore/.rgignore
+  -t, --type=TYPE            Only search files matching TYPE
+  -T, --type-not=TYPE        Do not search files matching TYPE
+      --type-add=NAME:GLOB   Add custom file type glob
+      --type-list            List all supported file types
+  -u, --unrestricted         -u: no ignore, -uu: +hidden, -uuu: +binary
+
+OUTPUT OPTIONS:
+  -A, --after-context=NUM    Show NUM lines after each match
+  -B, --before-context=NUM   Show NUM lines before each match
+  -C, --context=NUM          Show NUM lines before and after each match
+  -b, --byte-offset          Print 0-based byte offset of each matching line
+      --color=WHEN           Colorize output (auto, always, never, ansi)
+      --colors=SPEC          Customize ANSI colors
+      --column               Show 1-based column numbers
+      --heading / --no-heading
+  -n, --line-number          Show 1-based line numbers
+  -N, --no-line-number       Suppress line numbers
+  -M, --max-columns=NUM      Omit lines longer than NUM bytes
+  -0, --null                 Print NUL byte after file paths
+  -o, --only-matching        Print only matched parts of a line
+      --passthru             Print both matching and non-matching lines
+  -p, --pretty               Alias for --color=always --heading --line-number
+  -q, --quiet                Do not print anything; exit 0 on first match
+  -r, --replace=TEXT         Replace matches with TEXT
+      --sort=path|modified   Sort results ascending
+      --sortr=path|modified  Sort results descending
+      --trim                 Trim leading ASCII whitespace
+      --vimgrep              Print vim-compatible results
+  -H, --with-filename        Always print file path
+  -I, --no-filename          Never print file path
+
+OUTPUT MODES:
+  -c, --count                Show count of matching lines per file
+      --count-matches        Show count of individual matches per file
+  -l, --files-with-matches   Print only paths with at least one match
+      --files-without-match  Print only paths with zero matches
+      --json                 Print results in ripgrep-compatible JSON Lines
+      --files                Print each file that would be searched
+      --stats                Print search statistics
+  -V, --version              Show version and SIMD backend
+  -h, --help                 Show this help
+`
