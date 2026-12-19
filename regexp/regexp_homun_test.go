@@ -22,6 +22,12 @@ func TestHomunRegexpParity(t *testing.T) {
 	fixedPatPool := gen.OneOf(
 		`[a-z]{3}[0-9]{2}`,
 		`\w{3}\s+\w{2}`,
+		`\w{4}\s+\w{3}\s+\w{2}`,
+		`[0-9]+\.[0-9]+ms`,
+		`[0-9]{1,2}\.[0-9]{1,3}ms`,
+		`user=[a-z]+`,
+		`func [A-Za-z_]+\(`,
+		`[A-Za-z]+ Holmes`,
 		`[0-9a-f]{4}`,
 		`\p{Greek}+`,
 		`(?s)a.*b`,
@@ -36,7 +42,9 @@ func TestHomunRegexpParity(t *testing.T) {
 		[]byte("ab"), []byte("a"), []byte("TODO: fix"),
 		[]byte("FIXME 12"), []byte("start"), []byte("\u017ftart"),
 		[]byte("kelvin"), []byte("\u212aelvin"),
-		[]byte("abc12"), []byte("deadbeef"), []byte("αβγ"),
+		[]byte("abc12"), []byte("12.34ms"), []byte("0.5ms"), []byte("user=alice"),
+		[]byte("func Foo_1("), []byte("Sherlock Holmes"),
+		[]byte("deadbeef"), []byte("αβγ"),
 		[]byte("\n"), []byte(" "), []byte(","),
 		[]byte{0xff, 0xfe, 'a', 'b'},
 	)
@@ -129,5 +137,5 @@ func TestHomunRegexpParity(t *testing.T) {
 		if stdRE.ReplaceAllStringFunc(s, fn) != ggRE.ReplaceAllStringFunc(s, fn) {
 			t.Fatalf("ReplaceAllStringFunc(%q, %q) mismatch", pat, s)
 		}
-	}, homun.WithChecks(600))
+	}, homun.WithChecks(1000))
 }

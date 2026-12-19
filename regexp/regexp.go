@@ -30,17 +30,20 @@ type Regexp struct {
 
 	plan compiledPlan
 
-	// Exact SIMD engines (stratLiteral / stratMultiLiteral)
-	memmem *simdsearch.Memmem
-	teddy  *simdsearch.Teddy
-	ac     *simdsearch.AhoCorasick
+	// Exact SIMD engines (stratLiteral / stratMultiLiteral / stratFastConcat)
+	useStdLitIdx  bool
+	memmem        *simdsearch.Memmem
+	teddy         *simdsearch.Teddy
+	ac            *simdsearch.AhoCorasick
+	fastConcat    *fastConcat
 
 	// Prefilter engines (stratPrefilter)
-	prefMemmem *simdsearch.Memmem
-	prefTeddy  *simdsearch.Teddy
-	prefSet    *simdsearch.ASCIISet
+	useStdPrefIdx bool
+	prefMemmem    *simdsearch.Memmem
+	prefTeddy     *simdsearch.Teddy
+	prefSet       *simdsearch.ASCIISet
 
-	// Pure-Go Byte-Level Lazy DFA (stratLazyDFA)
+	// Pure-Go Byte-Level Lazy DFA (stratLazyDFA / stratLazyDFAFull)
 	lazyDFA *dfa.LazyDFA
 
 	// Standard library fallback / submatch / POSIX engine (lazily compiled for pure literals)
@@ -126,7 +129,11 @@ func compile(expr string, posix bool) (*Regexp, error) {
 
 	switch plan.strat {
 	case stratLiteral:
-		re.memmem = simdsearch.NewMemmem(plan.lit, plan.litCI)
+		if !plan.litCI && simdsearch.ByteFreqRank(plan.lit[0]) <= 180 {
+			re.useStdLitIdx = true
+		} else {
+			re.memmem = simdsearch.NewMemmem(plan.lit, plan.litCI)
+		}
 		// stdRE stays lazily initialized (never compiled for pure Match/Find/ReplaceAll!)
 		return re, nil
 
@@ -139,6 +146,13 @@ func compile(expr string, posix bool) (*Regexp, error) {
 		return re, nil
 
 	case stratPrefilter:
+		// Upgrade simple disjoint ASCII concat patterns (e.g. `user=[a-z]+`,
+		// `func [A-Za-z_]+\(`, `[0-9]+\.[0-9]+ms`) to zero-stdlib fastConcat!
+		if fc := tryCompileFastConcat(synRE); fc != nil {
+			re.plan.strat = stratFastConcat
+			re.fastConcat = fc
+			return re, nil
+		}
 		stdRE, err := stdregexp.Compile(expr)
 		if err != nil {
 			return nil, err
@@ -147,7 +161,11 @@ func compile(expr string, posix bool) (*Regexp, error) {
 		re.stdOnce.Do(func() {})
 		switch plan.prefKind {
 		case prefSingle:
-			re.prefMemmem = simdsearch.NewMemmem(plan.prefLit, plan.prefCI)
+			if !plan.prefCI && simdsearch.ByteFreqRank(plan.prefLit[0]) <= 180 {
+				re.useStdPrefIdx = true
+			} else {
+				re.prefMemmem = simdsearch.NewMemmem(plan.prefLit, plan.prefCI)
+			}
 		case prefMulti:
 			if td := simdsearch.NewTeddy(plan.prefLits, plan.prefCI); td != nil {
 				re.prefTeddy = td
@@ -171,6 +189,20 @@ func compile(expr string, posix bool) (*Regexp, error) {
 		re.stdRE = stdRE
 		re.stdOnce.Do(func() {})
 		if ld, err := dfa.Compile(synRE, '\n'); err == nil {
+			re.lazyDFA = ld
+		} else {
+			re.plan.strat = stratStdlib
+		}
+		return re, nil
+
+	case stratLazyDFAFull:
+		stdRE, err := stdregexp.Compile(expr)
+		if err != nil {
+			return nil, err
+		}
+		re.stdRE = stdRE
+		re.stdOnce.Do(func() {})
+		if ld, err := dfa.CompileFull(synRE); err == nil {
 			re.lazyDFA = ld
 		} else {
 			re.plan.strat = stratStdlib
@@ -251,17 +283,20 @@ func (re *Regexp) String() string { return re.expr }
 // Copy returns a new Regexp object copied from re.
 func (re *Regexp) Copy() *Regexp {
 	cp := &Regexp{
-		expr:       re.expr,
-		posix:      re.posix,
-		longest:    re.longest,
-		plan:       re.plan,
-		memmem:     re.memmem,
-		teddy:      re.teddy,
-		ac:         re.ac,
-		prefMemmem: re.prefMemmem,
-		prefTeddy:  re.prefTeddy,
-		prefSet:    re.prefSet,
-		lazyDFA:    re.lazyDFA,
+		expr:          re.expr,
+		posix:         re.posix,
+		longest:       re.longest,
+		plan:          re.plan,
+		useStdLitIdx:  re.useStdLitIdx,
+		memmem:        re.memmem,
+		teddy:         re.teddy,
+		ac:            re.ac,
+		fastConcat:    re.fastConcat,
+		useStdPrefIdx: re.useStdPrefIdx,
+		prefMemmem:    re.prefMemmem,
+		prefTeddy:     re.prefTeddy,
+		prefSet:       re.prefSet,
+		lazyDFA:       re.lazyDFA,
 	}
 	if re.stdRE != nil {
 		cp.stdRE = re.stdRE.Copy()
@@ -300,9 +335,12 @@ func (re *Regexp) UnmarshalText(text []byte) error {
 	re.posix = newRE.posix
 	re.longest = newRE.longest
 	re.plan = newRE.plan
+	re.useStdLitIdx = newRE.useStdLitIdx
 	re.memmem = newRE.memmem
 	re.teddy = newRE.teddy
 	re.ac = newRE.ac
+	re.fastConcat = newRE.fastConcat
+	re.useStdPrefIdx = newRE.useStdPrefIdx
 	re.prefMemmem = newRE.prefMemmem
 	re.prefTeddy = newRE.prefTeddy
 	re.prefSet = newRE.prefSet
@@ -320,6 +358,9 @@ func (re *Regexp) UnmarshalText(text []byte) error {
 func (re *Regexp) findPrefilter(b []byte) int {
 	switch re.plan.prefKind {
 	case prefSingle:
+		if re.useStdPrefIdx {
+			return bytes.Index(b, re.plan.prefLit)
+		}
 		return re.prefMemmem.Find(b)
 	case prefMulti:
 		pos, _ := re.prefTeddy.Find(b)
@@ -416,7 +457,12 @@ func (re *Regexp) findIndexAt(b []byte, from int) (int, int) {
 	}
 	switch re.plan.strat {
 	case stratLiteral:
-		idx := re.memmem.Find(b[from:])
+		var idx int
+		if re.useStdLitIdx {
+			idx = bytes.Index(b[from:], re.plan.lit)
+		} else {
+			idx = re.memmem.Find(b[from:])
+		}
 		if idx < 0 {
 			return -1, -1
 		}
@@ -435,6 +481,9 @@ func (re *Regexp) findIndexAt(b []byte, from int) (int, int) {
 		pos := from + idx
 		mlen = re.resolveMultiLen(b, pos, mlen)
 		return pos, pos + mlen
+
+	case stratFastConcat:
+		return re.fastConcat.findAt(b, from)
 
 	case stratPrefilter:
 		// Fast negative rejection & line/prefix jumping
@@ -521,6 +570,9 @@ func (re *Regexp) findIndexAt(b []byte, from int) (int, int) {
 func (re *Regexp) Match(b []byte) bool {
 	switch re.plan.strat {
 	case stratLiteral:
+		if re.useStdLitIdx {
+			return bytes.Index(b, re.plan.lit) >= 0
+		}
 		return re.memmem.Find(b) >= 0
 	case stratMultiLiteral:
 		if re.teddy != nil {
@@ -529,9 +581,20 @@ func (re *Regexp) Match(b []byte) bool {
 		}
 		pos, _ := re.ac.Find(b)
 		return pos >= 0
+	case stratFastConcat:
+		s, _ := re.fastConcat.findAt(b, 0)
+		return s >= 0
 	case stratLazyDFA:
 		if re.canUseLazyDFA(b) {
 			_, _, ok, fallback := re.lazyDFA.FindNextMatchingLine(b, 0)
+			if !fallback {
+				return ok
+			}
+		}
+		return re.stdRE.Match(b)
+	case stratLazyDFAFull:
+		if re.canUseLazyDFA(b) {
+			ok, fallback := re.lazyDFA.HasMatchFull(b)
 			if !fallback {
 				return ok
 			}
@@ -585,8 +648,8 @@ func (re *Regexp) FindString(s string) string {
 
 func (re *Regexp) FindSubmatchIndex(b []byte) []int {
 	switch re.plan.strat {
-	case stratLiteral, stratMultiLiteral:
-		// Pure literal/alternation may still contain capture groups (e.g. `(foo)`).
+	case stratLiteral, stratMultiLiteral, stratFastConcat:
+		// Pure literal/alternation/fastConcat may still contain capture groups (e.g. `(foo)`).
 		// If NumSubexp() == 0, avoid stdlib completely!
 		s, e := re.findIndexAt(b, 0)
 		if s < 0 {
@@ -668,7 +731,7 @@ func (re *Regexp) FindReaderSubmatchIndex(r io.RuneReader) []int {
 
 func (re *Regexp) canFastFindAll() bool {
 	switch re.plan.strat {
-	case stratLiteral, stratMultiLiteral:
+	case stratLiteral, stratMultiLiteral, stratFastConcat:
 		return true
 	case stratPrefilter, stratLazyDFA:
 		return !re.plan.canMatchNewline && !re.plan.hasAnyAnchor
@@ -708,10 +771,18 @@ func (re *Regexp) FindAllIndex(b []byte, n int) [][]int {
 	if !re.canFastFindAll() {
 		return re.std().FindAllIndex(b, n)
 	}
-	var out [][]int
+	var slab []int
 	re.allMatches(b, n, func(s, e int) {
-		out = append(out, []int{s, e})
+		slab = append(slab, s, e)
 	})
+	if len(slab) == 0 {
+		return nil
+	}
+	count := len(slab) / 2
+	out := make([][]int, count)
+	for i := range count {
+		out[i] = slab[2*i : 2*i+2 : 2*i+2]
+	}
 	return out
 }
 

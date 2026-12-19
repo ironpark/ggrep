@@ -36,12 +36,13 @@ type nfaInst struct {
 }
 
 type byteNFA struct {
-	insts      []nfaInst
-	start      uint32
-	anchored   bool // true if pattern starts with ^ (BeginLine / BeginText)
-	hasEndLine bool // true if pattern uses $ (EndLine / EndText)
-	lineTerm   byte
-	classes    ByteClasses
+	insts       []nfaInst
+	start       uint32
+	anchored    bool // true if pattern starts with ^ (BeginLine / BeginText)
+	hasEndLine  bool // true if pattern uses $ (EndLine / EndText)
+	noLineReset bool // true for full-buffer matching (CompileFull): lineTerm does not reset state
+	lineTerm    byte
+	classes     ByteClasses
 }
 
 // ByteClasses maps each of the 256 byte values to a compact equivalence class ID [0..numClasses-1].
@@ -159,6 +160,66 @@ func compileByteNFA(re *syntax.Regexp, lineTerm byte) (*byteNFA, error) {
 
 	nfa.classes = computeByteClasses(nfa.insts, lineTerm)
 	return nfa, nil
+}
+
+// compileByteNFAFull compiles an unanchored, anchor-free syntax.Regexp for full-buffer
+// matching where newlines do not reset DFA state (e.g. patterns with \s or (?s)).
+func compileByteNFAFull(re *syntax.Regexp) (*byteNFA, error) {
+	re = re.Simplify()
+	for re.Op == syntax.OpCapture && len(re.Sub) == 1 {
+		re = re.Sub[0]
+	}
+	if err := validateASTFull(re); err != nil {
+		return nil, err
+	}
+	b := &nfaBuilder{
+		insts:     make([]nfaInst, 0, 128),
+		lineTerm:  '\n',
+		byteMemo:  make(map[uint64]uint32, 256),
+		splitMemo: make(map[uint64]uint32, 256),
+	}
+	matchID, _ := b.add(nfaInst{op: opMatch})
+	startID, err := b.compile(re, matchID)
+	if err != nil {
+		return nil, err
+	}
+	nfa := &byteNFA{
+		insts:       b.insts,
+		start:       startID,
+		noLineReset: true,
+		lineTerm:    '\n',
+	}
+	if nfa.isNullable() {
+		return nil, ErrUnsupported
+	}
+	nfa.classes = computeByteClasses(nfa.insts, '\n')
+	return nfa, nil
+}
+
+func validateASTFull(re *syntax.Regexp) error {
+	switch re.Op {
+	case syntax.OpNoMatch, syntax.OpEmptyMatch,
+		syntax.OpBeginLine, syntax.OpBeginText,
+		syntax.OpEndLine, syntax.OpEndText,
+		syntax.OpWordBoundary, syntax.OpNoWordBoundary:
+		return ErrUnsupported
+	case syntax.OpLiteral, syntax.OpCharClass, syntax.OpAnyCharNotNL, syntax.OpAnyChar:
+		return nil
+	case syntax.OpCapture, syntax.OpStar, syntax.OpPlus, syntax.OpQuest:
+		if len(re.Sub) != 1 {
+			return ErrUnsupported
+		}
+		return validateASTFull(re.Sub[0])
+	case syntax.OpConcat, syntax.OpAlternate:
+		for _, sub := range re.Sub {
+			if err := validateASTFull(sub); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return ErrUnsupported
+	}
 }
 
 func validateAST(re *syntax.Regexp) error {

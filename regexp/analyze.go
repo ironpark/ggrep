@@ -15,8 +15,10 @@ const (
 	stratStdlib strategy = iota
 	stratLiteral
 	stratMultiLiteral
+	stratFastConcat
 	stratPrefilter
 	stratLazyDFA
+	stratLazyDFAFull
 )
 
 type prefilterKind uint8
@@ -152,9 +154,14 @@ func analyzePattern(re *syntax.Regexp) compiledPlan {
 		return base
 	}
 
-	// 4. Literal-free single-line unanchored pattern -> candidate for Byte-Level Lazy DFA
-	if !canNL && !anyAnchor {
-		base.strat = stratLazyDFA
+	// 4. Literal-free unanchored pattern -> candidate for Byte-Level Lazy DFA
+	// Single-line uses line-oriented LazyDFA; multiline (e.g. \s+) uses full-buffer CompileFull.
+	if !anyAnchor {
+		if !canNL {
+			base.strat = stratLazyDFA
+		} else {
+			base.strat = stratLazyDFAFull
+		}
 		return base
 	}
 

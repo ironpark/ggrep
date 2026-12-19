@@ -98,6 +98,33 @@ func Compile(re *syntax.Regexp, lineTerm byte) (*LazyDFA, error) {
 	return d, nil
 }
 
+// CompileFull compiles an unanchored, anchor-free syntax.Regexp for full-buffer matching
+// without resetting DFA state at newlines (supporting \s, (?s), and multi-line patterns).
+func CompileFull(re *syntax.Regexp) (*LazyDFA, error) {
+	nfa, err := compileByteNFAFull(re)
+	if err != nil {
+		return nil, err
+	}
+	var rep [256]byte
+	var haveRep [256]bool
+	for b := range 256 {
+		c := nfa.classes.table[b]
+		if !haveRep[c] {
+			haveRep[c] = true
+			rep[c] = byte(b)
+		}
+	}
+	d := &LazyDFA{
+		nfa:      nfa,
+		classRep: rep,
+	}
+	d.startClosure = d.computeStartClosure()
+	d.cachePool.New = func() any {
+		return d.NewCache()
+	}
+	return d, nil
+}
+
 // NumClasses returns the number of compressed byte equivalence classes.
 func (d *LazyDFA) NumClasses() int {
 	return d.nfa.classes.numClasses
@@ -315,7 +342,7 @@ func (c *Cache) computeTransition(prevSid uint64, cls uint8) (uint64, bool) {
 	prevIdx := uint32(prevSid >> sidShift)
 
 	// Line terminator class resets cleanly to startState (or matches immediately if endMatch).
-	if cls == nfa.classes.nlClass {
+	if !nfa.noLineReset && cls == nfa.classes.nlClass {
 		next := startState
 		if c.endMatch[prevIdx] {
 			next = stateMatch
@@ -716,6 +743,66 @@ func (d *LazyDFA) findNextMatchingLine(cache *Cache, buf []byte, from int) (line
 		pos = end
 	}
 	return 0, 0, false, false
+}
+
+// HasMatchFull reports whether buf contains any match of a CompileFull LazyDFA,
+// scanning across newlines without resetting state.
+func (d *LazyDFA) HasMatchFull(buf []byte) (matched bool, fallback bool) {
+	if len(buf) == 0 {
+		return false, false
+	}
+	cache := d.GetCache()
+	defer d.PutCache(cache)
+
+	colOff := &cache.colOff
+	bufBase := unsafe.Pointer(unsafe.SliceData(buf))
+	i, end := 0, len(buf)
+	sid := startState
+
+	for {
+		base := unsafe.Pointer(unsafe.SliceData(cache.trans))
+		for i+4 <= end {
+			p0 := unsafe.Add(base, colOff[*(*byte)(unsafe.Add(bufBase, i))])
+			p1 := unsafe.Add(base, colOff[*(*byte)(unsafe.Add(bufBase, i+1))])
+			p2 := unsafe.Add(base, colOff[*(*byte)(unsafe.Add(bufBase, i+2))])
+			p3 := unsafe.Add(base, colOff[*(*byte)(unsafe.Add(bufBase, i+3))])
+			s := *(*uint64)(unsafe.Add(p0, sid))
+			s = *(*uint64)(unsafe.Add(p1, s))
+			s = *(*uint64)(unsafe.Add(p2, s))
+			s = *(*uint64)(unsafe.Add(p3, s))
+			if s < startState {
+				break
+			}
+			sid = s
+			i += 4
+		}
+		if i >= end {
+			return false, false
+		}
+		for k := 0; k < 4 && i < end; k++ {
+			cls := d.nfa.classes.table[buf[i]]
+			next := cache.trans[cache.idx(uint32(sid>>sidShift), cls)]
+			if next == stateUnknown {
+				comp, fl := cache.computeTransition(sid, cls)
+				if fl {
+					return false, true
+				}
+				next = comp
+			}
+			switch {
+			case next >= startState:
+				sid = next
+				i++
+			case next == stateMatch:
+				return true, false
+			default: // stateDead
+				return false, false
+			}
+		}
+		if i >= end {
+			return false, false
+		}
+	}
 }
 
 // MatchLine tests whether a single line (without trailing lineTerm) matches.
