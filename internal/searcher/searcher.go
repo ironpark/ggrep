@@ -256,6 +256,8 @@ func (s *Searcher) searchReaderWithWorker(w *workerState, r io.Reader, displayPa
 
 	// For multiline, files-with/without-match, or small streams, read whole input (or stream chunks for standard/count).
 	if s.cfg.Matcher.IsMultiline() ||
+		s.cfg.InvertMatch ||
+		s.cfg.Passthru ||
 		s.cfg.Printer.Mode == printer.ModeFilesWithMatches ||
 		s.cfg.Printer.Mode == printer.ModeFilesWithoutMatch ||
 		s.cfg.BeforeContext > 0 || s.cfg.AfterContext > 0 {

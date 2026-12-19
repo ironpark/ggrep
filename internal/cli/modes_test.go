@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ironpark/homun"
+	"github.com/ironpark/homun/gen"
+
 	"github.com/ironpark/ggrep/internal/cli"
 )
 
@@ -541,4 +544,329 @@ func TestMultiCallArgv0Dispatch(t *testing.T) {
 			t.Fatalf("argv0 fd: code=%d out=%q err=%q", code, out.String(), errBuf.String())
 		}
 	}
+}
+
+func TestFdComprehensiveFlags(t *testing.T) {
+	dir := makeModeFixture(t)
+
+	// Add .fdignore, .git/info/exclude, executable script, and sized files
+	if err := os.WriteFile(filepath.Join(dir, ".fdignore"), []byte("fd_ignored.txt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fd_ignored.txt"), []byte("skip me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".git", "info"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".git", "info", "exclude"), []byte("info_excluded.txt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "info_excluded.txt"), []byte("skip via git/info/exclude"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bigFile := filepath.Join(dir, "big.bin")
+	if err := os.WriteFile(bigFile, bytes.Repeat([]byte("A"), 2048), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.WriteFile(filepath.Join(dir, "run.sh"), []byte("#!/bin/sh\necho ok\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// .fdignore & .git/info/exclude are both respected by default
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--fd", "", dir}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("fd default exit=%d err=%q", code, errBuf.String())
+		}
+		if strings.Contains(out.String(), "fd_ignored.txt") || strings.Contains(out.String(), "info_excluded.txt") {
+			t.Fatalf("expected .fdignore and .git/info/exclude respected, got:\n%s", out.String())
+		}
+	}
+
+	// --no-ignore-vcs ignores .gitignore and .git/info/exclude, but still respects .fdignore
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--fd", "--no-ignore-vcs", "", dir}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("fd --no-ignore-vcs exit=%d err=%q", code, errBuf.String())
+		}
+		got := out.String()
+		if !strings.Contains(got, "ignored.log") || !strings.Contains(got, "info_excluded.txt") {
+			t.Fatalf("expected gitignored files included with --no-ignore-vcs, got:\n%s", got)
+		}
+		if strings.Contains(got, "fd_ignored.txt") {
+			t.Fatalf("expected .fdignore still respected with --no-ignore-vcs, got:\n%s", got)
+		}
+	}
+
+	// -t d -t e finds ONLY empty directories (sub/empty_dir), not empty.txt or non-empty dirs
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--fd", "-t", "d", "-t", "e", "", dir}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("fd -t d -t e exit=%d err=%q", code, errBuf.String())
+		}
+		lines := sortedNonEmptyLines(out.String())
+		want := []string{filepath.Join(dir, "sub", "empty_dir")}
+		if !slices.Equal(lines, want) {
+			t.Fatalf("fd -t d -t e got %v, want %v", lines, want)
+		}
+	}
+
+	// -t f -t x finds executable files on Unix
+	if runtime.GOOS != "windows" {
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--fd", "-t", "f", "-t", "x", "", dir}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("fd -t f -t x exit=%d err=%q", code, errBuf.String())
+		}
+		lines := sortedNonEmptyLines(out.String())
+		want := []string{filepath.Join(dir, "run.sh")}
+		if !slices.Equal(lines, want) {
+			t.Fatalf("fd -t f -t x got %v, want %v", lines, want)
+		}
+	}
+
+	// -S size range (+1k) matches big.bin only
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--fd", "-t", "f", "-S", "+1k", "", dir}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("fd -S +1k exit=%d err=%q", code, errBuf.String())
+		}
+		lines := sortedNonEmptyLines(out.String())
+		want := []string{bigFile}
+		if !slices.Equal(lines, want) {
+			t.Fatalf("fd -S +1k got %v, want %v", lines, want)
+		}
+	}
+
+	// -g glob, -F fixed-strings, -s case-sensitive, -0 print0, -q quiet, --exact-depth, -a absolute
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--fd", "-g", "*.md", dir}, nil, &out, &errBuf)
+		if code != 0 || strings.TrimSpace(out.String()) != filepath.Join(dir, "sub", "deep", "leaf.md") {
+			t.Fatalf("fd -g *.md: code=%d out=%q", code, out.String())
+		}
+
+		out.Reset()
+		code = cli.Run([]string{"--fd", "-F", "alpha.go", "-0", dir}, nil, &out, &errBuf)
+		if code != 0 || out.String() != filepath.Join(dir, "alpha.go")+"\x00" {
+			t.Fatalf("fd -F -0: code=%d out=%q", code, out.String())
+		}
+
+		out.Reset()
+		code = cli.Run([]string{"--fd", "-s", "ALPHA", dir}, nil, &out, &errBuf)
+		if code != 0 || out.Len() != 0 {
+			t.Fatalf("fd -s ALPHA expected no matches, got code=%d out=%q", code, out.String())
+		}
+
+		out.Reset()
+		code = cli.Run([]string{"--fd", "-q", "alpha", dir}, nil, &out, &errBuf)
+		if code != 0 || out.Len() != 0 {
+			t.Fatalf("fd -q hit expected code=0 empty out, got code=%d out=%q", code, out.String())
+		}
+
+		out.Reset()
+		code = cli.Run([]string{"--fd", "-q", "definitely_not_present_xyz", dir}, nil, &out, &errBuf)
+		if code != 1 {
+			t.Fatalf("fd -q miss expected code=1, got %d", code)
+		}
+
+		out.Reset()
+		code = cli.Run([]string{"--fd", "--exact-depth", "3", "-t", "f", "", dir}, nil, &out, &errBuf)
+		if code != 0 || strings.TrimSpace(out.String()) != filepath.Join(dir, "sub", "deep", "leaf.md") {
+			t.Fatalf("fd --exact-depth 3: code=%d out=%q", code, out.String())
+		}
+
+		out.Reset()
+		code = cli.Run([]string{"--fd", "-a", "alpha.go", dir}, nil, &out, &errBuf)
+		if code != 0 || !filepath.IsAbs(strings.TrimSpace(out.String())) {
+			t.Fatalf("fd -a expected absolute path, got code=%d out=%q", code, out.String())
+		}
+	}
+
+	// -X batch exec (Unix)
+	if runtime.GOOS != "windows" {
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--fd", "-e", "md", "", dir, "-X", "echo", "ALL:"}, nil, &out, &errBuf)
+		if code != 0 || strings.TrimSpace(out.String()) != "ALL: "+filepath.Join(dir, "sub", "deep", "leaf.md") {
+			t.Fatalf("fd -X batch: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+}
+
+// Differential PBT against system /usr/bin/grep across BRE, ERE, fixed strings, and backreferences.
+func TestHomunGrepVsSystemGrepParity(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("system grep parity PBT runs on Unix")
+	}
+	grepBin, err := exec.LookPath("grep")
+	if err != nil {
+		t.Skip("system grep not found in PATH")
+	}
+
+	brePats := gen.OneOf(
+		`foo`,
+		`^foo`,
+		`bar$`,
+		`foo+bar`,
+		`[a-z][0-9]`,
+		`\(foo\|bar\)`,
+		`\([a-z][a-z]\) \1`,
+		`foo.*bar`,
+	)
+	erePats := gen.OneOf(
+		`foo|bar`,
+		`[a-z]+[0-9]+`,
+		`(ab)+`,
+		`^hello`,
+		`world$`,
+	)
+	fixedPats := gen.OneOf(`foo+bar`, `(literal)`, `[a-z]`, `hello`)
+	lineTok := gen.OneOf("foo", "bar", "FOO", "foo+bar", "ab", "ab ab", "aa aa", "a1", "hello", "world", "(literal)", "[a-z]", " ")
+
+	homun.Check(t, func(t *homun.T) {
+		mode := t.Draw("mode", gen.OneOf("bre", "ere", "fixed"))
+		ci := t.Draw("ci", gen.Bool())
+		inv := t.Draw("inv", gen.Bool())
+		lineNum := t.Draw("n", gen.Bool())
+		countOnly := t.Draw("c", gen.Bool())
+
+		var pat string
+		var args []string
+		switch mode {
+		case "bre":
+			pat = t.Draw("brePat", brePats)
+		case "ere":
+			pat = t.Draw("erePat", erePats)
+			args = append(args, "-E")
+		case "fixed":
+			pat = t.Draw("fixedPat", fixedPats)
+			args = append(args, "-F")
+		}
+		if ci {
+			args = append(args, "-i")
+		}
+		if inv {
+			args = append(args, "-v")
+		}
+		if lineNum {
+			args = append(args, "-n")
+		}
+		if countOnly {
+			args = append(args, "-c")
+		}
+		args = append(args, "--", pat)
+
+		nLines := t.Draw("nLines", gen.IntRange(1, 8))
+		var input strings.Builder
+		for range nLines {
+			nTok := t.Draw("nTok", gen.IntRange(1, 4))
+			for j := range nTok {
+				if j > 0 {
+					input.WriteByte(' ')
+				}
+				input.WriteString(t.Draw("tok", lineTok))
+			}
+			input.WriteByte('\n')
+		}
+		text := input.String()
+
+		cmd := exec.Command(grepBin, args...)
+		cmd.Stdin = strings.NewReader(text)
+		wantOut, wantErr := cmd.Output()
+		wantCode := 0
+		if wantErr != nil {
+			if ee, ok := wantErr.(*exec.ExitError); ok {
+				wantCode = ee.ExitCode()
+			} else {
+				t.Fatalf("exec grep failed: %v", wantErr)
+			}
+		}
+
+		var gotOut, gotErr bytes.Buffer
+		gotCode := cli.Run(append([]string{"--grep"}, args...), strings.NewReader(text), &gotOut, &gotErr)
+		if gotCode != wantCode || gotOut.String() != string(wantOut) {
+			t.Fatalf("grep parity mismatch args=%v input=%q:\nwant (code=%d): %q\ngot  (code=%d): %q (err=%q)",
+				args, text, wantCode, string(wantOut), gotCode, gotOut.String(), gotErr.String())
+		}
+
+		t.Classify("mode:"+mode, true)
+		t.Classify("matched", wantCode == 0)
+	}, homun.WithChecks(100), homun.WithPropID("grep_vs_system_grep_parity"))
+}
+
+// Differential PBT against system /usr/bin/find over random POSIX boolean expressions.
+func TestHomunFindVsSystemFindParity(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("system find parity PBT runs on Unix")
+	}
+	findBin, err := exec.LookPath("find")
+	if err != nil {
+		t.Skip("system find not found in PATH")
+	}
+
+	dir := makeModeFixture(t)
+	termGen := gen.OneOf(
+		[]string{"-name", "*.go"},
+		[]string{"-name", "*.txt"},
+		[]string{"-iname", "*ALPHA*"},
+		[]string{"-type", "f"},
+		[]string{"-type", "d"},
+		[]string{"-empty"},
+		[]string{"-size", "+0c"},
+		[]string{"-size", "0c"},
+	)
+
+	homun.Check(t, func(t *homun.T) {
+		maxDepth := t.Draw("maxdepth", gen.OneOf(-1, 1, 2, 3))
+		minDepth := t.Draw("mindepth", gen.OneOf(0, 1))
+		neg1 := t.Draw("neg1", gen.Bool())
+		useOr := t.Draw("useOr", gen.Bool())
+		t1 := t.Draw("t1", termGen)
+		t2 := t.Draw("t2", termGen)
+
+		args := []string{dir}
+		if maxDepth >= 0 {
+			args = append(args, "-maxdepth", string(rune('0'+maxDepth)))
+		}
+		if minDepth > 0 {
+			args = append(args, "-mindepth", string(rune('0'+minDepth)))
+		}
+		args = append(args, "(")
+		if neg1 {
+			args = append(args, "!")
+		}
+		args = append(args, t1...)
+		if useOr {
+			args = append(args, "-o")
+		} else {
+			args = append(args, "-a")
+		}
+		args = append(args, t2...)
+		args = append(args, ")")
+
+		wantOut, err := exec.Command(findBin, args...).Output()
+		if err != nil {
+			t.Fatalf("system find %v failed: %v", args, err)
+		}
+		var gotOut, gotErr bytes.Buffer
+		gotCode := cli.Run(append([]string{"--find"}, args...), nil, &gotOut, &gotErr)
+		if gotCode != 0 {
+			t.Fatalf("gg --find %v exit=%d err=%q", args, gotCode, gotErr.String())
+		}
+		wantLines := sortedNonEmptyLines(string(wantOut))
+		gotLines := sortedNonEmptyLines(gotOut.String())
+		if !slices.Equal(gotLines, wantLines) {
+			t.Fatalf("find parity mismatch args=%v:\nwant: %v\ngot:  %v", args, wantLines, gotLines)
+		}
+
+		t.Classify("has_results", len(wantLines) > 0)
+		t.Classify("or_expr", useOr)
+	}, homun.WithChecks(80), homun.WithPropID("find_vs_system_find_parity"))
 }

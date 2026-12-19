@@ -2,16 +2,22 @@ package backref_test
 
 import (
 	"bytes"
+	"context"
+	"os"
+	"path/filepath"
 	"regexp"
 	"regexp/syntax"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ironpark/homun"
 	"github.com/ironpark/homun/gen"
 
 	"github.com/ironpark/ggrep/internal/backref"
+	"github.com/ironpark/ggrep/internal/index"
 	"github.com/ironpark/ggrep/internal/matcher"
 )
 
@@ -213,4 +219,222 @@ func fmtInts(v []int) []byte {
 		b.WriteByte(',')
 	}
 	return b.Bytes()
+}
+
+func TestBackrefSentinelCollisionAndReDoSGuard(t *testing.T) {
+	// Pattern literally contains U+10F001 (first default Plane-16 sentinel) alongside \1:
+	// rewriteBackrefs must automatically pick a non-colliding sentinel block.
+	pat := "(\U0010F001[a-z]+)-\\1"
+	re, err := backref.Compile(pat)
+	if err != nil {
+		t.Fatalf("Compile with literal PUA rune failed: %v", err)
+	}
+	hit := "\U0010F001abc-\U0010F001abc"
+	miss := "\U0010F001abc-\U0010F001xyz"
+	if !re.Match([]byte(hit)) {
+		t.Fatalf("expected match on %q", hit)
+	}
+	if re.Match([]byte(miss)) {
+		t.Fatalf("expected non-match on %q", miss)
+	}
+
+	// Catastrophic backtracking pattern must terminate quickly via step budget without hanging.
+	redos, err := backref.Compile(`(a+)+b\1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_ = redos.Match([]byte(strings.Repeat("a", 40) + "c"))
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("ReDoS guard took too long: %v", d)
+	}
+}
+
+func TestBackrefNamedCapturesWordLineAndMultiline(t *testing.T) {
+	// Named capture expansion ${tag}
+	re, err := backref.Compile(`<(?P<tag>[a-z]+)>([^<]*)</\1>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(re.ReplaceAll([]byte("<b>hi</b> <i>there</i>"), []byte("${tag}=$2")))
+	if got != "b=hi i=there" {
+		t.Fatalf("named expand = %q, want %q", got, "b=hi i=there")
+	}
+
+	// WordRegexp (-w) and LineRegexp (-x) through internal/matcher
+	mw, err := matcher.Compile(matcher.Config{
+		Patterns:   []string{`([a-z]+)\1`},
+		WordRegexp: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mw.HasAnyMatch([]byte("xababy")) {
+		t.Fatal("word-regexp backref should not match inside xababy")
+	}
+	if !mw.HasAnyMatch([]byte("hello abab world")) {
+		t.Fatal("word-regexp backref should match whole word abab")
+	}
+
+	mx, err := matcher.Compile(matcher.Config{
+		Patterns:   []string{`([a-z]+):\1`},
+		LineRegexp: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mx.HasAnyMatch([]byte("prefix foo:foo")) {
+		t.Fatal("line-regexp backref should not match partial line")
+	}
+	if !mx.HasAnyMatch([]byte("foo:foo")) {
+		t.Fatal("line-regexp backref should match full line")
+	}
+
+	// Multiline (-U) backref matching across newline
+	mu, err := matcher.Compile(matcher.Config{
+		Patterns:  []string{`([a-z]+)\n\1`},
+		Multiline: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !mu.HasAnyMatch([]byte("alpha\nbeta\nbeta\ngamma\n")) {
+		t.Fatal("multiline backref should match repeated lines")
+	}
+	if mu.HasAnyMatch([]byte("alpha\nbeta\ngamma\n")) {
+		t.Fatal("multiline backref should not match distinct lines")
+	}
+}
+
+func TestBackrefTrigramIndexPruningParity(t *testing.T) {
+	ctx := context.Background()
+	repo := t.TempDir()
+	cacheDir := t.TempDir()
+
+	files := map[string]string{
+		"match.txt":   "alpha === alpha\n",
+		"nomatch.txt": "alpha === beta\n",
+		"other.txt":   "completely unrelated content\n",
+	}
+	past := time.Now().Add(-5 * time.Second)
+	for name, body := range files {
+		p := filepath.Join(repo, name)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chtimes(p, past, past)
+	}
+
+	idx, err := index.Open(ctx, index.OpenConfig{
+		Root:         repo,
+		CacheDir:     cacheDir,
+		ForceRebuild: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idx.Close()
+
+	m, err := matcher.Compile(matcher.Config{Patterns: []string{`([a-z]+) === \1`}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := index.CompileMatcherQuery(m)
+	cands, pruned, err := idx.Candidates(ctx, q, index.CandidateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pruned {
+		t.Fatal("expected trigram index to prune using literal ' === ' from WildcardAST")
+	}
+	if slices.Contains(cands, "other.txt") {
+		t.Fatalf("expected other.txt pruned by trigram index, got %v", cands)
+	}
+	if !slices.Contains(cands, "match.txt") {
+		t.Fatalf("match.txt must be in candidates (zero false negatives), got %v", cands)
+	}
+}
+
+// Reference oracle PBT: verify backref.Regexp + SIMD-prefiltered matcher against an
+// independent pure-Go oracle for repeated words, paired tags, and nested captures.
+func TestHomunBackrefOracleAndSIMDPrefilterParity(t *testing.T) {
+	wordGen := gen.OneOf("a", "ab", "foo", "Bar", "BAZ", "x1", "안", "пр")
+	sepGen := gen.OneOf(" ", " === ", "-", ":")
+
+	homun.Check(t, func(t *homun.T) {
+		ci := t.Draw("ci", gen.Bool())
+		nLines := t.Draw("nLines", gen.IntRange(1, 8))
+		var lines []string
+		for range nLines {
+			w1 := t.Draw("w1", wordGen)
+			sep := t.Draw("sep", sepGen)
+			w2 := t.Draw("w2", wordGen)
+			lines = append(lines, w1+sep+w2)
+		}
+		buf := []byte(strings.Join(lines, "\n") + "\n")
+
+		// Pattern with a required literal " === " so matcher uses simd-memmem+backref
+		pat := `^([^\s=]+) === \1$`
+		flags := syntax.Perl &^ syntax.OneLine
+		if ci {
+			flags |= syntax.FoldCase
+		}
+		raw, err := backref.CompileWithFlags(pat, flags)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := matcher.Compile(matcher.Config{
+			Patterns:   []string{pat},
+			IgnoreCase: ci,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Independent oracle: check each line directly
+		var wantLines []string
+		for _, line := range lines {
+			lhs, rhs, ok := strings.Cut(line, " === ")
+			if !ok || lhs == "" {
+				continue
+			}
+			eq := lhs == rhs
+			if ci {
+				eq = strings.EqualFold(lhs, rhs)
+			}
+			if eq {
+				wantLines = append(wantLines, line)
+			}
+		}
+
+		// Compare raw backref VM line-by-line against oracle
+		var rawLines []string
+		for _, line := range lines {
+			if raw.Match([]byte(line)) {
+				rawLines = append(rawLines, line)
+			}
+		}
+		if !slices.Equal(rawLines, wantLines) {
+			t.Fatalf("raw backref mismatch (ci=%v):\nlines=%q\ngot=%q\nwant=%q", ci, lines, rawLines, wantLines)
+		}
+
+		// Compare SIMD-prefiltered matcher against oracle
+		var gotLines []string
+		off := 0
+		for off < len(buf) {
+			s, e, found := m.FindNextMatchingLine(buf, off)
+			if !found {
+				break
+			}
+			gotLines = append(gotLines, string(buf[s:e]))
+			off = e + 1
+		}
+		if !slices.Equal(gotLines, wantLines) {
+			t.Fatalf("SIMD+backref matcher mismatch (strat=%s, ci=%v):\nlines=%q\ngot=%q\nwant=%q",
+				m.StrategyName(), ci, lines, gotLines, wantLines)
+		}
+
+		t.Classify("has_match", len(wantLines) > 0)
+		t.Classify("no_match", len(wantLines) == 0)
+	}, homun.WithChecks(300), homun.WithPropID("backref_oracle_and_simd_prefilter_parity"))
 }

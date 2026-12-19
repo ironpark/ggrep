@@ -100,3 +100,40 @@ func TestLinkRgFlagsParse(t *testing.T) {
 		t.Fatalf("expected exit 2 when combining --link-rg and --unlink-rg, got %d", code)
 	}
 }
+
+func TestLinkRgCrossDirAndSelfGuard(t *testing.T) {
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+	ggName := "gg"
+	if runtime.GOOS == "windows" {
+		ggName = "gg.exe"
+	}
+	ggExe := filepath.Join(srcDir, ggName)
+	if err := os.WriteFile(ggExe, []byte("fake-gg-binary-crossdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	if err := linkRg(ggExe, dstDir, false, &out); err != nil {
+		t.Fatalf("cross-dir linkRg failed: %v", err)
+	}
+	rgPath := filepath.Join(dstDir, rgBinaryName())
+	if !isLinkedToGG(rgPath, ggExe) {
+		t.Fatalf("expected cross-dir %s linked to %s", rgPath, ggExe)
+	}
+	if err := unlinkRg(ggExe, dstDir, &out); err != nil {
+		t.Fatalf("cross-dir unlinkRg failed: %v", err)
+	}
+
+	// Self-link guard: if the executable itself were named rg, refuse to link/unlink onto itself.
+	selfRg := filepath.Join(srcDir, rgBinaryName())
+	if err := os.WriteFile(selfRg, []byte("self-rg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := linkRg(selfRg, srcDir, true, &out); err == nil || !strings.Contains(err.Error(), "onto itself") {
+		t.Fatalf("expected self-link refusal, got: %v", err)
+	}
+	if err := unlinkRg(selfRg, srcDir, &out); err == nil || !strings.Contains(err.Error(), "active gg executable") {
+		t.Fatalf("expected self-unlink refusal, got: %v", err)
+	}
+}
