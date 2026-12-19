@@ -359,13 +359,44 @@ func buildIndexLocked(ctx context.Context, absRoot string, cfg BuildConfig) erro
 		return walkErr
 	}
 
-	// Deterministic relative-path order for stable FileIDs and DirTable
-	sort.Strings(fileDiskPaths)
+	// Deterministic slash-separated relative-path order for stable FileIDs, DirTable,
+	// and binary search in lookupFileIDBytes (on Windows '\' (92) sorts differently from '/' (47)).
 	dirPaths := make([]string, 0, len(dirSet))
 	for d := range dirSet {
 		dirPaths = append(dirPaths, d)
 	}
-	sort.Strings(dirPaths)
+	if os.PathSeparator != '/' {
+		cmpSlash := func(a, b string) int {
+			n := min(len(a), len(b))
+			for i := range n {
+				ca, cb := a[i], b[i]
+				if ca == os.PathSeparator {
+					ca = '/'
+				}
+				if cb == os.PathSeparator {
+					cb = '/'
+				}
+				if ca != cb {
+					if ca < cb {
+						return -1
+					}
+					return 1
+				}
+			}
+			if len(a) < len(b) {
+				return -1
+			}
+			if len(a) > len(b) {
+				return 1
+			}
+			return 0
+		}
+		slices.SortFunc(fileDiskPaths, cmpSlash)
+		slices.SortFunc(dirPaths, cmpSlash)
+	} else {
+		sort.Strings(fileDiskPaths)
+		sort.Strings(dirPaths)
+	}
 
 	// Record directory metadata + per-directory ignore inputs (including absence!)
 	dirs := make([]builtDirInfo, 0, len(dirPaths))

@@ -313,3 +313,51 @@ func TestIndex4GramBloomPruning(t *testing.T) {
 		t.Fatalf("expected 4-gram Bloom to prune false_pos.c and keep only [true_pos.c], got %v", cands)
 	}
 }
+
+func TestIndexSlashOrderSiblingDirsRefresh(t *testing.T) {
+	ctx := context.Background()
+	repo := t.TempDir()
+	cacheDir := t.TempDir()
+
+	// Sibling prefixes where ASCII '6' (54) and '_' (95) sit on opposite sides of '/' (47) and '\' (92).
+	// Sorting by backslash-separated disk path puts arch/arm64 before arch/arm, breaking binary search on '/'.
+	files := []string{
+		"arch/arm/a.c",
+		"arch/arm64/b.c",
+		"arch/arm_extra/c.c",
+		"arch/arm-old/d.c",
+	}
+	for _, rel := range files {
+		mustWriteFile(t, filepath.Join(repo, filepath.FromSlash(rel)), "int sentinel_sym = 1;\n")
+	}
+
+	idx, err := index.Open(ctx, index.OpenConfig{
+		Root:        repo,
+		CacheDir:    cacheDir,
+		RefreshMode: index.RefreshStrict,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idx.Close()
+
+	rs, err := idx.Refresh(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Note: rs.AddedOrUpdated may be >0 when files were written within the same NTFS
+	// clock tick (racy-clean), so assert zero false deletions and exact candidate list.
+	if rs.Deleted != 0 {
+		t.Fatalf("expected zero deleted files after build, got added=%d deleted=%d", rs.AddedOrUpdated, rs.Deleted)
+	}
+
+	m, _ := matcher.Compile(matcher.Config{Patterns: []string{"sentinel_sym"}})
+	cands, _, err := idx.Candidates(ctx, index.CompileMatcherQuery(m), index.CandidateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"arch/arm-old/d.c", "arch/arm/a.c", "arch/arm64/b.c", "arch/arm_extra/c.c"}
+	if !slices.Equal(cands, want) {
+		t.Fatalf("Candidates = %v, want %v", cands, want)
+	}
+}

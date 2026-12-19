@@ -411,7 +411,10 @@ func (p *parsedIdx) dirPathBytes(idx uint32) ([]byte, error) {
 
 // lookupFileID performs a zero-allocation binary search over the sorted FileTable.
 func (p *parsedIdx) lookupFileID(relPath string) (uint32, bool) {
-	target := []byte(relPath)
+	return p.lookupFileIDBytes([]byte(relPath))
+}
+
+func (p *parsedIdx) lookupFileIDBytes(target []byte) (uint32, bool) {
 	lo, hi := uint32(0), p.hdr.FileCount
 	for lo < hi {
 		mid := lo + (hi-lo)/2

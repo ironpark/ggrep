@@ -572,6 +572,9 @@ func (idx *Index) statWorkers() int {
 	if runtime.GOOS == "darwin" {
 		return min(n, 4) // empirical optimum on macOS APFS VFS
 	}
+	if runtime.GOOS == "windows" {
+		return min(n, 16) // empirical optimum for batch ReadDir RefreshStrict on NTFS
+	}
 	return min(n, 8)
 }
 
@@ -651,95 +654,121 @@ func (idx *Index) refreshScoped(ctx context.Context, subpaths []string) (Refresh
 		rootBase += string(os.PathSeparator)
 	}
 
-	// 2. Zero-alloc parallel lstat on DirTable (contiguous ranges, reusable pathBuf, stack Stat_t)
+	// 2. Check DirTable + FileTable (batched per-directory ReadDir on Windows; parallel lstat elsewhere)
 	workers := idx.statWorkers()
 	dirCount := int(p.hdr.DirCount)
-	var dirMu sync.Mutex
+	fileCount := int(p.hdr.FileCount)
+	hasDeleted := len(snap.overlay.deletedIDs) > 0
 	var changedDirs []string
 	var deletedDirs []string
-	var dirsChecked atomic.Int64
+	var modifiedIDs []uint32
+	var modifiedPaths []string
+	var removedIDs []uint32
 
-	if dirCount > 0 {
-		dw := min(workers, dirCount)
-		dChunk := (dirCount + dw - 1) / dw
-		var dwg sync.WaitGroup
-		var dirErr atomic.Pointer[error]
-		for w := range dw {
-			startI := w * dChunk
-			if startI >= dirCount {
-				break
-			}
-			endI := min(startI+dChunk, dirCount)
-			dwg.Add(1)
-			go func(startI, endI int) {
-				defer dwg.Done()
-				pathBuf := make([]byte, 0, len(rootBase)+256)
-				pathBuf = append(pathBuf, rootBase...)
-				baseLen := len(pathBuf)
-				var checked int64
-
-				gerr := withFaultGuard(func() error {
-					for i := startI; i < endI; i++ {
-						if ctx.Err() != nil {
-							return nil
-						}
-						pb, perr := p.dirPathBytes(uint32(i))
-						if perr != nil {
-							return perr
-						}
-						isRoot := len(pb) == 1 && pb[0] == '.'
-						if len(prefixBytes) > 0 && !isRoot && !inSubpathsBytes(pb) {
-							continue
-						}
-						checked++
-						var disk string
-						if isRoot || len(pb) == 0 {
-							disk = idx.absRoot
-						} else {
-							pathBuf = append(pathBuf[:baseLen], pb...)
-							if os.PathSeparator != '/' {
-								for k := baseLen; k < len(pathBuf); k++ {
-									if pathBuf[k] == '/' {
-										pathBuf[k] = os.PathSeparator
-									}
-								}
-							}
-							disk = unsafe.String(&pathBuf[0], len(pathBuf))
-						}
-						mtimeNs, ctimeNs, dev, ino := p.dirMetaRaw(uint32(i))
-						m, ok := lstatFast(disk)
-						if !ok || !m.IsDir {
-							relCopy := strings.Clone(string(pb))
-							dirMu.Lock()
-							deletedDirs = append(deletedDirs, relCopy)
-							dirMu.Unlock()
-							continue
-						}
-						racy := isRacyTimestamp(mtimeNs, p.hdr.BuiltAtUnixNs)
-						if racy || m.MtimeNs != mtimeNs || m.CtimeNs != ctimeNs || m.Ino != ino || m.Dev != dev {
-							relCopy := strings.Clone(string(pb))
-							dirMu.Lock()
-							changedDirs = append(changedDirs, relCopy)
-							dirMu.Unlock()
-						}
-					}
-					return nil
-				})
-				dirsChecked.Add(checked)
-				if gerr != nil {
-					dirErr.CompareAndSwap(nil, &gerr)
-				}
-			}(startI, endI)
+	batchHandled := false
+	if len(prefixBytes) == 0 && dirCount > 0 {
+		bres, handled, berr := refreshDirsAndFilesBatch(ctx, p, idx.absRoot, rootBase, snap.overlay.deletedIDs, workers)
+		if berr != nil {
+			return stats, berr
 		}
-		dwg.Wait()
-		if ep := dirErr.Load(); ep != nil {
-			return stats, *ep
-		}
-		if err := ctx.Err(); err != nil {
-			return stats, err
+		if handled {
+			batchHandled = true
+			stats.DirsChecked = bres.dirsChecked
+			stats.FilesChecked = bres.filesChecked
+			changedDirs = bres.changedDirs
+			deletedDirs = bres.deletedDirs
+			modifiedIDs = bres.modifiedIDs
+			modifiedPaths = bres.modifiedPaths
+			removedIDs = bres.removedIDs
 		}
 	}
-	stats.DirsChecked = int(dirsChecked.Load())
+
+	if !batchHandled {
+		var dirMu sync.Mutex
+		var dirsChecked atomic.Int64
+
+		if dirCount > 0 {
+			dw := min(workers, dirCount)
+			dChunk := (dirCount + dw - 1) / dw
+			var dwg sync.WaitGroup
+			var dirErr atomic.Pointer[error]
+			for w := range dw {
+				startI := w * dChunk
+				if startI >= dirCount {
+					break
+				}
+				endI := min(startI+dChunk, dirCount)
+				dwg.Add(1)
+				go func(startI, endI int) {
+					defer dwg.Done()
+					pathBuf := make([]byte, 0, len(rootBase)+256)
+					pathBuf = append(pathBuf, rootBase...)
+					baseLen := len(pathBuf)
+					var checked int64
+
+					gerr := withFaultGuard(func() error {
+						for i := startI; i < endI; i++ {
+							if ctx.Err() != nil {
+								return nil
+							}
+							pb, perr := p.dirPathBytes(uint32(i))
+							if perr != nil {
+								return perr
+							}
+							isRoot := len(pb) == 1 && pb[0] == '.'
+							if len(prefixBytes) > 0 && !isRoot && !inSubpathsBytes(pb) {
+								continue
+							}
+							checked++
+							var disk string
+							if isRoot || len(pb) == 0 {
+								disk = idx.absRoot
+							} else {
+								pathBuf = append(pathBuf[:baseLen], pb...)
+								if os.PathSeparator != '/' {
+									for k := baseLen; k < len(pathBuf); k++ {
+										if pathBuf[k] == '/' {
+											pathBuf[k] = os.PathSeparator
+										}
+									}
+								}
+								disk = unsafe.String(&pathBuf[0], len(pathBuf))
+							}
+							mtimeNs, ctimeNs, dev, ino := p.dirMetaRaw(uint32(i))
+							m, ok := lstatFast(disk)
+							if !ok || !m.IsDir {
+								relCopy := strings.Clone(string(pb))
+								dirMu.Lock()
+								deletedDirs = append(deletedDirs, relCopy)
+								dirMu.Unlock()
+								continue
+							}
+							racy := isRacyTimestamp(mtimeNs, p.hdr.BuiltAtUnixNs)
+							if racy || m.MtimeNs != mtimeNs || m.CtimeNs != ctimeNs || m.Ino != ino || m.Dev != dev {
+								relCopy := strings.Clone(string(pb))
+								dirMu.Lock()
+								changedDirs = append(changedDirs, relCopy)
+								dirMu.Unlock()
+							}
+						}
+						return nil
+					})
+					dirsChecked.Add(checked)
+					if gerr != nil {
+						dirErr.CompareAndSwap(nil, &gerr)
+					}
+				}(startI, endI)
+			}
+			dwg.Wait()
+			if ep := dirErr.Load(); ep != nil {
+				return stats, *ep
+			}
+			if err := ctx.Err(); err != nil {
+				return stats, err
+			}
+		}
+		stats.DirsChecked = int(dirsChecked.Load())
+	}
 
 	// If any changed directory now has a newly created ignore file (.gitignore/.ignore/.rgignore/.git),
 	// trigger a full rebuild so newly ignored/unignored subtrees are reconciled.
@@ -765,106 +794,103 @@ func (idx *Index) refreshScoped(ctx context.Context, subpaths []string) (Refresh
 		}
 	}
 
-	// 3. Zero-alloc parallel lstat on FileTable (contiguous ranges, reusable pathBuf, stack Stat_t)
-	fileCount := int(p.hdr.FileCount)
-	hasDeleted := len(snap.overlay.deletedIDs) > 0
-	var fMu sync.Mutex
-	var modifiedIDs []uint32
-	var modifiedPaths []string
-	var removedIDs []uint32
-	var filesChecked atomic.Int64
+	// 3. Zero-alloc parallel lstat on FileTable (when batch path didn't handle it)
+	if !batchHandled {
+		var fMu sync.Mutex
+		var filesChecked atomic.Int64
 
-	if fileCount > 0 {
-		fw := min(workers, fileCount)
-		fChunk := (fileCount + fw - 1) / fw
-		var fwg sync.WaitGroup
-		var fileErr atomic.Pointer[error]
-		for w := range fw {
-			startI := w * fChunk
-			if startI >= fileCount {
-				break
-			}
-			endI := min(startI+fChunk, fileCount)
-			fwg.Add(1)
-			go func(startI, endI int) {
-				defer fwg.Done()
-				pathBuf := make([]byte, 0, len(rootBase)+256)
-				pathBuf = append(pathBuf, rootBase...)
-				baseLen := len(pathBuf)
-				var checked int64
+		if fileCount > 0 {
+			fw := min(workers, fileCount)
+			fChunk := (fileCount + fw - 1) / fw
+			var fwg sync.WaitGroup
+			var fileErr atomic.Pointer[error]
+			for w := range fw {
+				startI := w * fChunk
+				if startI >= fileCount {
+					break
+				}
+				endI := min(startI+fChunk, fileCount)
+				fwg.Add(1)
+				go func(startI, endI int) {
+					defer fwg.Done()
+					pathBuf := make([]byte, 0, len(rootBase)+256)
+					pathBuf = append(pathBuf, rootBase...)
+					baseLen := len(pathBuf)
+					var checked int64
 
-				var localModIDs []uint32
-				var localModPaths []string
-				var localRemIDs []uint32
+					var localModIDs []uint32
+					var localModPaths []string
+					var localRemIDs []uint32
 
-				gerr := withFaultGuard(func() error {
-					for id := startI; id < endI; id++ {
-						if ctx.Err() != nil {
-							return nil
-						}
-						uid := uint32(id)
-						if hasDeleted {
-							if _, del := snap.overlay.deletedIDs[uid]; del {
-								continue
+					gerr := withFaultGuard(func() error {
+						for id := startI; id < endI; id++ {
+							if ctx.Err() != nil {
+								return nil
 							}
-						}
-						size, mtimeNs, ctimeNs, dev, ino, flags := p.fileMetaRaw(uid)
-						if (flags & FlagDeleted) != 0 {
-							continue
-						}
-						pb, perr := p.filePathBytes(uid)
-						if perr != nil {
-							return perr
-						}
-						if len(prefixBytes) > 0 && !inSubpathsBytes(pb) {
-							continue
-						}
-						checked++
-						pathBuf = append(pathBuf[:baseLen], pb...)
-						if os.PathSeparator != '/' {
-							for k := baseLen; k < len(pathBuf); k++ {
-								if pathBuf[k] == '/' {
-									pathBuf[k] = os.PathSeparator
+							uid := uint32(id)
+							if hasDeleted {
+								if _, del := snap.overlay.deletedIDs[uid]; del {
+									continue
 								}
 							}
+							size, mtimeNs, ctimeNs, dev, ino, flags := p.fileMetaRaw(uid)
+							if (flags & FlagDeleted) != 0 {
+								continue
+							}
+							pb, perr := p.filePathBytes(uid)
+							if perr != nil {
+								return perr
+							}
+							if len(prefixBytes) > 0 && !inSubpathsBytes(pb) {
+								continue
+							}
+							checked++
+							pathBuf = append(pathBuf[:baseLen], pb...)
+							if os.PathSeparator != '/' {
+								for k := baseLen; k < len(pathBuf); k++ {
+									if pathBuf[k] == '/' {
+										pathBuf[k] = os.PathSeparator
+									}
+								}
+							}
+							disk := unsafe.String(&pathBuf[0], len(pathBuf))
+							m, ok := lstatFast(disk)
+							if !ok || m.IsDir {
+								localRemIDs = append(localRemIDs, uid)
+								continue
+							}
+							racy := (flags & FlagRacyClean) != 0
+							if racy || m.Size != size || m.MtimeNs != mtimeNs ||
+								m.CtimeNs != ctimeNs || m.Ino != ino || m.Dev != dev {
+								localModIDs = append(localModIDs, uid)
+								localModPaths = append(localModPaths, strings.Clone(string(pb)))
+							}
 						}
-						disk := unsafe.String(&pathBuf[0], len(pathBuf))
-						m, ok := lstatFast(disk)
-						if !ok || m.IsDir {
-							localRemIDs = append(localRemIDs, uid)
-							continue
-						}
-						racy := (flags & FlagRacyClean) != 0
-						if racy || m.Size != size || m.MtimeNs != mtimeNs ||
-							m.CtimeNs != ctimeNs || m.Ino != ino || m.Dev != dev {
-							localModIDs = append(localModIDs, uid)
-							localModPaths = append(localModPaths, strings.Clone(string(pb)))
-						}
+						return nil
+					})
+					filesChecked.Add(checked)
+					if len(localModIDs) > 0 || len(localRemIDs) > 0 {
+						fMu.Lock()
+						modifiedIDs = append(modifiedIDs, localModIDs...)
+						modifiedPaths = append(modifiedPaths, localModPaths...)
+						removedIDs = append(removedIDs, localRemIDs...)
+						fMu.Unlock()
 					}
-					return nil
-				})
-				filesChecked.Add(checked)
-				if len(localModIDs) > 0 || len(localRemIDs) > 0 {
-					fMu.Lock()
-					modifiedIDs = append(modifiedIDs, localModIDs...)
-					modifiedPaths = append(modifiedPaths, localModPaths...)
-					removedIDs = append(removedIDs, localRemIDs...)
-					fMu.Unlock()
-				}
-				if gerr != nil {
-					fileErr.CompareAndSwap(nil, &gerr)
-				}
-			}(startI, endI)
+					if gerr != nil {
+						fileErr.CompareAndSwap(nil, &gerr)
+					}
+				}(startI, endI)
+			}
+			fwg.Wait()
+			if ep := fileErr.Load(); ep != nil {
+				return stats, *ep
+			}
+			if err := ctx.Err(); err != nil {
+				return stats, err
+			}
 		}
-		fwg.Wait()
-		if ep := fileErr.Load(); ep != nil {
-			return stats, *ep
-		}
-		if err := ctx.Err(); err != nil {
-			return stats, err
-		}
+		stats.FilesChecked = int(filesChecked.Load())
 	}
-	stats.FilesChecked = int(filesChecked.Load())
 
 	// Re-verify existing dirtyPaths (prune any that were deleted)
 	var prunedDirty []string
