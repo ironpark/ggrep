@@ -644,7 +644,12 @@ func (d *LazyDFA) FindNextMatchingLine(buf []byte, from int) (lineStart, lineEnd
 
 	cache := d.GetCache()
 	defer d.PutCache(cache)
+	return d.findNextMatchingLine(cache, buf, from)
+}
 
+// findNextMatchingLine is FindNextMatchingLine with a caller-supplied cache.
+func (d *LazyDFA) findNextMatchingLine(cache *Cache, buf []byte, from int) (lineStart, lineEnd int, ok bool, fallback bool) {
+	n := len(buf)
 	lt := d.nfa.lineTerm
 	flushes := 0
 	pos := from

@@ -35,12 +35,15 @@ func genText(seed uint64, lines int, trailingNL bool) []byte {
 }
 
 // dfaLines collects matching lines the way the matcher does, including its
-// regexp fallback when the DFA gives up.
+// regexp fallback when the DFA gives up. It keeps one cache for the whole buffer, as
+// a search worker does: the pool behind FindNextMatchingLine drops caches at random
+// under -race, which would rebuild the cache and the shift accelerator on every call.
 func dfaLines(d *LazyDFA, re *regexp.Regexp, buf []byte) []string {
 	var out []string
+	cache := d.NewCache()
 	pos := 0
 	for pos < len(buf) {
-		ls, le, ok, fb := d.FindNextMatchingLine(buf, pos)
+		ls, le, ok, fb := d.findNextMatchingLine(cache, buf, pos)
 		if fb {
 			for pos < len(buf) {
 				le := bytes.IndexByte(buf[pos:], '\n')
@@ -118,14 +121,11 @@ func TestInterleavedMatchesRegexp(t *testing.T) {
 		for _, trailingNL := range []bool{true, false} {
 			buf := genText(seed, 4000, trailingNL)
 			for _, k := range settings {
-				if k.shift > 0 && seed > 1 {
-					continue // the shift settings rebuild the accelerator per call; slow under -race
-				}
 				pairWindow, pairMinRemaining, maxStates = k.window, k.minRemaining, k.states
 				shiftMinRemaining, shiftProfileBytes, shiftMinCoveragePermille, shiftStreamWindow, shiftMinBytesPerEscape = oldSh[0], oldSh[1], oldSh[2], oldSh[3], oldSh[4]
 				if k.shift > 0 {
 					// Always build (whatever the coverage) and never drop it.
-					shiftMinRemaining, shiftProfileBytes, shiftMinCoveragePermille, shiftStreamWindow, shiftMinBytesPerEscape = 8<<10, 2048, 0, k.shift, 0
+					shiftMinRemaining, shiftProfileBytes, shiftMinCoveragePermille, shiftStreamWindow, shiftMinBytesPerEscape = 1, 2048, 0, k.shift, 0
 				}
 				for _, pat := range patterns {
 					name := fmt.Sprintf("seed%d/nl=%v/w%d/s%d/sh%d/%s", seed, trailingNL, k.window, k.states, k.shift, pat)
