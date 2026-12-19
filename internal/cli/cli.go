@@ -126,6 +126,10 @@ type Options struct {
 	CacheDir     string
 	CacheRebuild bool
 	CacheClear   bool
+	LinkRg       bool
+	UnlinkRg     bool
+	LinkRgDir    string
+	ForceRg      bool
 
 	// Internal tracking
 	explicitPatterns bool
@@ -206,6 +210,20 @@ func ParseArgs(argv []string) (Options, error) {
 				i++
 				return allArgs[i], nil
 			}
+			if name == "link-rg" {
+				opts.LinkRg = true
+				if hasEq {
+					opts.LinkRgDir = val
+				}
+				continue
+			}
+			if name == "unlink-rg" {
+				opts.UnlinkRg = true
+				if hasEq {
+					opts.LinkRgDir = val
+				}
+				continue
+			}
 			if err := applyLongFlag(&opts, name, nextVal); err != nil {
 				return opts, err
 			}
@@ -260,7 +278,7 @@ func ParseArgs(argv []string) (Options, error) {
 	}
 
 	// Split positionals into PATTERN and PATHs
-	if opts.ShowHelp || opts.ShowVer || opts.ShowPCRE2Ver || opts.TypeList || opts.Generate != "" || opts.CacheClear {
+	if opts.ShowHelp || opts.ShowVer || opts.ShowPCRE2Ver || opts.TypeList || opts.Generate != "" || opts.CacheClear || opts.LinkRg || opts.UnlinkRg {
 		return opts, nil
 	}
 	if opts.Files {
@@ -801,6 +819,8 @@ func applyLongFlag(o *Options, name string, nextVal func() (string, error)) erro
 		o.UseCache = new(true)
 	case "cache-clear":
 		o.CacheClear = true
+	case "force-rg":
+		o.ForceRg = true
 
 	default:
 		return fmt.Errorf("unrecognized flag --%s", name)

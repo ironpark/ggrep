@@ -71,6 +71,24 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "cleared %d cache file(s) (%d bytes) from %s\n", removed, freed, dir)
 		return 0
 	}
+	if opts.LinkRg && opts.UnlinkRg {
+		fmt.Fprintln(stderr, "gg: cannot combine --link-rg and --unlink-rg")
+		return 2
+	}
+	if opts.LinkRg {
+		if err := linkRg("", opts.LinkRgDir, opts.ForceRg, stdout); err != nil {
+			fmt.Fprintf(stderr, "gg: %v\n", err)
+			return 2
+		}
+		return 0
+	}
+	if opts.UnlinkRg {
+		if err := unlinkRg("", opts.LinkRgDir, stdout); err != nil {
+			fmt.Fprintf(stderr, "gg: %v\n", err)
+			return 2
+		}
+		return 0
+	}
 
 	hyperlinkCfg, err := printer.NewHyperlinkConfig(opts.HyperlinkFormat, opts.HostnameBin)
 	if err != nil {
@@ -569,6 +587,9 @@ OUTPUT MODES:
       --cache-dir=PATH       Override index cache directory
       --cache-rebuild        Force full index rebuild
       --cache-clear          Delete ggrep index cache files from cache directory
+      --link-rg[=DIR]        Symlink (or hardlink on Windows) rg -> gg in DIR (default: gg dir)
+      --unlink-rg[=DIR]      Safely remove an rg link created by --link-rg
+      --force-rg             Allow --link-rg to overwrite an existing non-gg rg binary
       --generate=KIND        Generate man page or shell completions
       --pcre2-version        Print PCRE2 availability
   -V, --version              Show version and SIMD backend

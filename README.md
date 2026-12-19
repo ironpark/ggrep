@@ -20,24 +20,76 @@
 
 See [docs/architecture.md](docs/architecture.md) for engine architecture, [docs/trigram-index-design.md](docs/trigram-index-design.md) for the `mmap` trigram index design, and [docs/benchmarks.md](docs/benchmarks.md) for full benchmark results.
 
-## Requirements
+## Install
 
-- **Go 1.27+**
-  - Builds cleanly out-of-the-box with standard `go build` / `go get` (pure-Go fallback).
-  - Build with **`GOEXPERIMENT=simd`** to unlock hardware **ARM64 NEON** / **AMD64 AVX2** SIMD acceleration.
+Prebuilt **`GOEXPERIMENT=simd`** binaries (with SHA-256 checksum verification) are available for **macOS** (`arm64`, `amd64`), **Linux** (`amd64`, `arm64`), and **Windows** (`amd64`, `arm64`) — no Go toolchain required.
 
-## Build & Install
+### macOS & Linux
 
-```bash
-make build
-# or directly:
-GOEXPERIMENT=simd go build -ldflags="-s -w" -o gg ./cmd/gg
+```sh
+curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.sh | sh
 ```
 
-Install the `gg` CLI into `$GOPATH/bin`:
+Installs `gg` to `~/.local/bin` by default. Customize with environment variables:
+
+```sh
+# Pin a specific version or change install directory
+curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.sh | GG_VERSION=v0.4.0 GG_INSTALL_DIR=/usr/local/bin sh
+```
+
+### Windows (PowerShell — x64 & ARM64)
+
+```powershell
+irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | iex
+```
+
+Installs `gg.exe` to `%LOCALAPPDATA%\Programs\gg\bin` and adds it to your User `PATH`. Customize with environment variables:
+
+```powershell
+$env:GG_VERSION = "v0.4.0"; $env:GG_INSTALL_DIR = "$env:USERPROFILE\bin"; irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | iex
+```
+
+### Use as Drop-In `rg` Replacement
+
+Link `rg` to `gg` (symlink on macOS/Linux, admin-free hardlink/copy on Windows). Never overwrites an unrelated `rg` binary unless `--force-rg` is passed, and `--unlink-rg` only removes links pointing to `gg`:
+
+```sh
+# Link rg -> gg (default: same directory as gg; or pass --link-rg=/usr/local/bin)
+gg --link-rg
+
+# Or link automatically during installation
+curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.sh | GG_LINK_RG=1 sh
+# Windows PowerShell:
+# $env:GG_LINK_RG = "1"; irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | iex
+
+# Safely revert later
+gg --unlink-rg
+```
+
+### Manual Download & Shell Completions
+
+Download archives and `checksums.txt` directly from [GitHub Releases](https://github.com/ironpark/ggrep/releases). Generate shell completions or man pages with `gg --generate`:
+
+```sh
+gg --generate complete-zsh  > ~/.zfunc/_gg      # zsh
+gg --generate complete-bash > ~/.local/share/bash-completion/completions/gg
+gg --generate complete-fish > ~/.config/fish/completions/gg.fish
+gg --generate complete-powershell > gg.ps1      # PowerShell
+gg --generate complete-nushell > gg.nu          # Nushell
+```
+
+### Build from Source / `go install` (Go 1.27+)
+
+- Builds out-of-the-box with standard `go build` / `go get` (pure-Go fallback).
+- Pass **`GOEXPERIMENT=simd`** to unlock hardware **ARM64 NEON** / **AMD64 AVX2** SIMD acceleration.
 
 ```bash
+# Install into $GOPATH/bin
 GOEXPERIMENT=simd go install github.com/ironpark/ggrep/cmd/gg@latest
+
+# Or build locally from a clone
+make build
+# or: GOEXPERIMENT=simd go build -ldflags="-s -w" -o gg ./cmd/gg
 ```
 
 ## Using as a Go Library

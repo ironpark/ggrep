@@ -8,19 +8,20 @@ import (
 
 var completionLongFlags = []string{
 	"--after-context", "--auto-hybrid-regex", "--before-context", "--binary",
-	"--block-buffered", "--byte-offset", "--case-sensitive", "--color", "--colors",
+	"--block-buffered", "--byte-offset", "--cache", "--cache-clear", "--cache-dir",
+	"--cache-rebuild", "--case-sensitive", "--color", "--colors",
 	"--column", "--context", "--context-separator", "--count", "--count-matches",
 	"--crlf", "--debug", "--dfa-size-limit", "--encoding", "--engine",
 	"--field-context-separator", "--field-match-separator", "--file", "--files",
 	"--files-with-matches", "--files-without-match", "--fixed-strings", "--follow",
-	"--generate", "--glob", "--glob-case-insensitive", "--glob-not", "--heading",
+	"--force-rg", "--generate", "--glob", "--glob-case-insensitive", "--glob-not", "--heading",
 	"--help", "--hidden", "--hostname-bin", "--hyperlink-format", "--iglob",
 	"--ignore", "--ignore-case", "--ignore-file", "--ignore-file-case-insensitive",
 	"--in", "--in0", "--include-zero", "--invert-match", "--json", "--line-buffered",
-	"--line-number", "--line-regexp", "--max-bytes", "--max-columns",
+	"--line-number", "--line-regexp", "--link-rg", "--max-bytes", "--max-columns",
 	"--max-columns-preview", "--max-count", "--max-depth", "--max-filesize",
 	"--mmap", "--multiline", "--multiline-dotall", "--no-auto-hybrid-regex",
-	"--no-binary", "--no-block-buffered", "--no-byte-offset", "--no-column",
+	"--no-binary", "--no-block-buffered", "--no-byte-offset", "--no-cache", "--no-column",
 	"--no-config", "--no-context-separator", "--no-crlf", "--no-encoding",
 	"--no-filename", "--no-fixed-strings", "--no-follow", "--no-glob-case-insensitive",
 	"--no-heading", "--no-hidden", "--no-ignore", "--no-ignore-case",
@@ -38,7 +39,7 @@ var completionLongFlags = []string{
 	"--regexp", "--replace", "--search-zip", "--smart-case", "--sort", "--sort-files",
 	"--sortr", "--stats", "--stop-on-nonmatch", "--text", "--threads", "--trace",
 	"--trim", "--type", "--type-add", "--type-clear", "--type-list", "--type-not",
-	"--unicode", "--unrestricted", "--version", "--vimgrep", "--with-filename",
+	"--unicode", "--unlink-rg", "--unrestricted", "--version", "--vimgrep", "--with-filename",
 	"--word-regexp",
 }
 
