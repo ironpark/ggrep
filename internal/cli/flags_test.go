@@ -65,7 +65,11 @@ func TestHyperlinkFormatAndHostnameBin(t *testing.T) {
 		t.Fatalf("vscode hyperlink exit=%d stderr=%s", code, errBuf.String())
 	}
 	got := out.String()
-	wantPrefix := "\x1b]8;;vscode://file" + filepath.ToSlash(f) + ":2:"
+	slashPath := filepath.ToSlash(f)
+	if !strings.HasPrefix(slashPath, "/") {
+		slashPath = "/" + slashPath
+	}
+	wantPrefix := "\x1b]8;;vscode://file" + slashPath + ":2:"
 	if !strings.Contains(got, wantPrefix) || !strings.Contains(got, "\x1b]8;;\x1b\\") {
 		t.Fatalf("missing OSC 8 vscode hyperlink in output: %q", got)
 	}

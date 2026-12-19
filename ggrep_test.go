@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -233,7 +234,7 @@ func TestStreamingSearchReaderAndErrorHandler(t *testing.T) {
 	}
 	defer os.Chmod(unreadable, 0o644)
 
-	if os.Geteuid() != 0 { // skip chmod 000 check if running as root
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 { // Windows ignores POSIX chmod 0000; skip if root
 		var gotErrs []string
 		_, _ = ggrep.Search(context.Background(), "needle", []string{dir}, ggrep.WithErrorHandler(func(path string, err error) {
 			gotErrs = append(gotErrs, path)

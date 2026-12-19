@@ -38,8 +38,10 @@ func TestIndexBuildVerifyAndCorruptionRecovery(t *testing.T) {
 
 	idxPath := filepath.Join(cacheDir, "test.idx")
 	idx, err := index.Open(ctx, index.OpenConfig{
-		Root:      repo,
-		IndexPath: idxPath,
+		Root:                repo,
+		IndexPath:           idxPath,
+		RefreshMode:         index.RefreshManual,
+		TrustExistingOnOpen: true,
 	})
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
