@@ -44,6 +44,7 @@ type Config struct {
 	PathSeparator        string
 	ErrWriter            io.Writer
 	OnDir                func(diskPath string)
+	OnSymlink            func(diskPath string)
 	OnErr                func(path string, err error)
 }
 
@@ -441,18 +442,21 @@ func processDirRaw(
 
 		if isSymlink {
 			if !cfg.FollowSymlinks {
-				continue
-			}
-			childDisk := joinFast(job.diskPath, nameView)
-			fi, serr := os.Stat(childDisk)
-			if serr != nil {
-				continue
-			}
-			isDir = fi.IsDir()
-			if isDir {
-				if realP, rerr := filepath.EvalSymlinks(childDisk); rerr == nil {
-					if _, loaded := seenDirs.LoadOrStore(realP, struct{}{}); loaded {
-						continue
+				if cfg.OnSymlink == nil {
+					continue
+				}
+			} else {
+				childDisk := joinFast(job.diskPath, nameView)
+				fi, serr := os.Stat(childDisk)
+				if serr != nil {
+					continue
+				}
+				isDir = fi.IsDir()
+				if isDir {
+					if realP, rerr := filepath.EvalSymlinks(childDisk); rerr == nil {
+						if _, loaded := seenDirs.LoadOrStore(realP, struct{}{}); loaded {
+							continue
+						}
 					}
 				}
 			}
@@ -461,7 +465,20 @@ func processDirRaw(
 			if serr != nil {
 				continue
 			}
-			if fi.IsDir() {
+			if fi.Mode()&os.ModeSymlink != 0 {
+				isSymlink = true
+				if !cfg.FollowSymlinks {
+					if cfg.OnSymlink == nil {
+						continue
+					}
+				} else {
+					if sfi, sErr := os.Stat(joinFast(job.diskPath, nameView)); sErr == nil {
+						isDir = sfi.IsDir()
+					} else {
+						continue
+					}
+				}
+			} else if fi.IsDir() {
 				isDir = true
 			} else if fi.Mode().IsRegular() {
 				kind = entReg
@@ -494,6 +511,13 @@ func processDirRaw(
 		}
 
 		if isHidden && !cfg.Hidden && globDecision != ignore.Whitelisted && ignoreDecision != ignore.Whitelisted {
+			continue
+		}
+
+		if isSymlink && !cfg.FollowSymlinks {
+			if cfg.OnSymlink != nil {
+				cfg.OnSymlink(joinFast(job.diskPath, nameView))
+			}
 			continue
 		}
 

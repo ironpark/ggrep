@@ -1052,6 +1052,7 @@ func runFindParallel(
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			var slab walker.DirSlab
 			// Per-worker buffered writer flushed to shared bw per directory.
 			var localOut strings.Builder
 			var localMu sync.Mutex
@@ -1084,7 +1085,7 @@ func runFindParallel(
 							cond.Broadcast()
 						}
 					}()
-					entries, err := os.ReadDir(job.dirPath)
+					nEntries, err := slab.ReadDir(job.dirPath)
 					if err != nil {
 						errMu.Lock()
 						fmt.Fprintf(stderr, "gg --find: %s: %v\n", job.dirPath, err)
@@ -1100,14 +1101,14 @@ func runFindParallel(
 						prefix += string(filepath.Separator)
 					}
 
-					for _, de := range entries {
-						cname := de.Name()
+					for ei := range nEntries {
+						cname := slab.Name(ei)
 						childPath := prefix + cname
-						dt := de.Type()
+						dt, typeKnown := slab.FileMode(ei)
 
 						var ent findEntry
 						if opts.XDev && job.hasRootDev {
-							cfi, serr := de.Info()
+							cfi, serr := os.Lstat(childPath)
 							if serr != nil {
 								errMu.Lock()
 								fmt.Fprintf(stderr, "gg --find: %s: %v\n", childPath, serr)
@@ -1130,9 +1131,29 @@ func runFindParallel(
 								isDir:   cfi.IsDir(),
 								isLink:  cfi.Mode()&fs.ModeSymlink != 0,
 							}
+						} else if !typeKnown {
+							cfi, serr := os.Lstat(childPath)
+							if serr != nil {
+								errMu.Lock()
+								fmt.Fprintf(stderr, "gg --find: %s: %v\n", childPath, serr)
+								errMu.Unlock()
+								hadErr.Store(true)
+								continue
+							}
+							ent = findEntry{
+								root:    job.root,
+								path:    childPath,
+								name:    cname,
+								depth:   childDepth,
+								mode:    cfi.Mode(),
+								fi:      cfi,
+								loaded:  true,
+								hasType: true,
+								isDir:   cfi.IsDir(),
+								isLink:  cfi.Mode()&fs.ModeSymlink != 0,
+							}
 						} else {
-							// Zero-stat fast path: os.ReadDir guarantees de.Type() is resolved
-							// (falling back to lstat only for DT_UNKNOWN on older filesystems).
+							// Zero-stat fast path using DirSlab (raw Getdents on Linux, unsorted ReadDir on macOS/Windows).
 							// Predicates that need size/mtime/perm/uid lazily call ensureInfo().
 							ent = findEntry{
 								root:    job.root,
@@ -1142,7 +1163,7 @@ func runFindParallel(
 								mode:    dt,
 								loaded:  false,
 								hasType: true,
-								isDir:   de.IsDir(),
+								isDir:   dt.IsDir(),
 								isLink:  dt&fs.ModeSymlink != 0,
 							}
 						}

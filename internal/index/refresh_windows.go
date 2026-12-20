@@ -156,7 +156,7 @@ func refreshDirsAndFilesBatch(
 							}
 						}
 						size, fmtimeNs, fctimeNs, fdev, fino, flags := p.fileMetaRaw(uid)
-						if (flags & FlagDeleted) != 0 {
+						if (flags & (FlagDeleted | FlagSymlink)) != 0 {
 							continue
 						}
 						localFilesChecked++
@@ -224,7 +224,7 @@ func refreshDirsAndFilesBatch(
 					}
 				}
 				_, _, _, _, _, flags := p.fileMetaRaw(uid)
-				if (flags & FlagDeleted) != 0 {
+				if (flags & (FlagDeleted | FlagSymlink)) != 0 {
 					continue
 				}
 				extraChecked++

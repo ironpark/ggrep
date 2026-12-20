@@ -12,11 +12,11 @@ test:
 	GOEXPERIMENT=$(GOEXPERIMENT) go test -v ./...
 
 bench:
-	GOEXPERIMENT=$(GOEXPERIMENT) go test -run=^$$ -bench=. -benchmem ./internal/simdsearch ./internal/dfa ./internal/backref ./internal/ignore ./internal/printer ./internal/searcher ./internal/index ./internal/types ./regexp
+	GOEXPERIMENT=$(GOEXPERIMENT) go test -run=^$$ -bench=. -benchmem ./internal/simdsearch ./internal/dfa ./internal/backref ./internal/ignore ./internal/printer ./internal/searcher ./internal/index ./internal/types ./internal/walker ./regexp
 	GOEXPERIMENT=$(GOEXPERIMENT) go test -run=^$$ -bench='^Benchmark(Prefilter|MatcherStrategies)' -benchmem ./internal/matcher
 
 bench-fd: build
-	python3 bench/bench_fd.py --gg ./$(BINARY)
+	python3 bench/bench_fd.py --gg ./$(BINARY) --cache
 
 bench-regexp-ecosystem:
 	cd bench/regexp && GOEXPERIMENT=$(GOEXPERIMENT) go test -run=^$$ -bench=. -benchmem

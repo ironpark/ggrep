@@ -76,6 +76,9 @@ type fdOptions struct {
 	ChangedBefore  time.Time // zero = unset
 	ExecCmd        []string  // -x per-match
 	ExecBatchCmd   []string  // -X batched
+	UseCache       *bool     // --cache / --no-cache (nil = consult GGREP_CACHE)
+	CacheDir       string    // --cache-dir
+	CacheRebuild   bool      // --cache-rebuild
 	ShowHelp       bool
 	ShowVer        bool
 }
@@ -382,6 +385,19 @@ func applyFdLongFlag(o *fdOptions, name, eqVal string, hasEq bool, nextVal func(
 		o.Prune = true
 	case "show-errors":
 		o.ShowErrors = true
+	case "cache":
+		o.UseCache = new(true)
+	case "no-cache":
+		o.UseCache = new(false)
+	case "cache-dir":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		o.CacheDir = v
+	case "cache-rebuild":
+		o.CacheRebuild = true
+		o.UseCache = new(true)
 	case "base-directory":
 		v, err := nextVal()
 		if err != nil {
@@ -965,6 +981,55 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
+	// Fast path: serve from shared persistent mmap index (--cache or GGREP_CACHE=1).
+	if tryRunFdWithCache(
+		opts,
+		matchFn,
+		excludeFilter,
+		threads,
+		fastPrint,
+		typeNeedsInfo,
+		needInfo,
+		needChildDiskAlways,
+		&stop,
+		bw,
+		&outMu,
+		writeFormatted,
+		emitMatch,
+	) {
+		execWg.Wait()
+		if len(opts.ExecBatchCmd) > 0 && len(execBatchPaths) > 0 {
+			chunk := opts.BatchSize
+			if chunk <= 0 {
+				chunk = len(execBatchPaths)
+			}
+			for start := 0; start < len(execBatchPaths); start += chunk {
+				end := min(start+chunk, len(execBatchPaths))
+				argv := expandFdBatchPlaceholders(opts.ExecBatchCmd[1:], execBatchPaths[start:end])
+				c := exec.Command(opts.ExecBatchCmd[0], argv...)
+				if opts.BaseDirectory != "" {
+					c.Dir = opts.BaseDirectory
+				}
+				c.Stdout = bw
+				c.Stderr = stderr
+				if err := c.Run(); err != nil {
+					hadError.Store(true)
+				}
+			}
+		}
+		_ = bw.Flush()
+		if opts.Quiet {
+			if matchCount.Load() > 0 {
+				return 0
+			}
+			return 1
+		}
+		if hadError.Load() {
+			return 1
+		}
+		return 0
+	}
+
 	var globalScope *ignore.Scope
 	if !opts.NoIgnore && !opts.NoIgnoreVCS {
 		if rules := ignore.LoadGlobalGitignore(false); len(rules) > 0 {
@@ -1068,6 +1133,7 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 			go func(id int) {
 				defer wg.Done()
 				myDeque := &deques[id]
+				var slab walker.DirSlab
 				var localOut strings.Builder
 				localOut.Grow(32 * 1024)
 				flushLocal := func() {
@@ -1141,14 +1207,7 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 							return
 						}
 
-						f, err := os.Open(job.diskPath)
-						if err != nil {
-							fmt.Fprintf(stderr, "gg --fd: %s: %v\n", job.diskPath, err)
-							hadError.Store(true)
-							return
-						}
-						entries, err := f.ReadDir(-1)
-						_ = f.Close()
+						nEntries, err := slab.ReadDir(job.diskPath)
 						if err != nil {
 							fmt.Fprintf(stderr, "gg --fd: %s: %v\n", job.diskPath, err)
 							hadError.Store(true)
@@ -1167,10 +1226,10 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 					scope := job.scope
 					inGit := job.inGitRepo
 					if !opts.NoIgnore {
-						// Detect ignore files from ReadDir entries without extra ENOENT syscalls.
+						// Detect ignore files from slab entries without extra ENOENT syscalls.
 						var hasGitignore, hasIgnore, hasFdignore bool
-						for _, de := range entries {
-							n := de.Name()
+						for ei := range nEntries {
+							n := slab.Name(ei)
 							if len(n) == 0 || n[0] != '.' {
 								continue
 							}
@@ -1211,27 +1270,36 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 					}
 
 					nextDepth := job.depth + 1
-					for _, de := range entries {
+					for ei := range nEntries {
 						if stop.Load() {
 							break
 						}
-						name := de.Name()
+						name := slab.Name(ei)
 						if len(name) == 0 {
 							continue
 						}
-						isDot := name[0] == '.'
+						isDot := name[0] == '.' || slab.Hidden(ei)
 						if !opts.Hidden && isDot && (scope == nil || name == ".git") {
 							continue
 						}
 
-						dType := de.Type()
+						dType, typeKnown := slab.FileMode(ei)
+						var childDisk string
+						var fi os.FileInfo
+						if !typeKnown {
+							childDisk = diskPrefix + name
+							if lfi, lerr := os.Lstat(childDisk); lerr == nil {
+								fi = lfi
+								dType = lfi.Mode()
+							}
+						}
 						isLink := dType&fs.ModeSymlink != 0
 						isDir := dType.IsDir()
 
-						var childDisk string
-						var fi os.FileInfo
 						if opts.Follow && isLink {
-							childDisk = diskPrefix + name
+							if childDisk == "" {
+								childDisk = diskPrefix + name
+							}
 							if sfi, serr := os.Stat(childDisk); serr == nil {
 								fi = sfi
 								isDir = sfi.IsDir()
@@ -1307,7 +1375,7 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 								if opts.Follow && isLink {
 									fi, _ = os.Stat(childDisk)
 								} else {
-									fi, _ = de.Info()
+									fi, _ = os.Lstat(childDisk)
 								}
 							}
 							if ok && typeNeedsInfo {
@@ -1353,7 +1421,11 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 									if childDisk == "" {
 										childDisk = diskPrefix + name
 									}
-									emitMatch(childDisk, childDisplay, dType, fi)
+									ownedDisp := childDisplay
+									if dispPrefix == "" {
+										ownedDisp = strings.Clone(name)
+									}
+									emitMatch(childDisk, ownedDisp, dType, fi)
 								}
 							}
 						}
@@ -1373,16 +1445,20 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 							}
 							if okDescend && opts.OneFS && job.hasRootDev {
 								if fi == nil {
-									fi, _ = de.Info()
+									fi, _ = os.Lstat(childDisk)
 								}
 								if dev, ok := walker.DeviceID(childDisk, fi); ok && dev != job.rootDev {
 									okDescend = false
 								}
 							}
 							if okDescend {
+								ownedDisp := childDisplay
+								if dispPrefix == "" {
+									ownedDisp = strings.Clone(name)
+								}
 								pushChild(fdDirJob{
 									diskPath:    childDisk,
-									displayPath: childDisplay,
+									displayPath: ownedDisp,
 									depth:       nextDepth,
 									scope:       scope,
 									inGitRepo:   inGit,

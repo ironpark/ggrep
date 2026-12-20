@@ -44,25 +44,43 @@ def main() -> int:
     ap.add_argument("--fd", default="fd", help="path to fd binary")
     ap.add_argument("--root", default="benchsuite/data/linux", help="target directory tree")
     ap.add_argument("--runs", type=int, default=7, help="timed runs per workload (after 1 warmup)")
+    ap.add_argument("--cache", action="store_true", help="also benchmark `gg --fd --cache`")
     args = ap.parse_args()
 
     if shutil.which(args.fd) is None:
         print(f"error: {args.fd!r} not found in PATH", file=sys.stderr)
         return 1
 
-    print(f"{'Workload':36s} | {'fd #':>6s} | {'gg #':>6s} | {'fd med':>7s} | {'gg med':>7s} | {'ratio':>6s}")
-    print("-" * 86)
+    if args.cache:
+        # Ensure shared v3 index is built once before timing.
+        subprocess.check_call([args.gg, "--fd", "--cache", ".", args.root], stdout=subprocess.DEVNULL)
+        print(f"{'Workload':36s} | {'fd #':>6s} | {'gg #':>6s} | {'fd med':>7s} | {'gg med':>7s} | {'ggC med':>7s} | {'cached':>7s}")
+        print("-" * 98)
+    else:
+        print(f"{'Workload':36s} | {'fd #':>6s} | {'gg #':>6s} | {'fd med':>7s} | {'gg med':>7s} | {'ratio':>6s}")
+        print("-" * 86)
+
     mismatches = 0
     for label, base_args in WORKLOADS:
         full_args = [*base_args, args.root]
         fd_l, _, fd_med, _ = bench([args.fd, *full_args], args.runs)
-        gg_l, _, gg_med, _ = bench([args.gg, "--fd", *full_args], args.runs)
-        ratio = fd_med / gg_med if gg_med > 0 else 0.0
+        gg_l, _, gg_med, _ = bench([args.gg, "--fd", "--no-cache", *full_args], args.runs)
         mark = ""
         if fd_l != gg_l:
             mark = " (!)"
             mismatches += 1
-        print(f"{label:36s} | {fd_l:6d} | {gg_l:6d} | {fd_med:5.1f}ms | {gg_med:5.1f}ms | {ratio:5.2f}x{mark}")
+        if args.cache:
+            if "-HI" in base_args:
+                print(f"{label:36s} | {fd_l:6d} | {gg_l:6d} | {fd_med:5.1f}ms | {gg_med:5.1f}ms | {'—':>7s} | {'—':>7s}{mark}")
+            else:
+                gc_l, _, gc_med, _ = bench([args.gg, "--fd", "--cache", *full_args], args.runs)
+                if gc_l != fd_l:
+                    mark = " (!)"
+                    mismatches += 1
+                print(f"{label:36s} | {fd_l:6d} | {gg_l:6d} | {fd_med:5.1f}ms | {gg_med:5.1f}ms | {gc_med:5.1f}ms | {fd_med / gc_med:6.2f}x{mark}")
+        else:
+            ratio = fd_med / gg_med if gg_med > 0 else 0.0
+            print(f"{label:36s} | {fd_l:6d} | {gg_l:6d} | {fd_med:5.1f}ms | {gg_med:5.1f}ms | {ratio:5.2f}x{mark}")
 
     print("\nConcurrency Scaling (default `.`):")
     for j in (1, 4, 8, 16):

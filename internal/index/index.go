@@ -834,7 +834,7 @@ func (idx *Index) refreshScoped(ctx context.Context, subpaths []string) (Refresh
 								}
 							}
 							size, mtimeNs, ctimeNs, dev, ino, flags := p.fileMetaRaw(uid)
-							if (flags & FlagDeleted) != 0 {
+							if (flags & (FlagDeleted | FlagSymlink)) != 0 {
 								continue
 							}
 							pb, perr := p.filePathBytes(uid)
@@ -1109,7 +1109,7 @@ func (idx *Index) Candidates(ctx context.Context, q *Query, opts CandidateOption
 				return nil
 			}
 			flags := snap.parsed.fileFlags(id)
-			if (flags & FlagDeleted) != 0 {
+			if (flags & (FlagDeleted | FlagSymlink)) != 0 {
 				return nil
 			}
 			if (flags&FlagBinary) != 0 && !opts.IncludeBinary {
@@ -1212,7 +1212,7 @@ func (idx *Index) Files(ctx context.Context) iter.Seq[string] {
 				if _, del := snap.overlay.deletedIDs[id]; del {
 					continue
 				}
-				if (snap.parsed.fileFlags(id) & FlagDeleted) != 0 {
+				if (snap.parsed.fileFlags(id) & (FlagDeleted | FlagSymlink)) != 0 {
 					continue
 				}
 				rec, rerr := snap.parsed.fileRecord(id)

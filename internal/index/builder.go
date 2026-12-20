@@ -324,6 +324,7 @@ func buildIndexLocked(ctx context.Context, absRoot string, cfg BuildConfig) erro
 
 	var mu sync.Mutex
 	var fileDiskPaths []string
+	symlinkSet := make(map[string]struct{})
 	dirSet := make(map[string]struct{})
 	dirSet[absRoot] = struct{}{}
 	var walkErr error
@@ -332,6 +333,12 @@ func buildIndexLocked(ctx context.Context, absRoot string, cfg BuildConfig) erro
 	wCfg.OnDir = func(diskPath string) {
 		mu.Lock()
 		dirSet[filepath.Clean(diskPath)] = struct{}{}
+		mu.Unlock()
+	}
+	wCfg.OnSymlink = func(diskPath string) {
+		mu.Lock()
+		symlinkSet[diskPath] = struct{}{}
+		fileDiskPaths = append(fileDiskPaths, diskPath)
 		mu.Unlock()
 	}
 	wCfg.OnErr = func(path string, err error) {
@@ -504,6 +511,19 @@ func buildIndexLocked(ctx context.Context, absRoot string, cfg BuildConfig) erro
 				rec := builtFileInfo{
 					RelPath:  rel,
 					DiskPath: dp,
+				}
+				if _, isSym := symlinkSet[dp]; isSym {
+					if lfi, lerr := os.Lstat(dp); lerr == nil {
+						rec.Meta = extractFileMeta(lfi)
+						rec.Flags = FlagSymlink
+						if isRacyTimestamp(rec.Meta.MtimeNs, builtAt) {
+							rec.Flags |= FlagRacyClean
+						}
+					} else {
+						rec.Flags = FlagSymlink | FlagDeleted
+					}
+					files[idx] = rec
+					continue
 				}
 				data, meta, flags, ok := readFileStable(dp, cfg.MaxIndexFileSize, builtAt, &readBuf)
 				rec.Meta = meta

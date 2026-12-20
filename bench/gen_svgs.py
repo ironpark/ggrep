@@ -8,6 +8,7 @@ Writes SVGs into docs/assets/:
   - docs/assets/bench-summary.svg           (compact 2-column overview for README.md)
   - docs/assets/bench-cli-vs-ripgrep.svg    (full CLI corpus comparison vs ripgrep 16.0.0)
   - docs/assets/bench-regexp-ecosystem.svg  (full 10-workload comparison vs Go regex libraries)
+  - docs/assets/bench-fd-vs-fd.svg          (gg --fd uncached & --cache comparison vs fd 10.5.2)
 """
 
 import html
@@ -579,11 +580,199 @@ def generate_cli_vs_ripgrep_svg() -> str:
     return "\n".join(parts) + "\n"
 
 
+def generate_fd_vs_fd_svg() -> str:
+    """Two-panel chart comparing gg --fd (uncached & --cache) against fd 10.5.2."""
+    W = 960
+    chart_x0 = 236
+    chart_w = 576  # bar max ends at 812; labels 818..866; badge 872..934
+
+    panel_a_rows = [
+        ("All default entries", ". (84,538 entries)", 73.7, 80.6, 16.7, "4.4×"),
+        ("Single extension", "-e c -t f (32,302)", 72.7, 82.0, 14.6, "5.0×"),
+        ("Basename regex", "suspend (46 hits)", 71.7, 79.2, 13.0, "5.5×"),
+        ("Case-sensitive regex", "-s Kconfig (1,719)", 72.3, 79.5, 12.8, "5.7×"),
+        ("Full-path regex", "-p drivers/gpu/.*\\.c$", 72.7, 80.1, 18.1, "4.0×"),
+        ("Dirs / Symlinks", "-t d (5,129) · -t l (56)", 73.5, 78.8, 13.1, "5.6×"),
+        ("Size filter", "-t f -S +100k (1,148)", 176.6, 97.3, 57.0, "3.1×"),
+        ("Max depth 3", "-d 3 (17,258 entries)", 24.5, 15.8, 13.7, "1.8×"),
+    ]
+
+    panel_b_rows = [
+        ("1 core (-j 1)", "default . (84,538 entries)", 181.3, 148.0, "1.22×"),
+        ("4 cores (-j 4)", "default . (84,538 entries)", 117.9, 95.4, "1.24×"),
+        ("8 cores (-j 8)", "default . (84,538 entries)", 93.7, 86.6, "1.08×"),
+        ("16 cores (-j 16)", "default . (84,538 entries)", 81.2, 81.5, "1.00×"),
+    ]
+
+    bar_h = 10
+    bar_gap = 3
+    group_a_h = 3 * bar_h + 2 * bar_gap + 14  # 50
+    group_b_h = 2 * bar_h + bar_gap + 16      # 39
+
+    pa_title_y = 86
+    pa_legend_y = 108
+    pa_top_y = 122
+    pa_bot_y = pa_top_y + len(panel_a_rows) * group_a_h
+
+    pb_title_y = pa_bot_y + 52
+    pb_legend_y = pb_title_y + 22
+    pb_top_y = pb_legend_y + 14
+    pb_bot_y = pb_top_y + len(panel_b_rows) * group_b_h
+    H = pb_bot_y + 54
+
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" aria-label="gg --fd vs fd 10.5.2 Benchmarks">',
+        "<defs>",
+        '  <linearGradient id="fdBlue" x1="0" y1="0" x2="1" y2="0">',
+        '    <stop offset="0%" stop-color="#1d4ed8"/>',
+        '    <stop offset="100%" stop-color="#3b82f6"/>',
+        "  </linearGradient>",
+        '  <linearGradient id="fdCache" x1="0" y1="0" x2="1" y2="0">',
+        '    <stop offset="0%" stop-color="#047857"/>',
+        '    <stop offset="100%" stop-color="#10b981"/>',
+        "  </linearGradient>",
+        "</defs>",
+        "<style>",
+        f'  .title {{ font: 700 18px {FONT_SANS}; fill: #0f172a; }}',
+        f'  .sub {{ font: 400 12px {FONT_SANS}; fill: #475569; }}',
+        f'  .sec {{ font: 700 13.5px {FONT_SANS}; fill: #0f172a; }}',
+        f'  .legend {{ font: 600 11px {FONT_SANS}; fill: #334155; }}',
+        f'  .wname {{ font: 600 12px {FONT_SANS}; fill: #0f172a; }}',
+        f'  .wpat {{ font: 400 10px {FONT_MONO}; fill: #64748b; }}',
+        f'  .axis {{ font: 500 10px {FONT_MONO}; fill: #64748b; }}',
+        f'  .val-fd {{ font: 400 10px {FONT_MONO}; fill: #64748b; }}',
+        f'  .val-gg {{ font: 700 10px {FONT_MONO}; fill: #1e40af; }}',
+        f'  .val-ca {{ font: 700 10px {FONT_MONO}; fill: #047857; }}',
+        f'  .badge-blue {{ font: 700 10.5px {FONT_SANS}; fill: #1d4ed8; }}',
+        f'  .badge-green {{ font: 700 10.5px {FONT_SANS}; fill: #047857; }}',
+        f'  .note {{ font: 400 10.5px {FONT_SANS}; fill: #64748b; }}',
+        "</style>",
+        f'<rect x="0.5" y="0.5" width="{W-1}" height="{H-1}" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>',
+        '<text x="24" y="34" class="title">gg --fd vs fd 10.5.2 — Linux Kernel Tree</text>',
+        '<text x="24" y="54" class="sub">Apple M5 Ultra (darwin/arm64) · BurntSushi/linux (79,353 files, 5,130 dirs, 56 symlinks) · median ms, lower is better · 100% identical counts</text>',
+        f'<line x1="24" y1="66" x2="{W-24}" y2="66" stroke="#e2e8f0" stroke-width="1"/>',
+    ]
+
+    # Panel A
+    parts.append(f'<text x="24" y="{pa_title_y}" class="sec">A. Workloads — Default All Cores (median wall time, ms)</text>')
+    leg_a = [
+        ("#94a3b8", "fd 10.5.2 (Rust)", 160),
+        ("url(#fdBlue)", "gg --fd (uncached, work-stealing)", 246),
+        ("url(#fdCache)", "gg --fd --cache (shared mmap index v3, dir-strict)", 340),
+    ]
+    lx = 24
+    for col, lbl, step in leg_a:
+        parts.append(f'<rect x="{lx}" y="{pa_legend_y-9}" width="12" height="10" rx="2.5" fill="{col}"/>')
+        parts.append(f'<text x="{lx+17}" y="{pa_legend_y}" class="legend">{esc(lbl)}</text>')
+        lx += step
+
+    pa_max = 180.0
+
+    def xa(v: float) -> float:
+        return chart_x0 + (v / pa_max) * chart_w
+
+    for idx in range(len(panel_a_rows)):
+        gy = pa_top_y + idx * group_a_h
+        if idx % 2 == 0:
+            parts.append(f'<rect x="16" y="{gy}" width="{W-32}" height="{group_a_h}" rx="6" fill="#f8fafc"/>')
+
+    for tv in [0, 30, 60, 90, 120, 150, 180]:
+        gx = xa(tv)
+        stroke = "#cbd5e1" if tv == 0 else "#e2e8f0"
+        dash = "" if tv == 0 else ' stroke-dasharray="3,3"'
+        parts.append(f'<line x1="{gx:.1f}" y1="{pa_top_y-4}" x2="{gx:.1f}" y2="{pa_bot_y+4}" stroke="{stroke}" stroke-width="1"{dash}/>')
+        parts.append(f'<text x="{gx:.1f}" y="{pa_bot_y+18}" text-anchor="middle" class="axis">{tv}ms</text>')
+
+    for idx, (name, pat, v_fd, v_gg, v_ca, sp) in enumerate(panel_a_rows):
+        gy = pa_top_y + idx * group_a_h
+        by0 = gy + 7
+        mid_y = gy + group_a_h / 2.0
+        parts.append(f'<text x="{chart_x0-14}" y="{mid_y-3:.1f}" text-anchor="end" class="wname">{esc(name)}</text>')
+        parts.append(f'<text x="{chart_x0-14}" y="{mid_y+12:.1f}" text-anchor="end" class="wpat">{esc(pat)}</text>')
+
+        bars = [
+            (v_fd, "#94a3b8", "val-fd"),
+            (v_gg, "url(#fdBlue)", "val-gg"),
+            (v_ca, "url(#fdCache)", "val-ca"),
+        ]
+        for bi, (val, col, vcls) in enumerate(bars):
+            by = by0 + bi * (bar_h + bar_gap)
+            bw = max(4.0, xa(val) - chart_x0)
+            parts.append(f'<rect x="{chart_x0}" y="{by:.1f}" width="{bw:.1f}" height="{bar_h}" rx="2.5" fill="{col}"/>')
+            parts.append(f'<text x="{chart_x0+bw+6:.1f}" y="{by+bar_h-1.5:.1f}" class="{vcls}">{val:.1f}ms</text>')
+
+        pill_x = 872
+        parts.append(f'<rect x="{pill_x}" y="{mid_y-10:.1f}" width="62" height="20" rx="10" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="0.9"/>')
+        parts.append(f'<text x="{pill_x+31}" y="{mid_y+4:.1f}" text-anchor="middle" class="badge-green">{esc(sp)}</text>')
+
+    parts.append(f'<line x1="24" y1="{pa_bot_y+30}" x2="{W-24}" y2="{pa_bot_y+30}" stroke="#e2e8f0" stroke-width="1"/>')
+
+    # Panel B
+    parts.append(f'<text x="24" y="{pb_title_y}" class="sec">B. Uncached Concurrency Scaling — Default Full Tree (.)</text>')
+    leg_b = [
+        ("#94a3b8", "fd 10.5.2 (Rust)", 160),
+        ("url(#fdBlue)", "gg --fd (uncached)", 180),
+    ]
+    lx = 24
+    for col, lbl, step in leg_b:
+        parts.append(f'<rect x="{lx}" y="{pb_legend_y-9}" width="12" height="10" rx="2.5" fill="{col}"/>')
+        parts.append(f'<text x="{lx+17}" y="{pb_legend_y}" class="legend">{esc(lbl)}</text>')
+        lx += step
+
+    pb_max = 200.0
+
+    def xb(v: float) -> float:
+        return chart_x0 + (v / pb_max) * chart_w
+
+    for idx in range(len(panel_b_rows)):
+        gy = pb_top_y + idx * group_b_h
+        if idx % 2 == 0:
+            parts.append(f'<rect x="16" y="{gy}" width="{W-32}" height="{group_b_h}" rx="6" fill="#f8fafc"/>')
+
+    for tv in [0, 40, 80, 120, 160, 200]:
+        gx = xb(tv)
+        stroke = "#cbd5e1" if tv == 0 else "#e2e8f0"
+        dash = "" if tv == 0 else ' stroke-dasharray="3,3"'
+        parts.append(f'<line x1="{gx:.1f}" y1="{pb_top_y-4}" x2="{gx:.1f}" y2="{pb_bot_y+4}" stroke="{stroke}" stroke-width="1"{dash}/>')
+        parts.append(f'<text x="{gx:.1f}" y="{pb_bot_y+18}" text-anchor="middle" class="axis">{tv}ms</text>')
+
+    for idx, (name, pat, v_fd, v_gg, sp) in enumerate(panel_b_rows):
+        gy = pb_top_y + idx * group_b_h
+        by0 = gy + 8
+        mid_y = gy + group_b_h / 2.0
+        parts.append(f'<text x="{chart_x0-14}" y="{mid_y-3:.1f}" text-anchor="end" class="wname">{esc(name)}</text>')
+        parts.append(f'<text x="{chart_x0-14}" y="{mid_y+12:.1f}" text-anchor="end" class="wpat">{esc(pat)}</text>')
+
+        bars = [
+            (v_fd, "#94a3b8", "val-fd"),
+            (v_gg, "url(#fdBlue)", "val-gg"),
+        ]
+        for bi, (val, col, vcls) in enumerate(bars):
+            by = by0 + bi * (bar_h + bar_gap)
+            bw = max(4.0, xb(val) - chart_x0)
+            parts.append(f'<rect x="{chart_x0}" y="{by:.1f}" width="{bw:.1f}" height="{bar_h}" rx="2.5" fill="{col}"/>')
+            parts.append(f'<text x="{chart_x0+bw+6:.1f}" y="{by+bar_h-1.5:.1f}" class="{vcls}">{val:.1f}ms</text>')
+
+        pill_x = 872
+        parts.append(f'<rect x="{pill_x}" y="{mid_y-10:.1f}" width="62" height="20" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.9"/>')
+        parts.append(f'<text x="{pill_x+31}" y="{mid_y+4:.1f}" text-anchor="middle" class="badge-blue">{esc(sp)}</text>')
+
+    parts.append(
+        f'<text x="24" y="{H-14}" class="note">'
+        "Right-hand badges show speedup vs fd 10.5.2 (cached in Panel A, uncached in Panel B). "
+        "Reproduce with: make bench-fd."
+        "</text>"
+    )
+    parts.append("</svg>")
+    return "\n".join(parts) + "\n"
+
+
 def main():
     charts = [
         ("bench-summary.svg", generate_summary_svg()),
         ("bench-cli-vs-ripgrep.svg", generate_cli_vs_ripgrep_svg()),
         ("bench-regexp-ecosystem.svg", generate_regexp_ecosystem_svg()),
+        ("bench-fd-vs-fd.svg", generate_fd_vs_fd_svg()),
     ]
     for name, content in charts:
         path = os.path.join(OUT_DIR, name)

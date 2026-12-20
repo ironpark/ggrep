@@ -23,7 +23,7 @@ var (
 
 const (
 	FormatMagic       = "GGRPIDX\x00"
-	FormatVersion     = uint32(2)
+	FormatVersion     = uint32(3)
 	EndianMagic       = uint32(0x01020304)
 	HeaderSize        = 384
 	SectionDescSize   = 32
@@ -61,6 +61,7 @@ const (
 	FlagSpecialFold uint32 = 1 << 2 // contains UTF-8 U+212A (K) or U+017F (ſ)
 	FlagRacyClean   uint32 = 1 << 3 // mtime >= BuiltAt - granularity at build time
 	FlagDeleted     uint32 = 1 << 4 // tombstone bit
+	FlagSymlink     uint32 = 1 << 5 // symlink entry (0 postings; excluded from content search, used by fd/tree queries)
 )
 
 // IgnoreEntry kinds

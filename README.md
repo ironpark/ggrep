@@ -255,8 +255,9 @@ echo "foo+bar" | gg --grep "foo+bar"
 gg --find . \( -name .git -o -name vendor \) -prune -o -type f -name "*.go" -print
 gg --find ./src -type f -size +10k -exec wc -l {} +
 
-# Modern fd mode (smart-case regex, respects .gitignore, skips hidden, -x/-X placeholders)
+# Modern fd mode (smart-case regex, respects .gitignore, skips hidden, -x/-X placeholders, --cache / GGREP_CACHE=1)
 gg --fd "handler" -e go -t f -d 3
+gg --fd --cache -e c -t f . ./linux
 gg --fd -e md "" . -x echo "{/.}" "{/}"
 ```
 
