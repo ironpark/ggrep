@@ -12,7 +12,7 @@ For a direct comparison of builds with and without the SIMD experiment, see the 
 | **[`gg --find` vs `/usr/bin/find`](benchmarks/find.md)** | 7 workloads (`-name -type`, `-type d/l`, `-maxdepth`, `-size +100k`) + `--cache` on `BurntSushi/linux` | Uncached: **2.5×–3.4×**; Cached (`--cache`): **3.3×–23.0×** faster (100% identical counts) |
 | **[`gg --fd` vs `fd 10.5.2`](benchmarks/fd.md)** | 15 workloads (`.`, `-e`, regex, `-s`, `-F`, `-p`, `-g`, `-E`, `--and`, `-HI`, `-t`, `-S`, `-d`) + `--cache` + `-j 1/4/8/16` scaling on `BurntSushi/linux` | Uncached: **1.08×–1.24×** (`-j 1..8`), **1.51×–1.82×** (`-d`/`-S`); Cached (`--cache`): **1.78×–5.67×** across all 14 default-scope workloads (100% identical counts) |
 
-[![ggrep Benchmarks Highlights](assets/bench-summary-3d480b6.svg)](benchmarks/rg.md)
+[![ggrep Benchmarks Highlights](assets/bench-summary-93e1a16.svg)](benchmarks/rg.md)
 
 ## Running Locally
 

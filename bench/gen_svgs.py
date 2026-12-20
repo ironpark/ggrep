@@ -5,7 +5,7 @@ Usage:
     python3 bench/gen_svgs.py
 
 Writes SVGs into docs/assets/:
-  - docs/assets/bench-summary-3d480b6.svg           (speedup overview for README.md)
+  - docs/assets/bench-summary-93e1a16.svg           (speedup overview for README.md)
   - docs/assets/bench-cli-vs-ripgrep.svg    (full CLI corpus comparison vs ripgrep 16.0.0)
   - docs/assets/bench-regexp-ecosystem.svg  (full 10-workload comparison vs Go regex libraries)
   - docs/assets/bench-fd-vs-fd.svg          (gg --fd uncached & --cache comparison vs fd 10.5.2)
@@ -47,10 +47,10 @@ def generate_summary_svg() -> str:
         ("--find", "/usr/bin/find", 7, "3.0", "12.5"),
         ("--fd", "fd 10.5.2", 14, "1.00", "4.3"),
     ]
-    row_height = 42
-    table_top = 222
+    row_height = 40
+    table_top = 168
     table_bottom = table_top + row_height * len(tree)
-    height = table_bottom + 50
+    height = table_bottom + 26
     description = [f"{name}: {value}. {scope}. {detail}."
                    for value, name, scope, detail in highlights]
     description.append("Linux kernel tree, uncached and cached respectively:")
@@ -58,7 +58,7 @@ def generate_summary_svg() -> str:
                        for mode, base, n, uncached, cached in tree)
 
     parts = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="960" height="{height}" viewBox="0 0 960 {height}" role="img" aria-labelledby="title desc">',
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="896" height="{height}" viewBox="0 0 896 {height}" role="img" aria-labelledby="title desc">',
         '  <title id="title">ggrep benchmarks · Geometric mean speedups on Apple M5 Ultra</title>',
         f'  <desc id="desc">{esc(" ".join(description))}</desc>',
         '  <style>',
@@ -70,70 +70,59 @@ def generate_summary_svg() -> str:
         '    .small { font-size: 15px }',
         f'    .mode, .value {{ font-family: {FONT_MONO}; font-weight: 600 }}',
         '    .value { font-size: 19px }',
-        '    .frame { fill: #fff; stroke: #dae3ec }',
-        '    .band { fill: #f4f7fb }',
-        '    .rule { stroke: #dae3ec }',
         '    .span { stroke: #a8c5d8; stroke-width: 4 }',
         '    .muted { fill: #50637a }',
         '    .blue { fill: #225bc4 }',
         '    .teal { fill: #08766f }',
         '    @media (prefers-color-scheme: dark) {',
         '      text { fill: #e6edf3 }',
-        '      .frame { fill: #0d1117; stroke: #303c4c }',
-        '      .band { fill: #161e29 }',
-        '      .rule { stroke: #303c4c }',
         '      .span { stroke: #425f78 }',
         '      .muted { fill: #aabbd0 }',
         '      .blue { fill: #79b3ff }',
         '      .teal { fill: #53d9c2 }',
         '    }',
         '  </style>',
-        f'  <rect class="frame" x="1" y="1" width="958" height="{height - 2}" rx="12"/>',
     ]
 
     def label(x, y, content, style, anchor="start"):
         parts.append(f'  <text x="{x}" y="{y}" class="{style}" text-anchor="{anchor}">{esc(content)}</text>')
 
-    label(32, 43, "Benchmark overview", "title")
-    label(928, 42, "Apple M5 Ultra  ·  macOS arm64  ·  Go 1.27.4", "muted", "end")
-    parts.append('  <path class="rule" d="M32 64H928 M480 86V156"/>')
-    for x, (value, name, scope, detail) in zip((32, 506), highlights):
-        label(x, 137, value, "metric blue")
-        label(x + 126, 102, name, "heading")
-        label(x + 126, 127, scope, "small muted")
-        label(x + 126, 149, detail, "small muted")
+    label(0, 20, "Benchmark overview", "title")
+    label(896, 19, "Apple M5 Ultra  ·  macOS arm64  ·  Go 1.27.4", "muted", "end")
+    for x, (value, name, scope, detail) in zip((0, 474), highlights):
+        label(x, 99, value, "metric blue")
+        label(x + 126, 64, name, "heading")
+        label(x + 126, 89, scope, "small muted")
+        label(x + 126, 111, detail, "small muted")
 
-    # Each grid interval represents a fivefold speedup.
+    # Each tick interval represents a fivefold speedup.
     def plot_x(ratio):
-        return round(356 + 110 * math.log(ratio, 5), 1)
+        return round(324 + 110 * math.log(ratio, 5), 1)
 
-    parts.append('  <rect class="band" x="2" y="178" width="956" height="44"/>')
-    label(32, 206, "Linux kernel tree", "label")
-    label(288, 206, "Tests", "small label muted", "middle")
+    label(0, 156, "Linux kernel tree", "label")
+    label(256, 156, "Tests", "small label muted", "middle")
     for tick in (1, 5, 25, 125):
         x = plot_x(tick)
-        label(x, 206, f"{tick}×", "small muted", "middle")
-        parts.append(f'  <path class="rule" d="M{x} {table_top}V{table_bottom}"/>')
-    parts.append('  <circle class="blue" cx="737" cy="200" r="5"/>')
-    label(750, 206, "Uncached", "small label blue")
-    parts.append('  <rect class="teal" x="858" y="195" width="10" height="10" rx="2"/>')
-    label(876, 206, "Cached", "small label teal")
+        label(x, 156, f"{tick}×", "small muted", "middle")
+    parts.append('  <circle class="blue" cx="705" cy="150" r="5"/>')
+    label(788, 156, "Uncached", "small label blue", "end")
+    parts.append('  <rect class="teal" x="826" y="145" width="10" height="10" rx="2"/>')
+    label(896, 156, "Cached", "small label teal", "end")
 
     for i, (mode, base, n, uncached, cached) in enumerate(tree):
         y = table_top + row_height * i + row_height // 2
-        label(32, y + 6, f"gg {mode}", "mode")
-        label(138, y + 6, f"vs {base}", "small muted")
-        label(288, y + 6, str(n), "muted", "middle")
+        label(0, y + 6, f"gg {mode}", "mode")
+        label(106, y + 6, f"vs {base}", "small muted")
+        label(256, y + 6, str(n), "muted", "middle")
         start, end = plot_x(float(uncached)), plot_x(float(cached))
         parts.append(f'  <path class="span" d="M{start} {y}H{end}"/>')
         parts.append(f'  <circle class="blue" cx="{start}" cy="{y}" r="6"/>')
         parts.append(f'  <rect class="teal" x="{end - 6}" y="{y - 6}" width="12" height="12" rx="2"/>')
-        label(820, y + 6, f"{uncached}×", "value blue", "end")
-        label(928, y + 6, f"{cached}×", "value teal", "end")
+        label(788, y + 6, f"{uncached}×", "value blue", "end")
+        label(896, y + 6, f"{cached}×", "value teal", "end")
 
-    parts.append(f'  <path class="rule" d="M32 {table_bottom}H928"/>')
-    label(32, table_bottom + 31, "Geometric mean speedup  ·  1× = parity  ·  Log scale", "small muted")
-    label(928, table_bottom + 31, "Cached runs use the v3 index", "small muted", "end")
+    label(0, table_bottom + 21, "Geometric mean speedup  ·  1× = parity  ·  Log scale", "small muted")
+    label(896, table_bottom + 21, "Cached runs use the v3 index", "small muted", "end")
     parts.append("</svg>")
     return "\n".join(parts) + "\n"
 
@@ -946,7 +935,7 @@ def generate_grep_vs_grep_svg() -> str:
 
 def main():
     charts = [
-        ("bench-summary-3d480b6.svg", generate_summary_svg()),
+        ("bench-summary-93e1a16.svg", generate_summary_svg()),
         ("bench-cli-vs-ripgrep.svg", generate_cli_vs_ripgrep_svg()),
         ("bench-regexp-ecosystem.svg", generate_regexp_ecosystem_svg()),
         ("bench-fd-vs-fd.svg", generate_fd_vs_fd_svg()),

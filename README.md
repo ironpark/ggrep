@@ -9,7 +9,7 @@
 
 **ggrep** (`gg`) is a SIMD-accelerated drop-in replacement for [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`), `grep`, `find`, and `fd`. It uses **Go 1.27+ `GOEXPERIMENT=simd`** (`simd` and `simd/archsimd`).
 
-[![ggrep benchmark overview with single-file, regex and directory search speedups](docs/assets/bench-summary-3d480b6.svg)](docs/benchmarks.md)
+[![ggrep benchmark overview with single-file, regex and directory search speedups](docs/assets/bench-summary-93e1a16.svg)](docs/benchmarks.md)
 
 **[Benchmark reports](docs/benchmarks.md)** · [ripgrep](docs/benchmarks/rg.md) · [Go regex libraries](docs/benchmarks/regexp.md) · [grep](docs/benchmarks/grep.md) · [find](docs/benchmarks/find.md) · [fd](docs/benchmarks/fd.md)
 
