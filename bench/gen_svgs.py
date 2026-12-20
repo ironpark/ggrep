@@ -5,7 +5,7 @@ Usage:
     python3 bench/gen_svgs.py
 
 Writes SVGs into docs/assets/:
-  - docs/assets/bench-summary.svg           (compact 2-column overview for README.md)
+  - docs/assets/bench-summary.svg           (speedup overview for README.md)
   - docs/assets/bench-cli-vs-ripgrep.svg    (full CLI corpus comparison vs ripgrep 16.0.0)
   - docs/assets/bench-regexp-ecosystem.svg  (full 10-workload comparison vs Go regex libraries)
   - docs/assets/bench-fd-vs-fd.svg          (gg --fd uncached & --cache comparison vs fd 10.5.2)
@@ -30,300 +30,109 @@ def esc(s: str) -> str:
 
 
 def generate_summary_svg() -> str:
-    """Comprehensive benchmark overview card for README.md covering all 5 targets."""
-    W, H = 960, 628
+    """Show geometric mean speedups from the macOS tables in docs/benchmarks/."""
+    # Single-file CLI wall time and single-core regex throughput have different
+    # baselines. Keep them separate from the directory index comparison.
+    highlights = [
+        ("6.8×", "gg vs ripgrep 16.0.0", "21 single-file searches · gg on all cores",
+         "1.52× with both tools on one core"),
+        ("3.5×", "ggrep/regexp vs Go libraries", "10 single-core tests · best rival per test",
+         "22.8× vs Go’s standard library"),
+    ]
+    # Only include workloads measured in both modes (excludes fd -HI).
+    # Mode, baseline, workload count, uncached speedup, cached speedup.
+    tree = [
+        ("--grep", "/usr/bin/grep", 5, "15.5", "106"),
+        ("--find", "/usr/bin/find", 7, "3.0", "12.5"),
+        ("--fd", "fd 10.5.2", 14, "1.00", "4.3"),
+    ]
+    row_height = 42
+    table_top = 222
+    table_bottom = table_top + row_height * len(tree)
+    height = table_bottom + 50
+    description = [f"{name}: {value}. {scope}. {detail}."
+                   for value, name, scope, detail in highlights]
+    description.append("Linux kernel tree, uncached and cached respectively:")
+    description.extend(f"gg {mode} vs {base} ({n} tests): {uncached}× and {cached}×."
+                       for mode, base, n, uncached, cached in tree)
 
     parts = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" aria-label="ggrep Benchmark Overview">',
-        "<defs>",
-        '  <linearGradient id="sBlue" x1="0" y1="0" x2="1" y2="0">',
-        '    <stop offset="0%" stop-color="#1d4ed8"/>',
-        '    <stop offset="100%" stop-color="#3b82f6"/>',
-        "  </linearGradient>",
-        '  <linearGradient id="sGreen" x1="0" y1="0" x2="1" y2="0">',
-        '    <stop offset="0%" stop-color="#047857"/>',
-        '    <stop offset="100%" stop-color="#10b981"/>',
-        "  </linearGradient>",
-        '  <linearGradient id="sHeader" x1="0" y1="0" x2="1" y2="0">',
-        '    <stop offset="0%" stop-color="#f8fafc"/>',
-        '    <stop offset="100%" stop-color="#f1f5f9"/>',
-        "  </linearGradient>",
-        "</defs>",
-        "<style>",
-        f'  .title {{ font: 700 17px {FONT_SANS}; fill: #0f172a; }}',
-        f'  .sub {{ font: 400 11px {FONT_SANS}; fill: #475569; }}',
-        f'  .hw-pill {{ font: 600 10px {FONT_MONO}; fill: #334155; }}',
-        f'  .kpi-lbl {{ font: 600 10px {FONT_SANS}; fill: #475569; }}',
-        f'  .kpi-num-b {{ font: 800 22px {FONT_SANS}; fill: #1d4ed8; }}',
-        f'  .kpi-num-g {{ font: 800 22px {FONT_SANS}; fill: #047857; }}',
-        f'  .kpi-unit {{ font: 600 10px {FONT_SANS}; fill: #64748b; }}',
-        f'  .kpi-sub {{ font: 400 9.5px {FONT_SANS}; fill: #64748b; }}',
-        f'  .sec {{ font: 700 13px {FONT_SANS}; fill: #0f172a; }}',
-        f'  .sec-hint {{ font: 400 10.5px {FONT_SANS}; fill: #64748b; }}',
-        f'  .leg {{ font: 600 10.5px {FONT_SANS}; fill: #334155; }}',
-        f'  .lbl {{ font: 700 11.5px {FONT_SANS}; fill: #0f172a; }}',
-        f'  .pat {{ font: 400 9.5px {FONT_MONO}; fill: #64748b; }}',
-        f'  .v-hero {{ font: 700 10px {FONT_MONO}; fill: #1e40af; }}',
-        f'  .v-green {{ font: 700 10px {FONT_MONO}; fill: #047857; }}',
-        f'  .v-muted {{ font: 400 10px {FONT_MONO}; fill: #64748b; }}',
-        f'  .v-other {{ font: 600 10px {FONT_MONO}; fill: #b45309; }}',
-        f'  .pill-b {{ font: 700 10px {FONT_SANS}; fill: #1d4ed8; }}',
-        f'  .pill-g {{ font: 700 10px {FONT_SANS}; fill: #047857; }}',
-        f'  .axis {{ font: 500 9.5px {FONT_MONO}; fill: #94a3b8; }}',
-        f'  .mc-title {{ font: 700 11.5px {FONT_SANS}; fill: #0f172a; }}',
-        f'  .mc-sub {{ font: 400 9.5px {FONT_SANS}; fill: #64748b; }}',
-        f'  .mc-lbl {{ font: 600 10px {FONT_SANS}; fill: #0f172a; }}',
-        f'  .mc-v-base {{ font: 500 9px {FONT_MONO}; fill: #64748b; }}',
-        f'  .mc-v-gg {{ font: 700 9px {FONT_MONO}; fill: #1d4ed8; }}',
-        f'  .mc-v-ca {{ font: 700 9px {FONT_MONO}; fill: #047857; }}',
-        f'  .mc-sep {{ font: 400 9px {FONT_SANS}; fill: #94a3b8; }}',
-        f'  .mc-pill {{ font: 700 9.5px {FONT_SANS}; fill: #047857; }}',
-        f'  .note {{ font: 400 10px {FONT_SANS}; fill: #64748b; }}',
-        "</style>",
-        # Outer frame + subtle header strip
-        f'<rect x="0.5" y="0.5" width="{W-1}" height="{H-1}" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>',
-        f'<path d="M 12.5 0.5 H {W-12.5} A 12 12 0 0 1 {W-0.5} 12.5 V 60 H 0.5 V 12.5 A 12 12 0 0 1 12.5 0.5 Z" fill="url(#sHeader)"/>',
-        f'<line x1="0.5" y1="60" x2="{W-0.5}" y2="60" stroke="#e2e8f0" stroke-width="1"/>',
-        '<text x="22" y="29" class="title">ggrep Benchmarks — Overview</text>',
-        '<text x="22" y="47" class="sub">100% identical match counts across all 5 targets · Go 1.27.4 GOEXPERIMENT=simd</text>',
-        '<rect x="650" y="17" width="288" height="26" rx="13" fill="#ffffff" stroke="#cbd5e1" stroke-width="0.9"/>',
-        '<text x="794" y="33.5" text-anchor="middle" class="hw-pill">Apple M5 Ultra (darwin/arm64 NEON)</text>',
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="960" height="{height}" viewBox="0 0 960 {height}" role="img" aria-labelledby="title desc">',
+        '  <title id="title">ggrep benchmarks · Geometric mean speedups on Apple M5 Ultra</title>',
+        f'  <desc id="desc">{esc(" ".join(description))}</desc>',
+        '  <style>',
+        f'    text {{ font-family: {FONT_SANS}; font-size: 16px; fill: #12243b }}',
+        '    .title { font-size: 24px; font-weight: 700; letter-spacing: -0.4px }',
+        '    .metric { font-size: 48px; font-weight: 700; letter-spacing: -1.5px }',
+        '    .heading { font-size: 19px; font-weight: 650 }',
+        '    .label { font-weight: 600 }',
+        '    .small { font-size: 15px }',
+        f'    .mode, .value {{ font-family: {FONT_MONO}; font-weight: 600 }}',
+        '    .value { font-size: 19px }',
+        '    .frame { fill: #fff; stroke: #dae3ec }',
+        '    .band { fill: #f4f7fb }',
+        '    .rule { stroke: #dae3ec }',
+        '    .span { stroke: #a8c5d8; stroke-width: 4 }',
+        '    .muted { fill: #50637a }',
+        '    .blue { fill: #225bc4 }',
+        '    .teal { fill: #08766f }',
+        '    @media (prefers-color-scheme: dark) {',
+        '      text { fill: #e6edf3 }',
+        '      .frame { fill: #0d1117; stroke: #303c4c }',
+        '      .band { fill: #161e29 }',
+        '      .rule { stroke: #303c4c }',
+        '      .span { stroke: #425f78 }',
+        '      .muted { fill: #aabbd0 }',
+        '      .blue { fill: #79b3ff }',
+        '      .teal { fill: #53d9c2 }',
+        '    }',
+        '  </style>',
+        f'  <rect class="frame" x="1" y="1" width="958" height="{height - 2}" rx="12"/>',
     ]
 
-    # ---------- TOP ROW: 5 KPI Headline Cards (pure geometric means) ----------
-    kpis = [
-        ("vs ripgrep 16.0.0", "6.8×", "geomean", "1-file (21) · linux 1.1× / 5.5×*", False),
-        ("ggrep / regexp", "3.5×", "geomean", "vs best Go lib (10) · 22.8× stdlib", False),
-        ("vs /usr/bin/grep", "15.5×", "geomean", "uncached (5) · 106× --cache", False),
-        ("vs /usr/bin/find", "3.0×", "geomean", "uncached (7) · 12.5× --cache", False),
-        ("vs fd 10.5.2", "4.3×", "geomean", "--cache (14) · 1.00× uncached", True),
-    ]
-    kpi_y = 70
-    kpi_h = 70
-    kpi_w = 175
-    kpi_gap = 10
-    for idx, (label, big, unit, sub, is_green) in enumerate(kpis):
-        kx = 22 + idx * (kpi_w + kpi_gap)
-        num_cls = "kpi-num-g" if is_green else "kpi-num-b"
-        parts.append(f'<rect x="{kx}" y="{kpi_y}" width="{kpi_w}" height="{kpi_h}" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>')
-        parts.append(f'<text x="{kx+12}" y="{kpi_y+19}" class="kpi-lbl">{esc(label)}</text>')
-        parts.append(f'<text x="{kx+12}" y="{kpi_y+45}" class="{num_cls}">{esc(big)}</text>')
-        parts.append(f'<text x="{kx+kpi_w-12}" y="{kpi_y+43}" text-anchor="end" class="kpi-unit">{esc(unit)}</text>')
-        parts.append(f'<text x="{kx+12}" y="{kpi_y+60}" class="kpi-sub">{esc(sub)}</text>')
+    def label(x, y, content, style, anchor="start"):
+        parts.append(f'  <text x="{x}" y="{y}" class="{style}" text-anchor="{anchor}">{esc(content)}</text>')
 
-    parts.append(f'<line x1="20" y1="152" x2="{W-20}" y2="152" stroke="#e2e8f0" stroke-width="1"/>')
-    parts.append('<line x1="480" y1="160" x2="480" y2="416" stroke="#e2e8f0" stroke-width="1"/>')
+    label(32, 43, "Benchmark overview", "title")
+    label(928, 42, "Apple M5 Ultra  ·  macOS arm64  ·  Go 1.27.4", "muted", "end")
+    parts.append('  <path class="rule" d="M32 64H928 M480 86V156"/>')
+    for x, (value, name, scope, detail) in zip((32, 506), highlights):
+        label(x, 137, value, "metric blue")
+        label(x + 126, 102, name, "heading")
+        label(x + 126, 127, scope, "small muted")
+        label(x + 126, 149, detail, "small muted")
 
-    # ---------- MIDDLE LEFT PANEL: CLI vs ripgrep 16.0.0 ----------
-    lx0 = 22
-    parts.append(f'<text x="{lx0}" y="174" class="sec">CLI vs ripgrep 16.0.0</text>')
-    parts.append('<text x="462" y="174" text-anchor="end" class="sec-hint">Relative wall time (lower is better)</text>')
+    # Each grid interval represents a fivefold speedup.
+    def plot_x(ratio):
+        return round(356 + 110 * math.log(ratio, 5), 1)
 
-    l_leg = [
-        ("#94a3b8", "rg 16.0.0 (100%)", 128),
-        ("url(#sBlue)", "gg", 50),
-        ("url(#sGreen)", "gg --cache", 90),
-    ]
-    cx = lx0
-    for col, txt, step in l_leg:
-        parts.append(f'<rect x="{cx}" y="184" width="10" height="9" rx="2" fill="{col}"/>')
-        parts.append(f'<text x="{cx+14}" y="192" class="leg">{esc(txt)}</text>')
-        cx += step
+    parts.append('  <rect class="band" x="2" y="178" width="956" height="44"/>')
+    label(32, 206, "Linux kernel tree", "label")
+    label(288, 206, "Tests", "small label muted", "middle")
+    for tick in (1, 5, 25, 125):
+        x = plot_x(tick)
+        label(x, 206, f"{tick}×", "small muted", "middle")
+        parts.append(f'  <path class="rule" d="M{x} {table_top}V{table_bottom}"/>')
+    parts.append('  <circle class="blue" cx="737" cy="200" r="5"/>')
+    label(750, 206, "Uncached", "small label blue")
+    parts.append('  <rect class="teal" x="858" y="195" width="10" height="10" rx="2"/>')
+    label(876, 206, "Cached", "small label teal")
 
-    cli_rows = [
-        ("OpenSubtitles EN · literal", "1.5 GB · Sherlock Holmes", 0.131, 0.037, False, "3.5×"),
-        ("OpenSubtitles EN · no-literal", "1.5 GB · (?-u)\\w{5}\\s+...", 1.962, 0.061, False, "32.2×"),
-        ("OpenSubtitles RU · -ni 5 alt", "1.6 GB · Cyrillic case-i", 0.985, 0.047, False, "21.0×"),
-        ("Linux Kernel · -n PM_RESUME", "79,353 files · strict index", 0.789, 0.120, True, "6.6×"),
-    ]
+    for i, (mode, base, n, uncached, cached) in enumerate(tree):
+        y = table_top + row_height * i + row_height // 2
+        label(32, y + 6, f"gg {mode}", "mode")
+        label(138, y + 6, f"vs {base}", "small muted")
+        label(288, y + 6, str(n), "muted", "middle")
+        start, end = plot_x(float(uncached)), plot_x(float(cached))
+        parts.append(f'  <path class="span" d="M{start} {y}H{end}"/>')
+        parts.append(f'  <circle class="blue" cx="{start}" cy="{y}" r="6"/>')
+        parts.append(f'  <rect class="teal" x="{end - 6}" y="{y - 6}" width="12" height="12" rx="2"/>')
+        label(820, y + 6, f"{uncached}×", "value blue", "end")
+        label(928, y + 6, f"{cached}×", "value teal", "end")
 
-    bar_x0 = 22
-    bar_max_w = 330
-    row_y0 = 204
-    row_h = 52
-
-    for idx, (name, sub, v_rg, v_gg, is_cache, sp) in enumerate(cli_rows):
-        ry = row_y0 + idx * row_h
-        if idx % 2 == 0:
-            parts.append(f'<rect x="16" y="{ry}" width="452" height="{row_h-4}" rx="6" fill="#f8fafc"/>')
-        parts.append(f'<text x="{bar_x0}" y="{ry+14}" class="lbl">{esc(name)}</text>')
-        parts.append(f'<text x="404" y="{ry+14}" text-anchor="end" class="pat">{esc(sub)}</text>')
-
-        y_rg = ry + 20
-        parts.append(f'<rect x="{bar_x0}" y="{y_rg}" width="{bar_max_w}" height="9.5" rx="2.5" fill="#cbd5e1"/>')
-        parts.append(f'<text x="{bar_x0+bar_max_w+6}" y="{y_rg+8}" class="v-muted">{v_rg:.3f}s</text>')
-
-        y_gg = ry + 32.5
-        gg_w = max(8.0, (v_gg / v_rg) * bar_max_w)
-        fill = "url(#sGreen)" if is_cache else "url(#sBlue)"
-        vcls = "v-green" if is_cache else "v-hero"
-        parts.append(f'<rect x="{bar_x0}" y="{y_gg:.1f}" width="{gg_w:.1f}" height="9.5" rx="2.5" fill="{fill}"/>')
-        parts.append(f'<text x="{bar_x0+gg_w+6:.1f}" y="{y_gg+8:.1f}" class="{vcls}">{v_gg:.3f}s</text>')
-
-        px = 414
-        bg = "#ecfdf5" if is_cache else "#eff6ff"
-        st = "#a7f3d0" if is_cache else "#bfdbfe"
-        pcls = "pill-g" if is_cache else "pill-b"
-        parts.append(f'<rect x="{px}" y="{ry+21}" width="48" height="20" rx="10" fill="{bg}" stroke="{st}" stroke-width="0.9"/>')
-        parts.append(f'<text x="{px+24}" y="{ry+34.5}" text-anchor="middle" class="{pcls}">{esc(sp)}</text>')
-
-    # ---------- MIDDLE RIGHT PANEL: ggrep/regexp vs Go Libraries ----------
-    rx0 = 498
-    parts.append(f'<text x="{rx0}" y="174" class="sec">ggrep/regexp vs Go Libraries</text>')
-    parts.append('<text x="938" y="174" text-anchor="end" class="sec-hint">MB/s, log₁₀ scale (higher is better)</text>')
-
-    r_leg = [
-        ("url(#sBlue)", "ggrep/regexp", 108),
-        ("#f59e0b", "best other (coregex / go-re2)", 192),
-        ("#64748b", "stdlib", 64),
-    ]
-    cx = rx0
-    for col, txt, step in r_leg:
-        parts.append(f'<rect x="{cx}" y="184" width="10" height="9" rx="2" fill="{col}"/>')
-        parts.append(f'<text x="{cx+14}" y="192" class="leg">{esc(txt)}</text>')
-        cx += step
-
-    re_rows = [
-        ("Case-insensitive", "(?i)Sherlock Holmes", 34591, 770, "coregex", 69, "45×"),
-        ("Alternation", "PANIC|FATAL|ERROR|CRASH", 14577, 759, "coregex", 35, "19×"),
-        ("FindAll (1,100 hits)", "[0-9]+\\.[0-9]+ms", 3745, 1709, "coregex", 76, "2.2×"),
-        ("Literal-free (\\s+)", "\\w{5}\\s+\\w{5}\\s+\\w{5}\\s+\\w{5}", 1071, 493, "go-re2", 38, "2.2×"),
-    ]
-
-    r_bar_x0 = 498
-    r_bar_w = 324
-    min_l = math.log10(10.0)
-    max_l = math.log10(100000.0)
-
-    def rx_for(val: float) -> float:
-        t = (math.log10(val) - min_l) / (max_l - min_l)
-        return r_bar_x0 + max(0.0, min(1.0, t)) * r_bar_w
-
-    grid_bot = row_y0 + len(re_rows) * row_h - 4
-    for tv, tlbl in [(10, "10"), (100, "100"), (1000, "1k"), (10000, "10k"), (100000, "100k")]:
-        gx = rx_for(tv)
-        dash = "" if tv == 10 else ' stroke-dasharray="2.5,2.5"'
-        parts.append(f'<line x1="{gx:.1f}" y1="{row_y0}" x2="{gx:.1f}" y2="{grid_bot}" stroke="#e2e8f0" stroke-width="0.9"{dash}/>')
-        parts.append(f'<text x="{gx:.1f}" y="{grid_bot+12}" text-anchor="middle" class="axis">{tlbl}</text>')
-
-    for idx, (name, pat, v_gg, v_best, best_name, v_std, sp) in enumerate(re_rows):
-        ry = row_y0 + idx * row_h
-        if idx % 2 == 0:
-            parts.append(f'<rect x="492" y="{ry}" width="452" height="{row_h-4}" rx="6" fill="#f8fafc"/>')
-        parts.append(f'<text x="{r_bar_x0}" y="{ry+13}" class="lbl">{esc(name)}</text>')
-        parts.append(f'<text x="880" y="{ry+13}" text-anchor="end" class="pat">{esc(pat)}</text>')
-
-        bars = [
-            (v_gg, "url(#sBlue)", "v-hero", f"{v_gg:,}"),
-            (v_best, "#f59e0b", "v-other", f"{v_best:,} ({best_name})"),
-            (v_std, "#64748b", "v-muted", f"{v_std:,}"),
-        ]
-        for bi, (val, col, vcls, lbl) in enumerate(bars):
-            by = ry + 18 + bi * 9.5
-            bw = max(4.0, rx_for(val) - r_bar_x0)
-            parts.append(f'<rect x="{r_bar_x0}" y="{by:.1f}" width="{bw:.1f}" height="7.5" rx="2" fill="{col}"/>')
-            parts.append(f'<text x="{r_bar_x0+bw+5:.1f}" y="{by+6.5:.1f}" class="{vcls}">{esc(lbl)}</text>')
-
-        px = 890
-        parts.append(f'<rect x="{px}" y="{ry+21}" width="48" height="20" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.9"/>')
-        parts.append(f'<text x="{px+24}" y="{ry+34.5}" text-anchor="middle" class="pill-b">{esc(sp)}</text>')
-
-    # ---------- BOTTOM ROW: Multi-Call Modes (grep / find / fd) ----------
-    parts.append(f'<line x1="20" y1="426" x2="{W-20}" y2="426" stroke="#e2e8f0" stroke-width="1"/>')
-    parts.append('<text x="22" y="447" class="sec">Multi-Call Modes — Linux Kernel Tree</text>')
-    parts.append('<text x="266" y="447" class="sec-hint">(79,353 files · lower is better)</text>')
-
-    mc_leg = [
-        ("#cbd5e1", "baseline", 74),
-        ("url(#sBlue)", "gg uncached", 94),
-        ("url(#sGreen)", "gg --cache", 76),
-    ]
-    cx = 694
-    for col, txt, step in mc_leg:
-        parts.append(f'<rect x="{cx}" y="438" width="10" height="9" rx="2" fill="{col}"/>')
-        parts.append(f'<text x="{cx+14}" y="446" class="leg">{esc(txt)}</text>')
-        cx += step
-
-    mc_cards = [
-        (
-            "gg --grep vs /usr/bin/grep",
-            "PM_RESUME",
-            [
-                ("Literal (-rn)", 7485.3, 711.8, 103.6, "7.49s", "0.71s", "0.10s", "72.3×"),
-                ("Case-i (-rni)", 20478.4, 717.4, 104.8, "20.5s", "0.72s", "0.10s", "195×"),
-                ("ERE (-rnE)", 18073.2, 723.3, 119.6, "18.1s", "0.72s", "0.12s", "151×"),
-            ],
-        ),
-        (
-            "gg --find vs /usr/bin/find",
-            "84,600 entries",
-            [
-                ("C files (-name)", 265.4, 78.0, 12.9, "265ms", "78ms", "12.9ms", "20.5×"),
-                ("Dirs (-type d)", 227.6, 76.5, 11.3, "228ms", "77ms", "11.3ms", "20.1×"),
-                ("Symlinks (-type l)", 244.7, 76.1, 10.6, "245ms", "76ms", "10.6ms", "23.0×"),
-            ],
-        ),
-        (
-            "gg --fd vs fd 10.5.2",
-            "84,538 entries",
-            [
-                ("Full tree (.)", 73.7, 80.6, 16.7, "73.7ms", "80.6ms", "16.7ms", "4.4×"),
-                ("Regex (-s Kconfig)", 72.3, 79.5, 12.8, "72.3ms", "79.5ms", "12.8ms", "5.7×"),
-                ("Size (-S +100k)", 176.6, 97.3, 57.0, "177ms", "97.3ms", "57.0ms", "3.1×"),
-            ],
-        ),
-    ]
-
-    mc_y = 456
-    mc_h = 140
-    mc_w = 298
-    mc_gap = 11
-    mc_bar_w = 216
-
-    for cidx, (ctitle, csub, crows) in enumerate(mc_cards):
-        cx0 = 22 + cidx * (mc_w + mc_gap)
-        parts.append(f'<rect x="{cx0}" y="{mc_y}" width="{mc_w}" height="{mc_h}" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>')
-        parts.append(f'<text x="{cx0+12}" y="{mc_y+19}" class="mc-title">{esc(ctitle)}</text>')
-        parts.append(f'<text x="{cx0+mc_w-12}" y="{mc_y+19}" text-anchor="end" class="mc-sub">{esc(csub)}</text>')
-        parts.append(f'<line x1="{cx0+10}" y1="{mc_y+26}" x2="{cx0+mc_w-10}" y2="{mc_y+26}" stroke="#e2e8f0" stroke-width="0.9"/>')
-
-        for ridx, (rlbl, v_base, v_gg, v_ca, s_base, s_gg, s_ca, sp) in enumerate(crows):
-            ry = mc_y + 34 + ridx * 34
-            # Label left + color-coded compact timing readout right
-            parts.append(f'<text x="{cx0+12}" y="{ry+9}" class="mc-lbl">{esc(rlbl)}</text>')
-            parts.append(
-                f'<text x="{cx0+mc_w-12}" y="{ry+9}" text-anchor="end">'
-                f'<tspan class="mc-v-base">{esc(s_base)}</tspan>'
-                f'<tspan class="mc-sep"> / </tspan>'
-                f'<tspan class="mc-v-gg">{esc(s_gg)}</tspan>'
-                f'<tspan class="mc-sep"> / </tspan>'
-                f'<tspan class="mc-v-ca">{esc(s_ca)}</tspan>'
-                "</text>"
-            )
-
-            # 3 mini relative bars + speedup badge
-            vmax = max(v_base, v_gg, v_ca)
-            bx0 = cx0 + 12
-            mini_bars = [
-                (v_base, "#cbd5e1"),
-                (v_gg, "url(#sBlue)"),
-                (v_ca, "url(#sGreen)"),
-            ]
-            for bi, (bv, bcol) in enumerate(mini_bars):
-                by = ry + 14 + bi * 5.5
-                bw = max(5.0, (bv / vmax) * mc_bar_w)
-                parts.append(f'<rect x="{bx0}" y="{by:.1f}" width="{bw:.1f}" height="4" rx="1.5" fill="{bcol}"/>')
-
-            px = cx0 + mc_w - 58
-            parts.append(f'<rect x="{px}" y="{ry+14}" width="46" height="16" rx="8" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="0.8"/>')
-            parts.append(f'<text x="{px+23}" y="{ry+25}" text-anchor="middle" class="mc-pill">{esc(sp)}</text>')
-
-    parts.append(
-        f'<text x="22" y="{H-12}" class="note">'
-        "Top cards show geometric mean speedups (*linux 5.5× = --cache on literal queries). "
-        "Row pills show per-workload speedup. Full reports: docs/benchmarks.md."
-        "</text>"
-    )
+    parts.append(f'  <path class="rule" d="M32 {table_bottom}H928"/>')
+    label(32, table_bottom + 31, "Geometric mean speedup  ·  1× = parity  ·  Log scale", "small muted")
+    label(928, table_bottom + 31, "Cached runs use the v3 index", "small muted", "end")
     parts.append("</svg>")
     return "\n".join(parts) + "\n"
 

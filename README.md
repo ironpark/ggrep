@@ -9,9 +9,9 @@
 
 **ggrep** (`gg`) is a fast, SIMD-accelerated drop-in replacement for [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`), built with **Go 1.27+ `GOEXPERIMENT=simd`** (`simd` & `simd/archsimd`).
 
-[![ggrep Benchmarks Highlights](docs/assets/bench-summary.svg)](docs/benchmarks.md)
+[![ggrep benchmark overview with single-file, regex and directory search speedups](docs/assets/bench-summary.svg)](docs/benchmarks.md)
 
-*Full benchmark reports: [vs `ripgrep`](docs/benchmarks/rg.md) · [`ggrep/regexp` package](docs/benchmarks/regexp.md) · [vs `grep`](docs/benchmarks/grep.md) · [vs `find`](docs/benchmarks/find.md) · [vs `fd`](docs/benchmarks/fd.md) ([overview](docs/benchmarks.md)).*
+**[Benchmark reports](docs/benchmarks.md)** · [ripgrep](docs/benchmarks/rg.md) · [Go regex libraries](docs/benchmarks/regexp.md) · [grep](docs/benchmarks/grep.md) · [find](docs/benchmarks/find.md) · [fd](docs/benchmarks/fd.md)
 
 ## Highlights
 
@@ -307,7 +307,7 @@ gg --fd -e md "" . -x echo "{/.}" "{/}"
 
 `gg` reads an optional zero-dependency INI/TOML-lite config file from `~/.config/ggrep/config` on macOS/Linux (`$XDG_CONFIG_HOME/ggrep/config` if set) or `%APPDATA%\ggrep\config` on Windows (override with `GGREP_CONFIG_PATH`). Precedence: `CLI flags > env vars > config file > defaults`.
 
-To change the default mode of `gg` (default: `rg`), set `mode` (`rg`, `grep`, `egrep`, `fgrep`, `find`, or `fd`) in the config file or `GGREP_MODE` in the environment. Leading flags (`--rg`, `--grep`, `--egrep`, `--fgrep`, `--find`, `--fd`), multi-call symlinks (`rg`/`grep`/`find`/`fd`), and management flags (`--cache-clear`, `--link*`, `--unlink*`, `--generate`) always override the default mode. `--no-config` ignores config `mode`, `[rg]`, `RIPGREP_CONFIG_PATH`, and `[cache].enabled` (the index can still read `dir` and `max_size`; use `--no-cache` to disable caching).
+To change the default mode of `gg` (default: `rg`), run `gg --set-mode=grep` (updates the config file directly), set `mode` (`rg`, `grep`, `egrep`, `fgrep`, `find`, or `fd`) in the config file, or set `GGREP_MODE` in the environment. Leading flags (`--rg`, `--grep`, `--egrep`, `--fgrep`, `--find`, `--fd`), multi-call symlinks (`rg`/`grep`/`find`/`fd`), and management flags (`--set-mode`, `--cache-clear`, `--link*`, `--unlink*`, `--generate`) always override the default mode. `--no-config` ignores config `mode`, `[rg]`, `RIPGREP_CONFIG_PATH`, and `[cache].enabled` (the index can still read `dir` and `max_size`; use `--no-cache` to disable caching).
 
 ```ini
 # Default CLI mode for `gg`: rg (default), grep, egrep, fgrep, find, fd

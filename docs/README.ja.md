@@ -307,7 +307,7 @@ gg --fd -e md "" . -x echo "{/.}" "{/}"
 
 `gg` は macOS/Linux では `~/.config/ggrep/config`（`$XDG_CONFIG_HOME/ggrep/config` 設定時はそちら）、Windows では `%APPDATA%\ggrep\config` の任意の INI/TOML-lite 設定ファイルを読み込みます（`GGREP_CONFIG_PATH` で変更可能）。優先順位は `CLI フラグ > 環境変数 > 設定ファイル > デフォルト` です。
 
-`gg` のデフォルトモード（既定: `rg`）を変更するには、設定ファイルの `mode`（`rg`, `grep`, `egrep`, `fgrep`, `find`, `fd`）または環境変数 `GGREP_MODE` を設定します。先頭モードフラグ（`--rg`, `--grep`, `--egrep`, `--fgrep`, `--find`, `--fd`）、マルチコールシンボリックリンク（`rg`/`grep`/`find`/`fd`）、管理コマンド（`--cache-clear`, `--link*`, `--unlink*`, `--generate`）は常にデフォルトモードより優先されます。`--no-config` は設定ファイルの `mode`、`[rg]`、`RIPGREP_CONFIG_PATH`、`[cache].enabled` を無視します（インデックスは `dir` と `max_size` を引き続き参照でき、キャッシュ無効化は `--no-cache` を使用します）。
+`gg` のデフォルトモード（既定: `rg`）を変更するには、`gg --set-mode=grep` で設定ファイルを直接更新するか、設定ファイルの `mode`（`rg`, `grep`, `egrep`, `fgrep`, `find`, `fd`）または環境変数 `GGREP_MODE` を設定します。先頭モードフラグ（`--rg`, `--grep`, `--egrep`, `--fgrep`, `--find`, `--fd`）、マルチコールシンボリックリンク（`rg`/`grep`/`find`/`fd`）、管理コマンド（`--set-mode`, `--cache-clear`, `--link*`, `--unlink*`, `--generate`）は常にデフォルトモードより優先されます。`--no-config` は設定ファイルの `mode`、`[rg]`、`RIPGREP_CONFIG_PATH`、`[cache].enabled` を無視します（インデックスは `dir` と `max_size` を引き続き参照でき、キャッシュ無効化は `--no-cache` を使用します）。
 
 ```ini
 # `gg` のデフォルト CLI モード: rg (既定), grep, egrep, fgrep, find, fd

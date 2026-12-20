@@ -307,7 +307,7 @@ gg --fd -e md "" . -x echo "{/.}" "{/}"
 
 `gg`는 macOS·Linux의 `~/.config/ggrep/config`(`$XDG_CONFIG_HOME/ggrep/config` 설정 시 해당 경로) 또는 Windows의 `%APPDATA%\ggrep\config`에서 선택적 INI/TOML-lite 설정 파일을 읽습니다(`GGREP_CONFIG_PATH`로 경로 변경 가능). 우선순위는 `CLI 플래그 > 환경변수 > 설정 파일 > 기본값`입니다.
 
-`gg`의 기본 모드(기본값: `rg`)를 바꾸려면 설정 파일의 `mode`(`rg`, `grep`, `egrep`, `fgrep`, `find`, `fd`) 또는 `GGREP_MODE` 환경변수를 설정하세요. 선두 모드 플래그(`--rg`, `--grep`, `--egrep`, `--fgrep`, `--find`, `--fd`), 멀티콜 심링크(`rg`/`grep`/`find`/`fd`), 관리 명령(`--cache-clear`, `--link*`, `--unlink*`, `--generate`)은 항상 기본 모드보다 우선합니다. `--no-config`는 설정 파일의 `mode`, `[rg]`, `RIPGREP_CONFIG_PATH`, `[cache].enabled`를 건너뜁니다(인덱스는 `dir`과 `max_size`를 계속 읽을 수 있으며, 캐시를 끄려면 `--no-cache`를 사용하세요).
+`gg`의 기본 모드(기본값: `rg`)를 바꾸려면 `gg --set-mode=grep`으로 설정 파일을 바로 갱신하거나, 설정 파일의 `mode`(`rg`, `grep`, `egrep`, `fgrep`, `find`, `fd`) 또는 `GGREP_MODE` 환경변수를 설정하세요. 선두 모드 플래그(`--rg`, `--grep`, `--egrep`, `--fgrep`, `--find`, `--fd`), 멀티콜 심링크(`rg`/`grep`/`find`/`fd`), 관리 명령(`--set-mode`, `--cache-clear`, `--link*`, `--unlink*`, `--generate`)은 항상 기본 모드보다 우선합니다. `--no-config`는 설정 파일의 `mode`, `[rg]`, `RIPGREP_CONFIG_PATH`, `[cache].enabled`를 건너뜁니다(인덱스는 `dir`과 `max_size`를 계속 읽을 수 있으며, 캐시를 끄려면 `--no-cache`를 사용하세요).
 
 ```ini
 # `gg` 기본 CLI 모드: rg (기본값), grep, egrep, fgrep, find, fd
