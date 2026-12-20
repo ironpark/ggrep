@@ -4,7 +4,7 @@ Complete corpus benchmark results comparing `gg` (`ggrep`) against `ripgrep 16.0
 
 ← Back to [Benchmarks Index](../benchmarks.md)
 
-**Current behavior.** Eligible directory searches now use [index v3](../trigram-index-design.md) by default. See the [v3 measurements](../cache.md#benchmarks) for build time, candidate counts and paired CLI runs. The Linux-tree tables and chart below preserve the original v2 comparison. Their plain `ggrep` columns correspond to `--no-cache` today. Single-file searches bypass the index.
+**Current behavior.** Eligible directory searches now use [index v3](../trigram-index-design.md) by default. See the [v3 measurements](../cache.md#benchmarks) for build time, candidate counts and paired CLI runs. The README uses the [macOS v3 comparison](#13-linux-kernel-tree-with-index-v3). The detailed chart below and the historical tables retain v2 results. Single-file searches bypass the index.
 
 ## Machine & Environment
 
@@ -61,7 +61,29 @@ Every single CLI benchmark on both platforms produced **100% identical line coun
 
 On a single core (`ggrep -j1`), `ggrep` matches or beats `rg 16.0.0` across all 21 English and Russian benchmarks — ~3.5× faster on English literal-free `no_literal` (lazy DFA with shift-DFA hot-state accelerator), ~2.2× on Russian `no_literal` (table DFA), and ~4.4× faster on Cyrillic case-insensitive alternation (`ru_alternate_casei`, fold-aware Teddy).
 
-### 1.3 Linux Kernel Tree (historical v2) — `BurntSushi/linux` (79,353 files, ~1.2 GB text)
+### 1.3 Linux kernel tree with index v3
+
+On the Linux kernel tree, `gg --rg` averaged **1.04× uncached** and **2.91× cached** relative to `rg 16.0.0`. The README shows the geometric mean of the per-query speedups. All 13 comparisons returned identical output after sorting.
+
+We ran `gg` at `f505c44` from the root of `BurntSushi/linux` at `84e57d292203`. The 11 [Linux benchmarks](../../benchsuite/benchsuite) include two patterns with separate ASCII variants. Each command used `--no-config`, the arguments below and an explicit `.` search path. After one warmup per command, we rotated the command order over three timed runs. Times are means in milliseconds and exclude index construction.
+
+| Arguments | Lines | `rg` | `gg --rg --no-cache` | `gg --rg --cache` |
+|---|---:|---:|---:|---:|
+| `PM_RESUME` | 39 | 894.0 | 880.8 | 113.8 |
+| `-n PM_RESUME` | 39 | 891.1 | 868.5 | 112.4 |
+| `-n -i PM_RESUME` | 536 | 885.3 | 842.5 | 115.4 |
+| `-n [A-Z]+_RESUME` | 2,160 | 875.1 | 841.1 | 160.4 |
+| `-n -w PM_RESUME` | 9 | 898.2 | 878.9 | 119.1 |
+| `-n \p{Greek}` | 105 | 897.4 | 874.1 | 880.3 |
+| `-n -i \p{Greek}` | 245 | 900.0 | 874.2 | 893.2 |
+| `-n \wAh` | 247 | 888.6 | 851.1 | 859.6 |
+| `-n (?-u)\wAh` | 233 | 883.5 | 867.7 | 865.6 |
+| `-n \w{5}\s+\w{5}\s+\w{5}\s+\w{5}\s+\w{5}` | 721 | 963.9 | 878.3 | 872.2 |
+| `-n (?-u)\w{5}\s+\w{5}\s+\w{5}\s+\w{5}\s+\w{5}` | 720 | 956.9 | 860.5 | 880.0 |
+| `-n ERR_SYS\|PME_TURN_OFF\|LINK_REQ_RST\|CFG_BME_EVT` | 140 | 895.1 | 882.4 | 140.6 |
+| `-n -i ERR_SYS\|PME_TURN_OFF\|LINK_REQ_RST\|CFG_BME_EVT` | 241 | 900.0 | 859.0 | 136.3 |
+
+### 1.4 Linux Kernel Tree (historical v2) — `BurntSushi/linux` (79,353 files, ~1.2 GB text)
 
 Both tools run across multiple cores here (one file per thread) and are bound by macOS VFS `open()`/`read()`/`close()` syscalls. Without cache, `ggrep` beats `rg 16.0.0` across all 11 benchmarks while matching all 79,353 files (`--files`) and every match count identically.
 

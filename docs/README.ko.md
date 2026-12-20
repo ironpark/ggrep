@@ -7,9 +7,9 @@
   <a href="../README.md">English</a> · <strong>한국어</strong> · <a href="README.ja.md">日本語</a> · <a href="README.de.md">Deutsch</a>
 </p>
 
-**ggrep** (`gg`)은 **Go 1.27+ `GOEXPERIMENT=simd`**(`simd` 및 `simd/archsimd`)로 구현된 빠른 SIMD 가속 [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`) 드롭인 대체 도구입니다.
+**ggrep**(`gg`)은 [ripgrep](https://github.com/BurntSushi/ripgrep)(`rg`), `grep`, `find`, `fd`를 명령어 변경 없이 대체할 수 있는 SIMD 가속 검색 도구입니다. **Go 1.27+ `GOEXPERIMENT=simd`**(`simd` 및 `simd/archsimd`)로 구현했습니다.
 
-[![ggrep 벤치마크 요약](assets/bench-summary.svg)](benchmarks.md)
+[![ggrep 벤치마크 요약](assets/bench-summary-3d480b6.svg)](benchmarks.md)
 
 *전체 벤치마크 리포트: [vs `ripgrep`](benchmarks/rg.md) · [`ggrep/regexp` 패키지](benchmarks/regexp.md) · [vs `grep`](benchmarks/grep.md) · [vs `find`](benchmarks/find.md) · [vs `fd`](benchmarks/fd.md) ([개요](benchmarks.md)).*
 

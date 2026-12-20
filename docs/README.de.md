@@ -7,9 +7,9 @@
   <a href="../README.md">English</a> · <a href="README.ko.md">한국어</a> · <a href="README.ja.md">日本語</a> · <strong>Deutsch</strong>
 </p>
 
-**ggrep** (`gg`) ist ein schneller, SIMD-beschleunigter Drop-in-Ersatz für [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`), entwickelt mit **Go 1.27+ `GOEXPERIMENT=simd`** (`simd` & `simd/archsimd`).
+**ggrep** (`gg`) ist ein SIMD-beschleunigter Drop-in-Ersatz für [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`), `grep`, `find` und `fd`. Das Programm nutzt **Go 1.27+ `GOEXPERIMENT=simd`** (`simd` und `simd/archsimd`).
 
-[![ggrep Benchmark-Highlights](assets/bench-summary.svg)](benchmarks.md)
+[![ggrep Benchmark-Highlights](assets/bench-summary-3d480b6.svg)](benchmarks.md)
 
 *Vollständige Benchmark-Berichte: [vs `ripgrep`](benchmarks/rg.md) · [`ggrep/regexp`-Paket](benchmarks/regexp.md) · [vs `grep`](benchmarks/grep.md) · [vs `find`](benchmarks/find.md) · [vs `fd`](benchmarks/fd.md) ([Übersicht](benchmarks.md)).*
 

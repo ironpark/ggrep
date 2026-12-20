@@ -5,7 +5,7 @@ Usage:
     python3 bench/gen_svgs.py
 
 Writes SVGs into docs/assets/:
-  - docs/assets/bench-summary.svg           (speedup overview for README.md)
+  - docs/assets/bench-summary-3d480b6.svg           (speedup overview for README.md)
   - docs/assets/bench-cli-vs-ripgrep.svg    (full CLI corpus comparison vs ripgrep 16.0.0)
   - docs/assets/bench-regexp-ecosystem.svg  (full 10-workload comparison vs Go regex libraries)
   - docs/assets/bench-fd-vs-fd.svg          (gg --fd uncached & --cache comparison vs fd 10.5.2)
@@ -42,6 +42,7 @@ def generate_summary_svg() -> str:
     # Only include workloads measured in both modes (excludes fd -HI).
     # Mode, baseline, workload count, uncached speedup, cached speedup.
     tree = [
+        ("--rg", "rg 16.0.0", 13, "1.04", "2.91"),
         ("--grep", "/usr/bin/grep", 5, "15.5", "106"),
         ("--find", "/usr/bin/find", 7, "3.0", "12.5"),
         ("--fd", "fd 10.5.2", 14, "1.00", "4.3"),
@@ -945,7 +946,7 @@ def generate_grep_vs_grep_svg() -> str:
 
 def main():
     charts = [
-        ("bench-summary.svg", generate_summary_svg()),
+        ("bench-summary-3d480b6.svg", generate_summary_svg()),
         ("bench-cli-vs-ripgrep.svg", generate_cli_vs_ripgrep_svg()),
         ("bench-regexp-ecosystem.svg", generate_regexp_ecosystem_svg()),
         ("bench-fd-vs-fd.svg", generate_fd_vs_fd_svg()),
