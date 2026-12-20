@@ -138,6 +138,44 @@ func TestLinkRgCrossDirAndSelfGuard(t *testing.T) {
 	}
 }
 
+func TestStableGGExecutableHomebrew(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlink layout test")
+	}
+	prefix := t.TempDir()
+	if real, err := filepath.EvalSymlinks(prefix); err == nil {
+		prefix = real
+	}
+	cellarBin := filepath.Join(prefix, "Cellar", "ggrep", "0.8.2", "bin")
+	brewBin := filepath.Join(prefix, "bin")
+	if err := os.MkdirAll(cellarBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(brewBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realGG := filepath.Join(cellarBin, "gg")
+	if err := os.WriteFile(realGG, []byte("fake-brew-gg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stableGG := filepath.Join(brewBin, "gg")
+	if err := os.Symlink(filepath.Join("..", "Cellar", "ggrep", "0.8.2", "bin", "gg"), stableGG); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Invoked via /prefix/bin/gg -> preserves /prefix/bin/gg and marks isBrew=true
+	got, isBrew := stableGGExecutable(stableGG)
+	if !isBrew || got != stableGG {
+		t.Fatalf("stableGGExecutable(%q) = (%q, %v), want (%q, true)", stableGG, got, isBrew, stableGG)
+	}
+
+	// 2. Invoked via resolved Cellar path (like Linux /proc/self/exe) -> maps back to /prefix/bin/gg
+	got2, isBrew2 := stableGGExecutable(realGG)
+	if !isBrew2 || got2 != stableGG {
+		t.Fatalf("stableGGExecutable(%q) = (%q, %v), want (%q, true)", realGG, got2, isBrew2, stableGG)
+	}
+}
+
 func TestMultiToolLinkUnlinkAndStatus(t *testing.T) {
 	dir := t.TempDir()
 	ggName := "gg"

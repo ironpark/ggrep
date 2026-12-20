@@ -58,29 +58,82 @@ func parseLinkTools(spec string) ([]string, error) {
 	return out, nil
 }
 
-// resolveSelfExecutable returns the resolved real path of the currently running gg binary.
-func resolveSelfExecutable() (string, error) {
+func isBrewCellarPath(p string) (prefix string, ok bool) {
+	sl := filepath.ToSlash(p)
+	idx := strings.Index(sl, "/Cellar/")
+	if idx < 0 {
+		return "", false
+	}
+	return filepath.FromSlash(sl[:idx]), true
+}
+
+// stableGGExecutable returns the preferred symlink target for gg and whether it lives
+// inside a Homebrew Cellar (so callers avoid targeting versioned Cellar paths or linking
+// into Cellar/brew bin where `brew upgrade` would break or clobber links).
+func stableGGExecutable(absExe string) (string, bool) {
+	real := absExe
+	if r, err := filepath.EvalSymlinks(absExe); err == nil {
+		real = r
+	}
+	brewPrefix, isBrew := isBrewCellarPath(real)
+	if runtime.GOOS == "windows" {
+		return real, false
+	}
+	// Preserve a stable symlink named "gg" outside Cellar (e.g. /opt/homebrew/bin/gg).
+	if strings.EqualFold(filepath.Base(absExe), "gg") {
+		if _, inCellar := isBrewCellarPath(absExe); !inCellar {
+			return absExe, isBrew
+		}
+	}
+	// On Linux (/proc/self/exe resolves symlinks), map <prefix>/Cellar/<pkg>/<ver>/bin/gg
+	// back to <prefix>/bin/gg when it resolves to the same binary.
+	if isBrew && brewPrefix != "" {
+		candidate := filepath.Join(brewPrefix, "bin", "gg")
+		if rfi, err1 := os.Stat(real); err1 == nil {
+			if cfi, err2 := os.Stat(candidate); err2 == nil && os.SameFile(rfi, cfi) {
+				return candidate, true
+			}
+		}
+	}
+	return real, isBrew
+}
+
+// resolveSelfExecutable returns the preferred path of the currently running gg binary
+// and whether it is installed via Homebrew.
+func resolveSelfExecutable() (string, bool, error) {
 	exe, err := os.Executable()
 	if err != nil {
-		return "", fmt.Errorf("resolve executable: %w", err)
+		return "", false, fmt.Errorf("resolve executable: %w", err)
 	}
-	if real, err := filepath.EvalSymlinks(exe); err == nil {
-		exe = real
+	absExe, err := filepath.Abs(exe)
+	if err != nil {
+		return "", false, fmt.Errorf("resolve executable: %w", err)
 	}
-	return filepath.Abs(exe)
+	target, isBrew := stableGGExecutable(absExe)
+	return target, isBrew, nil
 }
 
 func resolveLinkTargetDir(ggExe, targetDir string) (string, string, error) {
+	isBrew := false
 	if ggExe == "" {
 		var err error
-		ggExe, err = resolveSelfExecutable()
+		ggExe, isBrew, err = resolveSelfExecutable()
 		if err != nil {
 			return "", "", err
 		}
 	}
-	ggDir := filepath.Dir(ggExe)
 	if targetDir == "" {
-		targetDir = ggDir
+		// For Homebrew installs, default to ~/.local/bin so links survive `brew upgrade ggrep`,
+		// stay on PATH, and avoid being clobbered by `brew upgrade ripgrep` / `fd`.
+		if isBrew && runtime.GOOS != "windows" {
+			if home, herr := os.UserHomeDir(); herr == nil && home != "" {
+				targetDir = filepath.Join(home, ".local", "bin")
+			} else {
+				targetDir = filepath.Dir(ggExe)
+			}
+		} else {
+			targetDir = filepath.Dir(ggExe)
+		}
 	} else {
 		absDir, err := filepath.Abs(targetDir)
 		if err != nil {
@@ -184,6 +237,12 @@ func linkTools(ggExe string, tools []string, targetDir string, force bool, stdou
 			fmt.Fprintf(stdout, "  Put %s earlier in your User PATH so linked commands invoke gg.\n", targetDir)
 		} else {
 			fmt.Fprintf(stdout, "  Put %s earlier in PATH: export PATH=%q\n", targetDir, targetDir+":$PATH")
+		}
+	}
+	if runtime.GOOS != "windows" {
+		if fi, err := os.Stat(filepath.Join(filepath.Dir(targetDir), "Cellar")); err == nil && fi.IsDir() {
+			fmt.Fprintf(stdout, "\nTIP: %s appears to be a Homebrew bin directory; `brew upgrade` may overwrite links there.\n", targetDir)
+			fmt.Fprintln(stdout, "  Prefer ~/.local/bin (the default for Homebrew gg installs) so Homebrew formulas remain intact.")
 		}
 	}
 	return nil

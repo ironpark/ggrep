@@ -77,8 +77,9 @@ class Ggrep < Formula
   def caveats
     <<~EOS
       The CLI binary is installed as \`gg\`.
-      To also symlink \`rg\` -> \`gg\` as a drop-in ripgrep replacement:
+      To safely link \`rg\` -> \`gg\` in ~/.local/bin (survives \`brew upgrade\`):
         gg --link-rg
+      (Also supports --link-fd, --link-grep, --link-find, --link-all, --link-status, --unlink-all.)
     EOS
   end
 

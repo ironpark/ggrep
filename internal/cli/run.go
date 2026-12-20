@@ -636,7 +636,7 @@ OUTPUT MODES:
       --cache-rebuild        Force full index rebuild
       --cache-clear          Delete ggrep index cache files from cache directory
                              (LRU cap env: GGREP_CACHE_MAX_SIZE, e.g. 512M, 2G, unlimited; default 1G)
-      --link-rg[=DIR]        Symlink (or hardlink on Windows) rg -> gg in DIR (default: gg dir)
+      --link-rg[=DIR]        Link rg -> gg in DIR (default: ~/.local/bin for Homebrew, else gg dir)
       --link-grep[=DIR]      Link grep -> gg in DIR
       --link-find[=DIR]      Link find -> gg in DIR
       --link-fd[=DIR]        Link fd -> gg in DIR
