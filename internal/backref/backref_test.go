@@ -538,28 +538,55 @@ func TestHomunBackrefOracleAndSIMDPrefilterParity(t *testing.T) {
 func BenchmarkLookbehind(b *testing.B) {
 	// 512-byte line with a lookbehind target near the end.
 	buf := append(bytes.Repeat([]byte("alpha beta gamma delta 0123456789 "), 15), []byte("prefix_12345")...)
-	b.Run("FixedLength_O1", func(b *testing.B) {
+	b.Run("FixedLength_O1_Match", func(b *testing.B) {
 		re, err := backref.Compile(`(?<=prefix_)[0-9]+`)
 		if err != nil {
 			b.Fatal(err)
 		}
 		b.SetBytes(int64(len(buf)))
-		b.ResetTimer()
+		b.ReportAllocs()
+		for b.Loop() {
+			if !re.Match(buf) {
+				b.Fatal("expected match")
+			}
+		}
+	})
+	b.Run("FixedLength_O1_FindIndex", func(b *testing.B) {
+		re, err := backref.Compile(`(?<=prefix_)[0-9]+`)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.SetBytes(int64(len(buf)))
+		b.ReportAllocs()
 		for b.Loop() {
 			if re.FindIndex(buf) == nil {
 				b.Fatal("expected match")
 			}
 		}
 	})
-	b.Run("VariableLength", func(b *testing.B) {
+	b.Run("VariableLength_FindIndex", func(b *testing.B) {
 		re, err := backref.Compile(`(?<=prefi[a-z]+_)[0-9]+`)
 		if err != nil {
 			b.Fatal(err)
 		}
 		b.SetBytes(int64(len(buf)))
-		b.ResetTimer()
+		b.ReportAllocs()
 		for b.Loop() {
 			if re.FindIndex(buf) == nil {
+				b.Fatal("expected match")
+			}
+		}
+	})
+	b.Run("Backref_Match", func(b *testing.B) {
+		re, err := backref.Compile(`([a-z]+)_\1`)
+		if err != nil {
+			b.Fatal(err)
+		}
+		line := append(bytes.Repeat([]byte("alpha beta gamma "), 15), []byte("tok_tok")...)
+		b.SetBytes(int64(len(line)))
+		b.ReportAllocs()
+		for b.Loop() {
+			if !re.Match(line) {
 				b.Fatal("expected match")
 			}
 		}

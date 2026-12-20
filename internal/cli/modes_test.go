@@ -420,6 +420,28 @@ func TestFdMode(t *testing.T) {
 		}
 	}
 
+	// 2b. .gitignore whitelist (e.g. !.gitignore, !.env) overrides hidden skip (matches fd/rg)
+	{
+		wlDir := t.TempDir()
+		_ = os.MkdirAll(filepath.Join(wlDir, ".git"), 0o755)
+		_ = os.WriteFile(filepath.Join(wlDir, ".gitignore"), []byte(".*\n!.gitignore\n!.env\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(wlDir, ".env"), []byte("K=V\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(wlDir, ".secret"), []byte("nope\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(wlDir, "visible.txt"), []byte("ok\n"), 0o644)
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--fd", ".", wlDir}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("fd whitelist exit=%d err=%q", code, errBuf.String())
+		}
+		got := out.String()
+		if !strings.Contains(got, ".gitignore") || !strings.Contains(got, ".env") || !strings.Contains(got, "visible.txt") {
+			t.Fatalf("fd whitelist missing whitelisted dotfiles:\n%s", got)
+		}
+		if strings.Contains(got, ".secret") || strings.Contains(got, ".git\n") {
+			t.Fatalf("fd whitelist should still skip non-whitelisted dotfiles:\n%s", got)
+		}
+	}
+
 	// 3. -e extension, -E exclude, -t f, smart-case
 	{
 		var out, errBuf bytes.Buffer

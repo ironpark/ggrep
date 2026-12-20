@@ -144,11 +144,39 @@ func BenchmarkPrefilterRegex1MB(b *testing.B) {
 		b.Fatal(err)
 	}
 	b.SetBytes(int64(len(buf)))
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	b.ReportAllocs()
+	for b.Loop() {
 		if _, _, ok := m.FindNextMatchingLine(buf, 0); ok {
 			b.Fatal("unexpected match")
 		}
+	}
+}
+
+func BenchmarkMatcherStrategies1MB(b *testing.B) {
+	buf := bytes.Repeat([]byte("the quick brown fox jumps over the lazy dog 1234\n"), 22000)
+	cases := []struct {
+		name string
+		cfg  Config
+	}{
+		{"Literal", Config{Patterns: []string{"NONEXISTENT_NEEDLE"}}},
+		{"CaseFold", Config{Patterns: []string{"NonExistent_Needle"}, IgnoreCase: true}},
+		{"Teddy", Config{Patterns: []string{"TODO|FIXME|HACK|BUGFIX"}}},
+		{"BackrefPrefilter", Config{Patterns: []string{`([a-z]+) === \1`}}},
+	}
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			m, err := Compile(tc.cfg)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.SetBytes(int64(len(buf)))
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, _, ok := m.FindNextMatchingLine(buf, 0); ok {
+					b.Fatal("unexpected match")
+				}
+			}
+		})
 	}
 }
 

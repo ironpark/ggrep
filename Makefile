@@ -12,7 +12,8 @@ test:
 	GOEXPERIMENT=$(GOEXPERIMENT) go test -v ./...
 
 bench:
-	GOEXPERIMENT=$(GOEXPERIMENT) go test -run=^$$ -bench=. -benchmem ./internal/simdsearch ./internal/matcher ./internal/dfa ./regexp
+	GOEXPERIMENT=$(GOEXPERIMENT) go test -run=^$$ -bench=. -benchmem ./internal/simdsearch ./internal/dfa ./internal/backref ./internal/ignore ./internal/printer ./internal/searcher ./internal/index ./internal/types ./regexp
+	GOEXPERIMENT=$(GOEXPERIMENT) go test -run=^$$ -bench='^Benchmark(Prefilter|MatcherStrategies)' -benchmem ./internal/matcher
 
 bench-regexp-ecosystem:
 	cd bench/regexp && GOEXPERIMENT=$(GOEXPERIMENT) go test -run=^$$ -bench=. -benchmem

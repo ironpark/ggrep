@@ -221,8 +221,8 @@ func BenchmarkIndexByte1MB(b *testing.B) {
 	buf := bytes.Repeat([]byte("the quick brown fox jumps over the lazy dog "), 24000)
 	buf[len(buf)-1] = '\x00'
 	b.SetBytes(int64(len(buf)))
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	b.ReportAllocs()
+	for b.Loop() {
 		if IndexByte(buf, '\x00') < 0 {
 			b.Fatal("not found")
 		}
@@ -233,9 +233,33 @@ func BenchmarkStdBytesIndexByte1MB(b *testing.B) {
 	buf := bytes.Repeat([]byte("the quick brown fox jumps over the lazy dog "), 24000)
 	buf[len(buf)-1] = '\x00'
 	b.SetBytes(int64(len(buf)))
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	b.ReportAllocs()
+	for b.Loop() {
 		if bytes.IndexByte(buf, '\x00') < 0 {
+			b.Fatal("not found")
+		}
+	}
+}
+
+func BenchmarkIndexByte2_1MB(b *testing.B) {
+	buf := bytes.Repeat([]byte("the quick brown fox jumps over the lazy dog "), 24000)
+	buf[len(buf)-1] = '\x00'
+	b.SetBytes(int64(len(buf)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if IndexByte2(buf, '\x00', '\x01') < 0 {
+			b.Fatal("not found")
+		}
+	}
+}
+
+func BenchmarkIndexByte3_1MB(b *testing.B) {
+	buf := bytes.Repeat([]byte("the quick brown fox jumps over the lazy dog "), 24000)
+	buf[len(buf)-1] = '\x00'
+	b.SetBytes(int64(len(buf)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if IndexByte3(buf, '\x00', '\x01', '\x02') < 0 {
 			b.Fatal("not found")
 		}
 	}
@@ -244,10 +268,33 @@ func BenchmarkStdBytesIndexByte1MB(b *testing.B) {
 func BenchmarkCountByte1MB(b *testing.B) {
 	buf := bytes.Repeat([]byte("the quick brown fox jumps over the lazy dog\n"), 24000)
 	b.SetBytes(int64(len(buf)))
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	b.ReportAllocs()
+	for b.Loop() {
 		if CountByte(buf, '\n') != 24000 {
 			b.Fatal("bad count")
+		}
+	}
+}
+
+func BenchmarkIndexNonASCII1MB(b *testing.B) {
+	buf := bytes.Repeat([]byte("the quick brown fox jumps over the lazy dog\n"), 24000)
+	b.SetBytes(int64(len(buf)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if IndexNonASCII(buf) != -1 {
+			b.Fatal("unexpected non-ascii")
+		}
+	}
+}
+
+func BenchmarkASCIISet1MB(b *testing.B) {
+	buf := bytes.Repeat([]byte("the quick brown fox jumps over the lazy dog\n"), 24000)
+	set := NewASCIISet([]byte("0123456789"))
+	b.SetBytes(int64(len(buf)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if set.Find(buf) != -1 {
+			b.Fatal("unexpected match")
 		}
 	}
 }
@@ -257,8 +304,8 @@ func BenchmarkMemmem1MB(b *testing.B) {
 	needle := []byte("nonexistent_pattern_xyz")
 	m := NewMemmem(needle, false)
 	b.SetBytes(int64(len(buf)))
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	b.ReportAllocs()
+	for b.Loop() {
 		if m.Find(buf) != -1 {
 			b.Fatal("unexpected match")
 		}
@@ -270,8 +317,8 @@ func BenchmarkMemmemCaseFold1MB(b *testing.B) {
 	needle := []byte("NonExistent_Pattern_XYZ")
 	m := NewMemmem(needle, true)
 	b.SetBytes(int64(len(buf)))
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	b.ReportAllocs()
+	for b.Loop() {
 		if m.Find(buf) != -1 {
 			b.Fatal("unexpected match")
 		}
@@ -282,9 +329,25 @@ func BenchmarkTeddy1MB(b *testing.B) {
 	buf := bytes.Repeat([]byte("the quick brown fox jumps over the lazy dog\n"), 24000)
 	td := NewTeddy([][]byte{[]byte("TODO"), []byte("FIXME"), []byte("HACK"), []byte("BUGFIX")}, false)
 	b.SetBytes(int64(len(buf)))
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	b.ReportAllocs()
+	for b.Loop() {
 		if pos, _ := td.Find(buf); pos != -1 {
+			b.Fatal("unexpected match")
+		}
+	}
+}
+
+func BenchmarkAhoCorasick1MB(b *testing.B) {
+	buf := bytes.Repeat([]byte("the quick brown fox jumps over the lazy dog\n"), 24000)
+	pats := make([][]byte, 70)
+	for i := range pats {
+		pats[i] = []byte("PAT_" + string(rune('A'+i/26)) + string(rune('A'+i%26)) + "_XYZ")
+	}
+	ac := NewAhoCorasick(pats, false)
+	b.SetBytes(int64(len(buf)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if pos, _ := ac.Find(buf); pos != -1 {
 			b.Fatal("unexpected match")
 		}
 	}

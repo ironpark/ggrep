@@ -93,10 +93,11 @@ func BenchmarkLazyDFA_NoLiteral_ASCII_1MB(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	b.Logf("ASCII no_literal: %d NFA states, %d byte classes", d.NumNFAStates(), d.NumClasses())
+	// Warm up LazyDFA cache once before timing so steady-state allocs/op are measured accurately.
+	_, _, _, _ = d.FindNextMatchingLine(buf[:1024], 0)
 	b.SetBytes(int64(len(buf)))
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	b.ReportAllocs()
+	for b.Loop() {
 		if _, _, ok, _ := d.FindNextMatchingLine(buf, 0); ok {
 			b.Fatal("unexpected match")
 		}
@@ -111,10 +112,10 @@ func BenchmarkLazyDFA_NoLiteral_Unicode_1MB(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	b.Logf("Unicode no_literal: %d NFA states, %d byte classes", d.NumNFAStates(), d.NumClasses())
+	_, _, _, _ = d.FindNextMatchingLine(buf[:1024], 0)
 	b.SetBytes(int64(len(buf)))
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	b.ReportAllocs()
+	for b.Loop() {
 		if _, _, ok, _ := d.FindNextMatchingLine(buf, 0); ok {
 			b.Fatal("unexpected match")
 		}
@@ -125,8 +126,8 @@ func BenchmarkStdRegexp_NoLiteral_ASCII_1MB(b *testing.B) {
 	buf := bytes.Repeat([]byte("the quick brown fox jumps over the lazy dog 1234 abcd\n"), 20000)
 	re := regexp.MustCompile(`(?m)\w{5}\s+\w{5}\s+\w{5}\s+\w{5}\s+\w{5}`)
 	b.SetBytes(int64(len(buf)))
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	b.ReportAllocs()
+	for b.Loop() {
 		if re.Match(buf) {
 			b.Fatal("unexpected match")
 		}

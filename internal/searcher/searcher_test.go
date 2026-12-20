@@ -155,7 +155,39 @@ func TestHomunEncodingUTF16Roundtrip(t *testing.T) {
 		if !changed || string(got) != orig {
 			t.Fatalf("UTF-16 roundtrip failed (le=%v bom=%v): got %q, want %q", le, withBOM, string(got), orig)
 		}
+		t.Cover("little_endian", 25.0, le)
+		t.Cover("big_endian", 25.0, !le)
+		t.Cover("with_bom", 25.0, withBOM)
+		t.Cover("without_bom", 25.0, !withBOM)
 	}, homun.WithChecks(200), homun.WithPropID("utf16_encoding_roundtrip"))
+
+	// Latin-1 & Windows-1252 arbitrary byte decoding always yields valid UTF-8 with 1 rune per input byte.
+	homun.Check(t, func(t *homun.T) {
+		raw := t.Draw("raw", gen.Bytes(1, 64))
+		isCP1252 := t.Draw("cp1252", gen.Bool())
+		enc := EncodingLatin1
+		if isCP1252 {
+			enc = EncodingWindows1252
+		}
+		got, changed := decodeEncoding(raw, enc)
+		if !changed {
+			t.Fatalf("expected changed=true for single-byte encoding %v", enc)
+		}
+		if len([]rune(string(got))) != len(raw) {
+			t.Fatalf("rune count %d != input byte count %d (enc=%v)", len([]rune(string(got))), len(raw), enc)
+		}
+		// ASCII bytes < 0x80 must be preserved identically.
+		runes := []rune(string(got))
+		for i, b := range raw {
+			if b < 0x80 && runes[i] != rune(b) {
+				t.Fatalf("ASCII byte 0x%02x corrupted to U+%04X", b, runes[i])
+			}
+			if !isCP1252 && runes[i] != rune(b) {
+				t.Fatalf("Latin-1 byte 0x%02x mapped to U+%04X, want U+%04X", b, runes[i], rune(b))
+			}
+		}
+		t.Cover("has_high_bytes", 20.0, bytes.IndexFunc(raw, func(r rune) bool { return r >= 0x80 }) >= 0)
+	}, homun.WithChecks(200), homun.WithPropID("single_byte_encoding_invariants"))
 }
 
 func mustCompileMatcher(t *testing.T, cfg matcher.Config) *matcher.Matcher {
