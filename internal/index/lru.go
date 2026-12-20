@@ -2,11 +2,21 @@ package index
 
 import (
 	"cmp"
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+)
+
+const (
+	// EnvCacheDir overrides the default repository-external cache directory.
+	EnvCacheDir = "GGREP_CACHE_DIR"
+	// EnvCacheMaxSize overrides the global LRU cache size cap (e.g. "512M", "2G", "unlimited").
+	EnvCacheMaxSize = "GGREP_CACHE_MAX_SIZE"
 )
 
 // DefaultMaxCacheBytes is the default global size cap (1 GiB) for LRU eviction
@@ -14,6 +24,63 @@ import (
 const DefaultMaxCacheBytes int64 = 1 << 30
 
 const lruTouchInterval = 60 * time.Second
+
+// ParseCacheSize parses a human-readable cache size limit for GGREP_CACHE_MAX_SIZE.
+//   - "" or "0" returns 0 (use DefaultMaxCacheBytes).
+//   - "-1", "off", "none", "unlimited", "disable", "disabled" returns -1 (disable eviction).
+//   - Plain integers are bytes; B, K/KB/KiB, M/MB/MiB, G/GB/GiB, T/TB/TiB use 1024-based units.
+func ParseCacheSize(s string) (int64, error) {
+	raw := strings.TrimSpace(s)
+	low := strings.ToLower(raw)
+	switch low {
+	case "", "0":
+		return 0, nil
+	case "-1", "off", "none", "unlimited", "disable", "disabled":
+		return -1, nil
+	}
+
+	numStr := low
+	mult := int64(1)
+	suffixes := []struct {
+		sfx  string
+		mult int64
+	}{
+		{"tib", 1 << 40}, {"gib", 1 << 30}, {"mib", 1 << 20}, {"kib", 1 << 10},
+		{"tb", 1 << 40}, {"gb", 1 << 30}, {"mb", 1 << 20}, {"kb", 1 << 10},
+		{"t", 1 << 40}, {"g", 1 << 30}, {"m", 1 << 20}, {"k", 1 << 10},
+		{"b", 1},
+	}
+	for _, item := range suffixes {
+		if strings.HasSuffix(low, item.sfx) {
+			numStr = strings.TrimSpace(strings.TrimSuffix(low, item.sfx))
+			mult = item.mult
+			break
+		}
+	}
+	n, err := strconv.ParseInt(numStr, 10, 64)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("invalid %s value %q", EnvCacheMaxSize, raw)
+	}
+	if n == 0 {
+		return 0, nil
+	}
+	if n > math.MaxInt64/mult {
+		return 0, fmt.Errorf("%s value %q overflows int64", EnvCacheMaxSize, raw)
+	}
+	return n * mult, nil
+}
+
+func resolveMaxCacheBytes(maxBytes int64) int64 {
+	if maxBytes != 0 {
+		return maxBytes
+	}
+	if v := strings.TrimSpace(os.Getenv(EnvCacheMaxSize)); v != "" {
+		if parsed, err := ParseCacheSize(v); err == nil && parsed != 0 {
+			return parsed
+		}
+	}
+	return DefaultMaxCacheBytes
+}
 
 // cacheGroupKey maps any ggrep cache artifact filename to its logical base "<hash>.idx" key.
 // Unrelated files in the directory return ("", false) and are never touched.
@@ -59,11 +126,9 @@ type cacheGroup struct {
 // removing the least-recently-used index groups while never evicting keepIndexPath
 // or any index currently locked by another writer.
 func evictCacheLRU(cacheDir, keepIndexPath string, maxBytes int64) (evicted int, freedBytes int64) {
+	maxBytes = resolveMaxCacheBytes(maxBytes)
 	if maxBytes < 0 {
 		return 0, 0
-	}
-	if maxBytes == 0 {
-		maxBytes = DefaultMaxCacheBytes
 	}
 
 	ents, err := os.ReadDir(cacheDir)

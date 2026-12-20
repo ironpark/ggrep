@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -90,4 +91,131 @@ func resolveIndexPathForTest(indexPath string) string {
 		return indexPath + ".head"
 	}
 	return indexPath
+}
+
+func TestParseCacheSize(t *testing.T) {
+	cases := []struct {
+		in      string
+		want    int64
+		wantErr bool
+	}{
+		{"", 0, false},
+		{"  0  ", 0, false},
+		{"-1", -1, false},
+		{"unlimited", -1, false},
+		{"OFF", -1, false},
+		{"none", -1, false},
+		{"disabled", -1, false},
+		{"4096", 4096, false},
+		{"1024B", 1024, false},
+		{"64K", 64 << 10, false},
+		{"64kb", 64 << 10, false},
+		{"64KiB", 64 << 10, false},
+		{"512M", 512 << 20, false},
+		{"2G", 2 << 30, false},
+		{"2GiB", 2 << 30, false},
+		{"1TB", 1 << 40, false},
+		{"bad", 0, true},
+		{"-5", 0, true},
+		{"999999999TB", 0, true},
+	}
+	for _, tc := range cases {
+		got, err := ParseCacheSize(tc.in)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("ParseCacheSize(%q) err=%v, wantErr=%v", tc.in, err, tc.wantErr)
+			continue
+		}
+		if err == nil && got != tc.want {
+			t.Errorf("ParseCacheSize(%q) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestCacheEnvOverrides(t *testing.T) {
+	customDir := t.TempDir()
+	t.Setenv(EnvCacheDir, customDir)
+	gotDir, err := DefaultCacheDir()
+	if err != nil || gotDir != customDir {
+		t.Fatalf("DefaultCacheDir() with %s = (%q, %v), want (%q, nil)", EnvCacheDir, gotDir, err, customDir)
+	}
+
+	makeRepo := func(body string) string {
+		r := t.TempDir()
+		if err := os.WriteFile(filepath.Join(r, "main.go"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	repo1 := makeRepo("package p\nconst A = \"EnvCapOne_111111\"\n")
+	repo2 := makeRepo("package p\nconst B = \"EnvCapTwo_222222\"\n")
+
+	// With GGREP_CACHE_MAX_SIZE=1 (1 byte), building repo2 must evict repo1.
+	t.Setenv(EnvCacheMaxSize, "1")
+	idx1, err := Open(context.Background(), OpenConfig{Root: repo1})
+	if err != nil {
+		t.Fatalf("open repo1: %v", err)
+	}
+	path1 := idx1.indexPath
+	_ = idx1.Close()
+
+	if filepath.Dir(path1) != customDir {
+		t.Fatalf("expected index in %s, got %s", customDir, path1)
+	}
+
+	idx2, err := Open(context.Background(), OpenConfig{Root: repo2})
+	if err != nil {
+		t.Fatalf("open repo2: %v", err)
+	}
+	path2 := idx2.indexPath
+	_ = idx2.Close()
+
+	if _, err := os.Stat(resolveIndexPathForTest(path1)); !os.IsNotExist(err) {
+		t.Fatalf("expected repo1 to be evicted under %s=1, stat err=%v", EnvCacheMaxSize, err)
+	}
+	if _, err := os.Stat(resolveIndexPathForTest(path2)); err != nil {
+		t.Fatalf("expected newly built repo2 to remain: %v", err)
+	}
+
+	// With GGREP_CACHE_MAX_SIZE=unlimited, building repo1 again must keep repo2.
+	t.Setenv(EnvCacheMaxSize, "unlimited")
+	idx1b, err := Open(context.Background(), OpenConfig{Root: repo1})
+	if err != nil {
+		t.Fatalf("reopen repo1: %v", err)
+	}
+	_ = idx1b.Close()
+	if _, err := os.Stat(resolveIndexPathForTest(path2)); err != nil {
+		t.Fatalf("expected repo2 to be retained under %s=unlimited: %v", EnvCacheMaxSize, err)
+	}
+
+	// Invalid value safely falls back to DefaultMaxCacheBytes (1 GiB).
+	t.Setenv(EnvCacheMaxSize, "not-a-size")
+	if got := resolveMaxCacheBytes(0); got != DefaultMaxCacheBytes {
+		t.Fatalf("invalid %s resolved to %d, want DefaultMaxCacheBytes (%d)", EnvCacheMaxSize, got, DefaultMaxCacheBytes)
+	}
+}
+
+func TestDefaultCacheDirDarwin(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("darwin-only default cache path")
+	}
+	t.Setenv(EnvCacheDir, "")
+	t.Setenv("XDG_CACHE_HOME", "")
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(home, ".cache", "ggrep", "v1")
+	got, err := DefaultCacheDir()
+	if err != nil || got != want {
+		t.Fatalf("DefaultCacheDir() = (%q, %v), want (%q, nil)", got, err, want)
+	}
+
+	xdg := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", xdg)
+	wantXDG := filepath.Join(xdg, "ggrep", "v1")
+	gotXDG, err := DefaultCacheDir()
+	if err != nil || gotXDG != wantXDG {
+		t.Fatalf("DefaultCacheDir() with XDG_CACHE_HOME = (%q, %v), want (%q, nil)", gotXDG, err, wantXDG)
+	}
 }

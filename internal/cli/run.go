@@ -631,10 +631,11 @@ OUTPUT MODES:
       --json                 Print results in ripgrep-compatible JSON Lines
       --files                Print each file that would be searched
       --stats                Print search statistics
-      --cache / --no-cache   Enable/disable persistent mmap trigram index cache
-      --cache-dir=PATH       Override index cache directory
+      --cache / --no-cache   Enable/disable persistent mmap trigram index cache (env: GGREP_CACHE=1)
+      --cache-dir=PATH       Override index cache directory (env: GGREP_CACHE_DIR)
       --cache-rebuild        Force full index rebuild
       --cache-clear          Delete ggrep index cache files from cache directory
+                             (LRU cap env: GGREP_CACHE_MAX_SIZE, e.g. 512M, 2G, unlimited; default 1G)
       --link-rg[=DIR]        Symlink (or hardlink on Windows) rg -> gg in DIR (default: gg dir)
       --link-grep[=DIR]      Link grep -> gg in DIR
       --link-find[=DIR]      Link find -> gg in DIR

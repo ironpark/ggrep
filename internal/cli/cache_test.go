@@ -101,3 +101,28 @@ func TestCacheExplicitDotPathPrefixAndContextSepParity(t *testing.T) {
 		t.Fatalf("-C 1 cached vs uncached mismatch:\nraw  =%q\ncache=%q", rawOut.String(), cacheOut.String())
 	}
 }
+
+func TestCacheEnvDirAndClear(t *testing.T) {
+	repo := t.TempDir()
+	envCache := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "hello.txt"), []byte("env_cache_needle\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GGREP_CACHE_DIR", envCache)
+
+	var out, errBuf bytes.Buffer
+	if code := Run([]string{"--cache", "env_cache_needle", repo}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("gg --cache failed: code=%d err=%s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "env_cache_needle") {
+		t.Fatalf("unexpected output: %q", out.String())
+	}
+
+	removed, _, dir, err := clearCache("")
+	if err != nil {
+		t.Fatalf("clearCache failed: %v", err)
+	}
+	if dir != envCache || removed == 0 {
+		t.Fatalf("clearCache() = (removed=%d, dir=%q), want removed>0 dir=%q", removed, dir, envCache)
+	}
+}

@@ -33,11 +33,11 @@ const (
 type OpenConfig struct {
 	Root                string
 	IndexPath           string // optional custom .idx path
-	CacheDir            string // optional override for default UserCacheDir/ggrep/v1
+	CacheDir            string // optional override for GGREP_CACHE_DIR / UserCacheDir/ggrep/v1
 	Scope               Scope
 	MaxTrigramsPerFile  int
 	MaxIndexFileSize    int64
-	MaxCacheBytes       int64 // 0 = DefaultMaxCacheBytes (1 GiB); < 0 disables LRU eviction
+	MaxCacheBytes       int64 // 0 = GGREP_CACHE_MAX_SIZE or DefaultMaxCacheBytes (1 GiB); < 0 disables LRU eviction
 	RefreshMode         RefreshMode
 	TrustExistingOnOpen bool
 	ForceRebuild        bool
@@ -230,8 +230,23 @@ type Index struct {
 	pendingInval []string
 }
 
-// DefaultCacheDir returns the default repository-external cache directory ($XDG_CACHE_HOME/ggrep/v1).
+// DefaultCacheDir returns GGREP_CACHE_DIR when set, or otherwise the default
+// repository-external cache directory:
+//   - macOS: $XDG_CACHE_HOME/ggrep/v1 or ~/.cache/ggrep/v1
+//   - Linux: $XDG_CACHE_HOME/ggrep/v1 or ~/.cache/ggrep/v1
+//   - Windows: %LOCALAPPDATA%\ggrep\v1
 func DefaultCacheDir() (string, error) {
+	if dir := strings.TrimSpace(os.Getenv(EnvCacheDir)); dir != "" {
+		return dir, nil
+	}
+	if runtime.GOOS == "darwin" {
+		if xdg := strings.TrimSpace(os.Getenv("XDG_CACHE_HOME")); xdg != "" {
+			return filepath.Join(xdg, "ggrep", "v1"), nil
+		}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Join(home, ".cache", "ggrep", "v1"), nil
+		}
+	}
 	base, err := os.UserCacheDir()
 	if err != nil {
 		return "", err
