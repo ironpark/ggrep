@@ -16,6 +16,11 @@ func TestRipgrepTypes(t *testing.T) {
 		{"gradle", []string{"build.gradle", "build.gradle.kts"}, []string{"build.kts"}},
 		{"lock", []string{"Cargo.lock", "package-lock.json", "pylock.dev.toml"}, []string{"lock.go", "go.sum"}},
 		{"zsh", []string{"x.zsh", ".zshrc"}, []string{"x.sh"}},
+		{"cpp", []string{"a.cpp", "a.hpp", "a.h", "a.H", "a.C", "a.inl", "a.hpp.in", "a.h.in", "a.cxx", "a.hxx", "a.cc", "a.hh"}, []string{"a.c", "a.go"}},
+		{"c", []string{"a.c", "a.h", "a.H", "a.h.in", "a.cats"}, []string{"a.cpp", "a.C"}},
+		{"sh", []string{"run.sh", ".bashrc", ".env", ".profile", "bashrc", "a.bash", "a.zsh"}, []string{"a.py"}},
+		{"js", []string{"app.js", "app.jsx", "app.mjs", "app.cjs", "App.vue"}, []string{"app.ts"}},
+		{"java", []string{"Main.java", "index.jsp", "page.jspx", "app.properties"}, []string{"Main.kt"}},
 	}
 	defs := NewRegistry()
 	for _, c := range cases {

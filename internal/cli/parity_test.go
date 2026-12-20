@@ -49,6 +49,9 @@ func runRG(t *testing.T, dir string, args []string, stdin string) (string, int) 
 	if err != nil {
 		t.Skip("rg not installed")
 	}
+	if ver, verr := exec.Command(rgPath, "--version").Output(); verr != nil || !strings.HasPrefix(string(ver), "ripgrep ") {
+		t.Skipf("installed rg is not ripgrep (%q)", strings.TrimSpace(string(ver)))
+	}
 	cmd := exec.Command(rgPath, append([]string{"--no-config"}, args...)...)
 	cmd.Dir = dir
 	if stdin != "" {
@@ -131,6 +134,7 @@ func TestParityWithRipgrep(t *testing.T) {
 		{"replace -r", []string{"-r", "REPLACED", "hello"}, "", false},
 		{"invert match -v single file", []string{"-v", "gamma", "sub/d.txt"}, "", true},
 		{"context -C1 single file", []string{"-C1", "-n", "gamma", "sub/d.txt"}, "", true},
+		{"context -C1 multi-file sorted", []string{"--sort=path", "-C1", "-n", "hello"}, "", true},
 		{"before/after -B1 -A2", []string{"-B1", "-A2", "-n", "gamma", "sub/d.txt"}, "", true},
 		{"column and byte-offset", []string{"--column", "-b", "gamma", "sub/d.txt"}, "", true},
 		{"vimgrep", []string{"--vimgrep", "hello", "a.go"}, "", true},
@@ -169,5 +173,25 @@ func TestParityWithRipgrep(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTypeListParityWithRG16(t *testing.T) {
+	rgPath, err := exec.LookPath("rg")
+	if err != nil {
+		t.Skip("rg not installed")
+	}
+	verOut, err := exec.Command(rgPath, "--version").Output()
+	if err != nil || !strings.HasPrefix(string(verOut), "ripgrep 16.") {
+		t.Skipf("skipping exact --type-list parity: installed rg is %q (not ripgrep 16.x)", strings.TrimSpace(string(verOut)))
+	}
+	dir := t.TempDir()
+	rgOut, rgCode := runRG(t, dir, []string{"--type-list"}, "")
+	ggOut, ggCode := runGGrep(t, dir, []string{"--type-list"}, "")
+	if rgCode != 0 || ggCode != 0 {
+		t.Fatalf("unexpected exit codes: rg=%d gg=%d", rgCode, ggCode)
+	}
+	if ggOut != rgOut {
+		t.Fatalf("--type-list mismatch vs ripgrep 16:\n--- ggrep ---\n%s\n--- rg ---\n%s", ggOut, rgOut)
 	}
 }

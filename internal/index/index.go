@@ -37,6 +37,7 @@ type OpenConfig struct {
 	Scope               Scope
 	MaxTrigramsPerFile  int
 	MaxIndexFileSize    int64
+	MaxCacheBytes       int64 // 0 = DefaultMaxCacheBytes (1 GiB); < 0 disables LRU eviction
 	RefreshMode         RefreshMode
 	TrustExistingOnOpen bool
 	ForceRebuild        bool
@@ -317,6 +318,7 @@ func (idx *Index) buildConfig() BuildConfig {
 		Scope:              idx.cfg.Scope,
 		MaxTrigramsPerFile: idx.cfg.MaxTrigramsPerFile,
 		MaxIndexFileSize:   idx.cfg.MaxIndexFileSize,
+		MaxCacheBytes:      idx.cfg.MaxCacheBytes,
 		Threads:            idx.cfg.Threads,
 	}
 }
@@ -363,7 +365,7 @@ func (idx *Index) loadExisting() error {
 		old.release()
 		cleanupSupersededIndex(idx.indexPath)
 	}
-	// Touch index mtime lightly? Avoid mutating mtime on open; LRU can use lock/atime or sidecar.
+	touchIndexLRU(idx.indexPath)
 	return nil
 }
 

@@ -1,4 +1,4 @@
-//go:build !darwin && !linux
+//go:build !darwin && !linux && !windows
 
 package index
 
@@ -20,6 +20,14 @@ func extractFileMeta(fi os.FileInfo) fileMeta {
 		CtimeNs: fi.ModTime().UnixNano(),
 		IsDir:   fi.IsDir(),
 	}
+}
+
+func fstatFast(f *os.File) (fileMeta, bool) {
+	fi, err := f.Stat()
+	if err != nil {
+		return fileMeta{}, false
+	}
+	return extractFileMeta(fi), true
 }
 
 func lstatFast(path string) (fileMeta, bool) {

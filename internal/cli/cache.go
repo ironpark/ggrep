@@ -238,15 +238,25 @@ func trySearchWithIndex(
 
 	absRoot := idx.Root()
 	displayPrefix := ""
-	if rootArg != "." && rootArg != "" {
-		displayPrefix = rootArg
+	if len(fsPaths) > 0 && rootArg != "" {
+		trimmed := strings.TrimRight(rootArg, string(os.PathSeparator))
+		if trimmed == "" && strings.HasPrefix(rootArg, string(os.PathSeparator)) {
+			trimmed = string(os.PathSeparator)
+		} else if vol := filepath.VolumeName(rootArg); vol != "" && trimmed == vol && strings.HasPrefix(rootArg[len(vol):], string(os.PathSeparator)) {
+			trimmed = vol + string(os.PathSeparator)
+		}
+		displayPrefix = trimmed
 	}
 	sep := opts.PathSeparator
 
 	formatDisplay := func(rel string) string {
 		disp := filepath.FromSlash(rel)
 		if displayPrefix != "" {
-			disp = filepath.Join(displayPrefix, disp)
+			if strings.HasSuffix(displayPrefix, string(os.PathSeparator)) {
+				disp = displayPrefix + disp
+			} else {
+				disp = displayPrefix + string(os.PathSeparator) + disp
+			}
 		}
 		if sep != "" && sep != string(os.PathSeparator) {
 			disp = strings.ReplaceAll(disp, string(os.PathSeparator), sep)

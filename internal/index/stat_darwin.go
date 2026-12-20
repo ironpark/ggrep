@@ -32,6 +32,22 @@ func extractFileMeta(fi os.FileInfo) fileMeta {
 	return m
 }
 
+// fstatFast performs a zero-FileInfo-allocation fstat on an open file descriptor.
+func fstatFast(f *os.File) (fileMeta, bool) {
+	var st syscall.Stat_t
+	if err := syscall.Fstat(int(f.Fd()), &st); err != nil {
+		return fileMeta{}, false
+	}
+	return fileMeta{
+		Size:    st.Size,
+		MtimeNs: st.Mtimespec.Nano(),
+		CtimeNs: st.Ctimespec.Nano(),
+		Dev:     uint64(st.Dev),
+		Ino:     st.Ino,
+		IsDir:   (st.Mode & syscall.S_IFMT) == syscall.S_IFDIR,
+	}, true
+}
+
 // lstatFast performs a zero-FileInfo-allocation lstat using a stack-allocated Stat_t.
 func lstatFast(path string) (fileMeta, bool) {
 	var st syscall.Stat_t

@@ -4,10 +4,15 @@ package index
 
 import (
 	"context"
+	"encoding/binary"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
+	"unicode/utf16"
+	"unsafe"
 )
 
 type batchRefreshResult struct {
@@ -21,10 +26,11 @@ type batchRefreshResult struct {
 }
 
 // refreshDirsAndFilesBatch enumerates every directory in DirTable once via
-// os.Open + f.Stat + f.ReadDir(-1) (which uses FileIdBothDirectoryInfo on Windows),
-// avoiding tens of thousands of individual GetFileAttributesEx calls during RefreshStrict.
+// GetFileInformationByHandleEx(FileIdBothDirectoryInfo), reading Size, LastWriteTime,
+// NTFS ChangeTime (CtimeNs), and 64-bit FileId (Ino) for every entry in one syscall
+// per directory with zero per-entry heap allocations.
 // Returns handled=false if a directory read fails transiently so the caller can fall back
-// to the per-file lstat path safely.
+// to the per-file lstatFast path safely.
 func refreshDirsAndFilesBatch(
 	ctx context.Context,
 	p *parsedIdx,
@@ -70,6 +76,7 @@ func refreshDirsAndFilesBatch(
 			pathBuf = append(pathBuf, rootBase...)
 			baseLen := len(pathBuf)
 			relBuf := make([]byte, 0, 256)
+			dirInfoBuf := make([]byte, 64*1024)
 
 			var (
 				localDirsChecked  int64
@@ -110,26 +117,20 @@ func refreshDirsAndFilesBatch(
 						localDeletedDirs = append(localDeletedDirs, strings.Clone(string(pb)))
 						continue
 					}
-					fi, serr := f.Stat()
-					if serr != nil || !fi.IsDir() {
+					dm, dok := fstatFast(f)
+					if !dok || !dm.IsDir {
 						_ = f.Close()
 						localDeletedDirs = append(localDeletedDirs, strings.Clone(string(pb)))
 						continue
 					}
 					mtimeNs, ctimeNs, dev, ino := p.dirMetaRaw(uint32(i))
-					dm := extractFileMeta(fi)
-					racyDir := isRacyTimestamp(mtimeNs, p.hdr.BuiltAtUnixNs)
+					racyDir := isRacyTimestamp(mtimeNs, p.hdr.BuiltAtUnixNs) || isRacyTimestamp(ctimeNs, p.hdr.BuiltAtUnixNs)
 					if racyDir || dm.MtimeNs != mtimeNs || dm.CtimeNs != ctimeNs || dm.Ino != ino || dm.Dev != dev {
 						localChangedDirs = append(localChangedDirs, strings.Clone(string(pb)))
 					}
 
-					entries, rerr := f.ReadDir(-1)
-					_ = f.Close()
-					if rerr != nil {
-						abortBatch.Store(true)
-						return nil
-					}
 					if fileCount == 0 {
+						_ = f.Close()
 						continue
 					}
 
@@ -140,43 +141,92 @@ func refreshDirsAndFilesBatch(
 						relPrefixLen = len(relBuf)
 					}
 
-					for _, ent := range entries {
-						if ent.IsDir() {
-							continue
-						}
-						relBuf = append(relBuf[:relPrefixLen], ent.Name()...)
-						uid, ok := p.lookupFileIDBytes(relBuf)
-						if !ok {
-							continue
-						}
-						seen[uid].Store(true)
-						if hasDeleted {
-							if _, del := deletedOverlay[uid]; del {
-								continue
+					h := syscall.Handle(f.Fd())
+					for {
+						r1, _, callErr := procGetFileInformationByHandleEx.Call(
+							uintptr(h),
+							uintptr(fileIdBothDirectoryInfoClass),
+							uintptr(unsafe.Pointer(&dirInfoBuf[0])),
+							uintptr(len(dirInfoBuf)),
+						)
+						if r1 == 0 {
+							if callErr == winErrorNoMoreFiles {
+								break
 							}
-						}
-						size, fmtimeNs, fctimeNs, fdev, fino, flags := p.fileMetaRaw(uid)
-						if (flags & (FlagDeleted | FlagSymlink)) != 0 {
-							continue
-						}
-						localFilesChecked++
-						efi, ierr := ent.Info()
-						if ierr != nil {
 							abortBatch.Store(true)
-							return nil
+							break
 						}
-						fm := extractFileMeta(efi)
-						if fm.IsDir {
-							localRemIDs = append(localRemIDs, uid)
-							continue
-						}
-						racy := (flags & FlagRacyClean) != 0
-						if racy || fm.Size != size || fm.MtimeNs != fmtimeNs ||
-							fm.CtimeNs != fctimeNs || fm.Ino != fino || fm.Dev != fdev {
-							localModIDs = append(localModIDs, uid)
-							localModPaths = append(localModPaths, strings.Clone(string(relBuf)))
+
+						off := 0
+						for off+104 <= len(dirInfoBuf) {
+							nextOff := int(binary.LittleEndian.Uint32(dirInfoBuf[off : off+4]))
+							lastWrite := int64(binary.LittleEndian.Uint64(dirInfoBuf[off+24 : off+32]))
+							changeTime := int64(binary.LittleEndian.Uint64(dirInfoBuf[off+32 : off+40]))
+							endOfFile := int64(binary.LittleEndian.Uint64(dirInfoBuf[off+40 : off+48]))
+							attrs := binary.LittleEndian.Uint32(dirInfoBuf[off+56 : off+60])
+							nameLen := int(binary.LittleEndian.Uint32(dirInfoBuf[off+60 : off+64]))
+							fileID := binary.LittleEndian.Uint64(dirInfoBuf[off+96 : off+104])
+
+							if nameLen > 0 && nameLen%2 == 0 && off+104+nameLen <= len(dirInfoBuf) {
+								if (attrs & (syscall.FILE_ATTRIBUTE_DIRECTORY | syscall.FILE_ATTRIBUTE_REPARSE_POINT)) == 0 {
+									nameBytes := dirInfoBuf[off+104 : off+104+nameLen]
+									allASCII := true
+									for k := 0; k < nameLen; k += 2 {
+										if nameBytes[k+1] != 0 || nameBytes[k] >= 0x80 {
+											allASCII = false
+											break
+										}
+									}
+									relBuf = relBuf[:relPrefixLen]
+									if allASCII {
+										for k := 0; k < nameLen; k += 2 {
+											relBuf = append(relBuf, nameBytes[k])
+										}
+									} else {
+										nUnits := nameLen / 2
+										u16 := make([]uint16, nUnits)
+										for k := range nUnits {
+											u16[k] = binary.LittleEndian.Uint16(nameBytes[k*2 : k*2+2])
+										}
+										relBuf = append(relBuf, string(utf16.Decode(u16))...)
+									}
+
+									if uid, ok := p.lookupFileIDBytes(relBuf); ok {
+										seen[uid].Store(true)
+										if !hasDeleted {
+											// fast path
+										} else if _, del := deletedOverlay[uid]; del {
+											goto nextEntry
+										}
+										size, fmtimeNs, fctimeNs, fdev, fino, flags := p.fileMetaRaw(uid)
+										if (flags & (FlagDeleted | FlagSymlink)) != 0 {
+											goto nextEntry
+										}
+										localFilesChecked++
+										fmMtime := filetimeToUnixNano(lastWrite)
+										fmCtime := filetimeToUnixNano(changeTime)
+										if fmCtime == 0 {
+											fmCtime = fmMtime
+										}
+										racy := (flags & FlagRacyClean) != 0
+										if racy || endOfFile != size || fmMtime != fmtimeNs ||
+											fmCtime != fctimeNs || fileID != fino || dm.Dev != fdev {
+											localModIDs = append(localModIDs, uid)
+											localModPaths = append(localModPaths, strings.Clone(string(relBuf)))
+										}
+									}
+								}
+							}
+
+						nextEntry:
+							if nextOff == 0 {
+								break
+							}
+							off += nextOff
 						}
 					}
+					runtime.KeepAlive(f)
+					_ = f.Close()
 				}
 				return nil
 			})

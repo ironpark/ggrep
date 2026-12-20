@@ -536,7 +536,7 @@ func (s *Searcher) searchBuffer(w *workerState, data []byte, displayPath string)
 		if mode == printer.ModeJSON {
 			printer.WriteJSONEnd(&w.outBuf, displayPath, time.Since(startTime), int64(len(data)), int64(w.outBuf.Len()), int64(matchedLines), int64(totalMatches))
 		}
-		s.flushOutput(&w.outBuf, s.cfg.Printer.Heading && mode == printer.ModeStandard)
+		s.flushOutput(&w.outBuf, mode == printer.ModeStandard)
 	} else if s.cfg.Passthru && w.outBuf.Len() > 0 {
 		s.flushOutput(&w.outBuf, false)
 	}
@@ -1133,18 +1133,24 @@ func (s *Searcher) searchMultiline(w *workerState, data []byte, displayPath stri
 	if p.Mode == printer.ModeJSON {
 		printer.WriteJSONEnd(&w.outBuf, displayPath, time.Since(startTime), int64(len(data)), int64(w.outBuf.Len()), int64(matchedLines), int64(totalMatches))
 	}
-	s.flushOutput(&w.outBuf, p.Heading && p.Mode == printer.ModeStandard)
+	s.flushOutput(&w.outBuf, p.Mode == printer.ModeStandard)
 	return true
 }
 
-func (s *Searcher) flushOutput(buf *bytes.Buffer, prependBlankIfNotFirst bool) {
+func (s *Searcher) flushOutput(buf *bytes.Buffer, standardFile bool) {
 	if buf.Len() == 0 {
 		return
 	}
 	s.outMu.Lock()
-	if prependBlankIfNotFirst && s.hasPrintedAny {
-		_, _ = s.cfg.OutWriter.Write([]byte{'\n'})
-		s.stats.BytesPrinted.Add(1)
+	if standardFile && s.hasPrintedAny {
+		if s.cfg.Printer.Heading {
+			_, _ = s.cfg.OutWriter.Write([]byte{'\n'})
+			s.stats.BytesPrinted.Add(1)
+		} else if (s.cfg.BeforeContext > 0 || s.cfg.AfterContext > 0) && !s.cfg.Passthru && !s.cfg.Printer.NoContextSeparator {
+			sep := s.cfg.Printer.ContextSeparator + "\n"
+			n, _ := io.WriteString(s.cfg.OutWriter, sep)
+			s.stats.BytesPrinted.Add(int64(n))
+		}
 	}
 	n, _ := s.cfg.OutWriter.Write(buf.Bytes())
 	s.stats.BytesPrinted.Add(int64(n))

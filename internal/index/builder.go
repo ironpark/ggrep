@@ -48,6 +48,7 @@ type BuildConfig struct {
 	Scope              Scope
 	MaxTrigramsPerFile int
 	MaxIndexFileSize   int64 // 0 = unlimited
+	MaxCacheBytes      int64 // 0 = DefaultMaxCacheBytes (1 GiB); < 0 disables LRU eviction
 	Threads            int
 }
 
@@ -410,8 +411,8 @@ func buildIndexLocked(ctx context.Context, absRoot string, cfg BuildConfig) erro
 	dirs := make([]builtDirInfo, 0, len(dirPaths))
 	ignores := collectGlobalAndAncestorIgnores(absRoot, cfg.Scope)
 	for _, dp := range dirPaths {
-		fi, err := os.Lstat(dp)
-		if err != nil {
+		dm, ok := lstatFast(dp)
+		if !ok {
 			continue
 		}
 		rel, err := filepath.Rel(absRoot, dp)
@@ -421,7 +422,7 @@ func buildIndexLocked(ctx context.Context, absRoot string, cfg BuildConfig) erro
 		rel = filepath.ToSlash(rel)
 		dirs = append(dirs, builtDirInfo{
 			RelPath: rel,
-			Meta:    extractFileMeta(fi),
+			Meta:    dm,
 		})
 		if !cfg.Scope.NoIgnore {
 			if !cfg.Scope.NoIgnoreVCS {
@@ -514,10 +515,10 @@ func buildIndexLocked(ctx context.Context, absRoot string, cfg BuildConfig) erro
 					DiskPath: dp,
 				}
 				if _, isSym := symlinkSet[dp]; isSym {
-					if lfi, lerr := os.Lstat(dp); lerr == nil {
-						rec.Meta = extractFileMeta(lfi)
+					if lm, lok := lstatFast(dp); lok {
+						rec.Meta = lm
 						rec.Flags = FlagSymlink
-						if isRacyTimestamp(rec.Meta.MtimeNs, builtAt) {
+						if isRacyTimestamp(rec.Meta.MtimeNs, builtAt) || isRacyTimestamp(rec.Meta.CtimeNs, builtAt) {
 							rec.Flags |= FlagRacyClean
 						}
 					} else {
@@ -801,6 +802,7 @@ func buildIndexLocked(ctx context.Context, absRoot string, cfg BuildConfig) erro
 		return err
 	}
 	syncDir(idxDir)
+	evictCacheLRU(idxDir, cfg.IndexPath, cfg.MaxCacheBytes)
 	success = true
 	return nil
 }
@@ -814,14 +816,13 @@ func readFileStable(path string, maxFileSize int64, builtAt int64, buf *bytes.Bu
 	}
 	defer f.Close()
 
-	fi1, err := f.Stat()
-	if err != nil || fi1.IsDir() {
+	m1, ok1 := fstatFast(f)
+	if !ok1 || m1.IsDir {
 		return nil, fileMeta{}, 0, false
 	}
-	m1 := extractFileMeta(fi1)
 
 	var flags uint32
-	if isRacyTimestamp(m1.MtimeNs, builtAt) {
+	if isRacyTimestamp(m1.MtimeNs, builtAt) || isRacyTimestamp(m1.CtimeNs, builtAt) {
 		flags |= FlagRacyClean
 	}
 	if m1.Size == 0 {
@@ -851,11 +852,10 @@ func readFileStable(path string, maxFileSize int64, builtAt int64, buf *bytes.Bu
 	}
 
 	// fstat again to detect concurrent modification during read
-	fi2, err := f.Stat()
-	if err != nil {
+	m2, ok2 := fstatFast(f)
+	if !ok2 {
 		return nil, m1, flags | FlagRacyClean, false
 	}
-	m2 := extractFileMeta(fi2)
 	if m1.Size != m2.Size || m1.MtimeNs != m2.MtimeNs || m1.CtimeNs != m2.CtimeNs || m1.Ino != m2.Ino || int64(buf.Len()) != m2.Size {
 		flags |= FlagRacyClean | FlagUnindexed
 		return nil, m2, flags, true
