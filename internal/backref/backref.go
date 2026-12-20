@@ -19,7 +19,11 @@ import (
 	"unicode/utf8"
 )
 
-const defaultMaxSteps = 1_000_000
+const defaultMaxSteps = 500_000
+
+func stepBudget(inputLen int) int {
+	return defaultMaxSteps + inputLen*32
+}
 
 type extKind uint8
 
@@ -852,7 +856,7 @@ func (st *vmState) unwind(capUndoN, loopUndoN int) {
 	}
 }
 
-func (r *Regexp) runAt(b []byte, startPos int, st *vmState) bool {
+func (r *Regexp) runAt(b []byte, startPos int, st *vmState, steps *int, maxSteps int) bool {
 	for i := range st.caps {
 		st.caps[i] = -1
 	}
@@ -863,14 +867,13 @@ func (r *Regexp) runAt(b []byte, startPos int, st *vmState) bool {
 	st.capUndo = st.capUndo[:0]
 	st.lpUndo = st.lpUndo[:0]
 
-	steps := 0
-	ok, _ := runProg(b, startPos, r.prog, -1, st, &steps)
+	ok, _ := runProg(b, startPos, r.prog, -1, st, steps, maxSteps)
 	return ok
 }
 
 // runProg executes prog on b starting at startPos.
 // If requireEnd >= 0, opMatch succeeds only when pos == requireEnd (used for lookbehind).
-func runProg(b []byte, startPos int, prog []inst, requireEnd int, st *vmState, steps *int) (bool, int) {
+func runProg(b []byte, startPos int, prog []inst, requireEnd int, st *vmState, steps *int, maxSteps int) (bool, int) {
 	baseFrames := len(st.frames)
 	pc := 0
 	pos := startPos
@@ -889,7 +892,7 @@ func runProg(b []byte, startPos int, prog []inst, requireEnd int, st *vmState, s
 
 	for {
 		*steps++
-		if *steps > defaultMaxSteps {
+		if *steps > maxSteps {
 			st.frames = st.frames[:baseFrames]
 			return false, 0
 		}
@@ -1034,7 +1037,7 @@ func runProg(b []byte, startPos int, prog []inst, requireEnd int, st *vmState, s
 		case opLookahead:
 			savedCap := len(st.capUndo)
 			savedLp := len(st.lpUndo)
-			matched, _ := runProg(b, pos, ins.sub, -1, st, steps)
+			matched, _ := runProg(b, pos, ins.sub, -1, st, steps, maxSteps)
 			if ins.fold { // negative lookahead (?!...)
 				st.unwind(savedCap, savedLp)
 				if matched {
@@ -1060,12 +1063,12 @@ func runProg(b []byte, startPos int, prog []inst, requireEnd int, st *vmState, s
 			for scan := pos; ; {
 				subCap := len(st.capUndo)
 				subLp := len(st.lpUndo)
-				if ok, _ := runProg(b, scan, ins.sub, pos, st, steps); ok {
+				if ok, _ := runProg(b, scan, ins.sub, pos, st, steps, maxSteps); ok {
 					matched = true
 					break
 				}
 				st.unwind(subCap, subLp)
-				if scan == 0 || *steps > defaultMaxSteps {
+				if scan == 0 || *steps > maxSteps {
 					break
 				}
 				_, w := utf8.DecodeLastRune(b[:scan])
@@ -1092,7 +1095,7 @@ func runProg(b []byte, startPos int, prog []inst, requireEnd int, st *vmState, s
 		case opAtomic:
 			savedCap := len(st.capUndo)
 			savedLp := len(st.lpUndo)
-			matched, endPos := runProg(b, pos, ins.sub, -1, st, steps)
+			matched, endPos := runProg(b, pos, ins.sub, -1, st, steps, maxSteps)
 			if !matched {
 				st.unwind(savedCap, savedLp)
 				if !backtrack() {
@@ -1174,11 +1177,13 @@ func matchEmptyOp(b []byte, pos int, op syntax.EmptyOp) bool {
 func (r *Regexp) Match(b []byte) bool {
 	st := r.pool.Get().(*vmState)
 	defer r.pool.Put(st)
+	steps := 0
+	maxSteps := stepBudget(len(b))
 	for pos := 0; ; {
-		if r.runAt(b, pos, st) {
+		if r.runAt(b, pos, st, &steps, maxSteps) {
 			return true
 		}
-		if pos >= len(b) {
+		if pos >= len(b) || steps > maxSteps {
 			return false
 		}
 		_, w := utf8.DecodeRune(b[pos:])
@@ -1190,11 +1195,13 @@ func (r *Regexp) Match(b []byte) bool {
 func (r *Regexp) FindIndex(b []byte) []int {
 	st := r.pool.Get().(*vmState)
 	defer r.pool.Put(st)
+	steps := 0
+	maxSteps := stepBudget(len(b))
 	for pos := 0; ; {
-		if r.runAt(b, pos, st) {
+		if r.runAt(b, pos, st, &steps, maxSteps) {
 			return []int{st.caps[0], st.caps[1]}
 		}
-		if pos >= len(b) {
+		if pos >= len(b) || steps > maxSteps {
 			return nil
 		}
 		_, w := utf8.DecodeRune(b[pos:])
@@ -1206,13 +1213,15 @@ func (r *Regexp) FindIndex(b []byte) []int {
 func (r *Regexp) FindSubmatchIndex(b []byte) []int {
 	st := r.pool.Get().(*vmState)
 	defer r.pool.Put(st)
+	steps := 0
+	maxSteps := stepBudget(len(b))
 	for pos := 0; ; {
-		if r.runAt(b, pos, st) {
+		if r.runAt(b, pos, st, &steps, maxSteps) {
 			out := make([]int, len(st.caps))
 			copy(out, st.caps)
 			return out
 		}
-		if pos >= len(b) {
+		if pos >= len(b) || steps > maxSteps {
 			return nil
 		}
 		_, w := utf8.DecodeRune(b[pos:])
@@ -1229,11 +1238,13 @@ func (r *Regexp) FindAllIndex(b []byte, n int) [][]int {
 	defer r.pool.Put(st)
 
 	var out [][]int
+	steps := 0
+	maxSteps := stepBudget(len(b))
 	pos := 0
 	for {
 		matched := false
 		for scan := pos; ; {
-			if r.runAt(b, scan, st) {
+			if r.runAt(b, scan, st, &steps, maxSteps) {
 				out = append(out, []int{st.caps[0], st.caps[1]})
 				if n > 0 && len(out) >= n {
 					return out
@@ -1250,7 +1261,7 @@ func (r *Regexp) FindAllIndex(b []byte, n int) [][]int {
 				matched = true
 				break
 			}
-			if scan >= len(b) {
+			if scan >= len(b) || steps > maxSteps {
 				break
 			}
 			_, w := utf8.DecodeRune(b[scan:])
@@ -1269,12 +1280,14 @@ func (r *Regexp) ReplaceAll(src, repl []byte) []byte {
 	defer r.pool.Put(st)
 
 	var out []byte
+	steps := 0
+	maxSteps := stepBudget(len(src))
 	lastEnd := 0
 	pos := 0
 	for {
 		matched := false
 		for scan := pos; ; {
-			if r.runAt(src, scan, st) {
+			if r.runAt(src, scan, st, &steps, maxSteps) {
 				out = append(out, src[lastEnd:st.caps[0]]...)
 				out = r.Expand(out, repl, src, st.caps)
 				lastEnd = st.caps[1]
@@ -1291,7 +1304,7 @@ func (r *Regexp) ReplaceAll(src, repl []byte) []byte {
 				matched = true
 				break
 			}
-			if scan >= len(src) {
+			if scan >= len(src) || steps > maxSteps {
 				break
 			}
 			_, w := utf8.DecodeRune(src[scan:])
