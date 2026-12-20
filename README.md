@@ -7,7 +7,7 @@
 
 [![ggrep Benchmarks Highlights](docs/assets/bench-summary.svg)](docs/benchmarks.md)
 
-*Full comparison charts, 32-corpus `ripgrep` & 10-workload Go regex tables, index metrics (`3.88s` build / `146 MB`), and single-core microbenchmarks in [docs/benchmarks.md](docs/benchmarks.md).*
+*Full benchmark reports: [vs `ripgrep`](docs/benchmarks/rg.md) · [`ggrep/regexp` package](docs/benchmarks/regexp.md) · [vs `grep`](docs/benchmarks/grep.md) · [vs `find`](docs/benchmarks/find.md) · [vs `fd`](docs/benchmarks/fd.md) ([overview](docs/benchmarks.md)).*
 
 ## Highlights
 
