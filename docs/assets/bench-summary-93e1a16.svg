@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="896" height="354" viewBox="0 0 896 354" role="img" aria-labelledby="title desc">
   <title id="title">ggrep benchmarks · Geometric mean speedups on Apple M5 Ultra</title>
-  <desc id="desc">gg vs ripgrep 16.0.0: 6.8×. 21 single-file searches · gg on all cores. 1.52× with both tools on one core. ggrep/regexp vs Go libraries: 3.5×. 10 single-core tests · best rival per test. 22.8× vs Go’s standard library. Linux kernel tree, uncached and cached respectively: gg --rg vs rg 16.0.0 (13 tests): 1.04× and 2.91×. gg --grep vs /usr/bin/grep (5 tests): 15.5× and 106×. gg --find vs /usr/bin/find (7 tests): 3.0× and 12.5×. gg --fd vs fd 10.5.2 (14 tests): 1.00× and 4.3×.</desc>
+  <desc id="desc">gg vs ripgrep 16.0.0: 6.8×. 21 single-file searches · gg on all cores. 1.52× with both tools on one core. ggrep/regexp vs Go libraries: 3.5×. 10 single-core tests · best rival per test. 22.8× vs Go’s standard library. Linux kernel tree, uncached and cached respectively: gg --rg vs rg 16.0.0 (19 tests): 1.05× and 3.32×. gg --grep vs /usr/bin/grep (5 tests): 15.5× and 106×. gg --find vs /usr/bin/find (7 tests): 3.0× and 12.5×. gg --fd vs fd 10.5.2 (14 tests): 1.00× and 4.3×.</desc>
   <style>
     text { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 16px; fill: #12243b }
     .title { font-size: 24px; font-weight: 700; letter-spacing: -0.4px }
@@ -44,12 +44,12 @@
   <text x="896" y="156" class="small label teal" text-anchor="end">Cached</text>
   <text x="0" y="194" class="mode" text-anchor="start">gg --rg</text>
   <text x="106" y="194" class="small muted" text-anchor="start">vs rg 16.0.0</text>
-  <text x="256" y="194" class="muted" text-anchor="middle">13</text>
-  <path class="span" d="M326.7 188H397.0"/>
-  <circle class="blue" cx="326.7" cy="188" r="6"/>
-  <rect class="teal" x="391.0" y="182" width="12" height="12" rx="2"/>
-  <text x="788" y="194" class="value blue" text-anchor="end">1.04×</text>
-  <text x="896" y="194" class="value teal" text-anchor="end">2.91×</text>
+  <text x="256" y="194" class="muted" text-anchor="middle">19</text>
+  <path class="span" d="M327.3 188H406.0"/>
+  <circle class="blue" cx="327.3" cy="188" r="6"/>
+  <rect class="teal" x="400.0" y="182" width="12" height="12" rx="2"/>
+  <text x="788" y="194" class="value blue" text-anchor="end">1.05×</text>
+  <text x="896" y="194" class="value teal" text-anchor="end">3.32×</text>
   <text x="0" y="234" class="mode" text-anchor="start">gg --grep</text>
   <text x="106" y="234" class="small muted" text-anchor="start">vs /usr/bin/grep</text>
   <text x="256" y="234" class="muted" text-anchor="middle">5</text>

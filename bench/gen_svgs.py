@@ -5,8 +5,9 @@ Usage:
     python3 bench/gen_svgs.py
 
 Writes SVGs into docs/assets/:
-  - docs/assets/bench-summary-93e1a16.svg           (speedup overview for README.md)
+  - docs/assets/bench-summary-93e1a16.svg   (speedup overview for README.md)
   - docs/assets/bench-cli-vs-ripgrep.svg    (full CLI corpus comparison vs ripgrep 16.0.0)
+  - docs/assets/bench-rg-extended.svg       (extended -l/-c/--files/-P/-z comparison vs rg 16.0.0 & bgrep 0.1.7)
   - docs/assets/bench-regexp-ecosystem.svg  (full 10-workload comparison vs Go regex libraries)
   - docs/assets/bench-fd-vs-fd.svg          (gg --fd uncached & --cache comparison vs fd 10.5.2)
   - docs/assets/bench-find-vs-find.svg      (gg --find uncached & --cache comparison vs /usr/bin/find)
@@ -42,7 +43,7 @@ def generate_summary_svg() -> str:
     # Only include workloads measured in both modes (excludes fd -HI).
     # Mode, baseline, workload count, uncached speedup, cached speedup.
     tree = [
-        ("--rg", "rg 16.0.0", 13, "1.04", "2.91"),
+        ("--rg", "rg 16.0.0", 19, "1.05", "3.32"),
         ("--grep", "/usr/bin/grep", 5, "15.5", "106"),
         ("--find", "/usr/bin/find", 7, "3.0", "12.5"),
         ("--fd", "fd 10.5.2", 14, "1.00", "4.3"),
@@ -331,12 +332,14 @@ def generate_cli_vs_ripgrep_svg() -> str:
     ]
 
     panel_b_rows = [
-        ("linux_word", "-nw PM_RESUME", 0.793, 0.709, 0.108, "7.3×"),
-        ("linux_literal", "-n PM_RESUME", 0.789, 0.712, 0.120, "6.6×"),
-        ("linux_alternates_casei", "-i 4 PCI alternates", 0.801, 0.713, 0.137, "5.8×"),
-        ("linux_literal_casei", "-ni PM_RESUME", 0.796, 0.711, 0.156, "5.1×"),
-        ("linux_re_literal_suffix", "[A-Z]+_RESUME", 0.793, 0.713, 0.190, "4.2×"),
-        ("linux_no_literal (UTF-8)", "\\w{5}\\s+... (no lit)", 0.872, 0.731, 0.805, "1.19×"),
+        ("-P lookbehind", "(?<=EXPORT_SYMBOL\\()[a-z0-9_]+", 1.207, 0.847, 0.109, "11.1×"),
+        ("linux_literal", "-n PM_RESUME", 0.891, 0.869, 0.112, "7.9×"),
+        ("linux_literal_casei", "-ni PM_RESUME", 0.885, 0.843, 0.115, "7.7×"),
+        ("linux_word", "-nw PM_RESUME", 0.898, 0.879, 0.119, "7.5×"),
+        ("-l EXPORT_SYMBOL", "files-with-matches (-l)", 0.931, 0.874, 0.131, "7.1×"),
+        ("linux_alternates_casei", "-ni 4 PCI alternates", 0.900, 0.859, 0.136, "6.6×"),
+        ("linux_re_literal_suffix", "-n [A-Z]+_RESUME", 0.875, 0.841, 0.160, "5.5×"),
+        ("--files", "file listing (79,353 files)", 0.084, 0.083, 0.018, "4.6×"),
     ]
 
     bar_h = 11
@@ -446,11 +449,11 @@ def generate_cli_vs_ripgrep_svg() -> str:
     parts.append(f'<line x1="24" y1="{pa_bot_y+30}" x2="{W-24}" y2="{pa_bot_y+30}" stroke="#e2e8f0" stroke-width="1"/>')
 
     # Panel B
-    parts.append(f'<text x="24" y="{pb_title_y}" class="sec">B. Linux Kernel Tree — BurntSushi/linux (79,353 files, ~1.2 GB text)</text>')
+    parts.append(f'<text x="24" y="{pb_title_y}" class="sec">B. Linux Kernel Tree — BurntSushi/linux (79,353 files, v3 index)</text>')
     leg_b = [
         ("#94a3b8", "ripgrep 16.0.0", 156),
         ("url(#ggrepBlue)", "ggrep (uncached)", 168),
-        ("url(#ggrepCache)", "ggrep --cache (mmap trigram + 4-gram Bloom, strict)", 360),
+        ("url(#ggrepCache)", "ggrep --cache (v3 mmap trigram + Bloom, strict)", 360),
     ]
     lx = 24
     for col, lbl, step in leg_b:
@@ -458,7 +461,7 @@ def generate_cli_vs_ripgrep_svg() -> str:
         parts.append(f'<text x="{lx+17}" y="{pb_legend_y}" class="legend">{esc(lbl)}</text>')
         lx += step
 
-    pb_max = 1.0
+    pb_max = 1.3
 
     def xb(v: float) -> float:
         return chart_x0 + (v / pb_max) * chart_w
@@ -468,12 +471,12 @@ def generate_cli_vs_ripgrep_svg() -> str:
         if idx % 2 == 0:
             parts.append(f'<rect x="16" y="{gy}" width="{W-32}" height="{group_h}" rx="6" fill="#f8fafc"/>')
 
-    for tv in [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]:
+    for tv in [0.0, 0.25, 0.5, 0.75, 1.0, 1.25]:
         gx = xb(tv)
         stroke = "#cbd5e1" if tv == 0.0 else "#e2e8f0"
         dash = "" if tv == 0.0 else ' stroke-dasharray="3,3"'
         parts.append(f'<line x1="{gx:.1f}" y1="{pb_top_y-4}" x2="{gx:.1f}" y2="{pb_bot_y+4}" stroke="{stroke}" stroke-width="1"{dash}/>')
-        parts.append(f'<text x="{gx:.1f}" y="{pb_bot_y+18}" text-anchor="middle" class="axis">{tv:.1f}s</text>')
+        parts.append(f'<text x="{gx:.1f}" y="{pb_bot_y+18}" text-anchor="middle" class="axis">{tv:.2g}s</text>')
 
     for idx, (name, pat, v_rg, v_gg, v_ca, sp) in enumerate(panel_b_rows):
         gy = pb_top_y + idx * group_h
@@ -504,7 +507,245 @@ def generate_cli_vs_ripgrep_svg() -> str:
     parts.append(
         f'<text x="24" y="{H-14}" class="note">'
         "Right-hand badges show speedup vs ripgrep 16.0.0 (best mode). "
-        "Index v2 cold build: 3.88s · 146 MB · Open 0.54 ms · Refresh(strict) 61–79 ms."
+        "Panel B uses v3 persistent mmap index (default in gg v0.9+); reproduce with make benchsuite-linux &amp; make bench-rg-ext."
+        "</text>"
+    )
+    parts.append("</svg>")
+    return "\n".join(parts) + "\n"
+
+
+def generate_rg_extended_svg() -> str:
+    """Three-panel extended chart: gg v0.9.2 vs ripgrep 16.0.0 vs bgrep 0.1.7 (-l/-c/--files/-P/-z/\\b regex)."""
+    W = 960
+    chart_x0 = 248
+    chart_w = 560  # bars end by 808; values 814..864; badge 870..936
+
+    # (label, pattern/desc, rg_ms, bgrep_ms, gg_raw_ms, gg_cache_ms_or_None, badge_vs_rg)
+    panel_a_rows = [
+        ("-P lookbehind", "(?<=EXPORT_SYMBOL\\()[a-z0-9_]+", 1207.34, 858.06, 846.64, 108.51, "11.1×"),
+        ("-l EXPORT_SYMBOL", "files-with-matches", 930.52, 884.41, 873.65, 131.36, "7.08×"),
+        ("-c EXPORT_SYMBOL", "per-file match counts", 923.88, 862.86, 851.68, 135.74, "6.81×"),
+        ("--files", "79,353 files listed", 83.87, 78.82, 83.24, 18.28, "4.59×"),
+        ("-P lookahead", "[a-z_]+(?=_init\\()", 978.83, 878.18, 916.07, 316.84, "3.09×"),
+        ("-P backreference", "([a-z]{5,})_\\1", 955.60, 1022.97, 1196.73, 987.96, "0.97×"),
+    ]
+
+    panel_b_rows = [
+        ("-z literal (150 .gz)", "-z 'static ' (in-process)", 67.15, 11.54, 19.88, None, "3.38×"),
+        ("-c 'static ' (fs)", "2,139 files · counts", 45.92, 27.00, 27.42, 21.75, "2.11×"),
+        ("-l 'static ' (fs)", "2,139 files · paths", 44.36, 26.14, 26.89, 21.19, "2.09×"),
+        ("3-way alt (fs)", "mutex|spin|rcu_read_lock", 30.08, 28.30, 29.44, 15.03, "2.00×"),
+        ("--files (fs)", "2,139 files listed", 9.43, 5.62, 6.82, 4.91, "1.92×"),
+        ("-P lookahead (fs)", "[a-z_]+(?=_init\\()", 32.66, 27.82, 27.44, 17.12, "1.91×"),
+        ("-P lookbehind (fs)", "(?<=static int )[a-z_]+\\(", 37.57, 32.45, 32.14, 26.35, "1.43×"),
+    ]
+
+    panel_c_rows = [
+        ("EN 1.5GB -P backref", "\\b([a-z]{5,}) \\1\\b", 6114.35, 3590.91, 1043.80, "5.86×"),
+        ("EN 1.5GB date regex", "\\b[0-9]{4}-[0-9]{2}-[0-9]{2}\\b", 172.58, 62.45, 56.87, "3.03×"),
+    ]
+
+    bar_h = 9
+    bar_gap = 2.5
+    group_4_h = 4 * bar_h + 3 * bar_gap + 12  # 55.5
+    group_3_h = 3 * bar_h + 2 * bar_gap + 14  # 46
+
+    pa_title_y = 86
+    pa_legend_y = 108
+    pa_top_y = 132
+    pa_bot_y = pa_top_y + len(panel_a_rows) * group_4_h
+
+    pb_title_y = pa_bot_y + 46
+    pb_top_y = pb_title_y + 20
+    pb_bot_y = pb_top_y + len(panel_b_rows) * group_4_h
+
+    pc_title_y = pb_bot_y + 46
+    pc_top_y = pc_title_y + 20
+    pc_bot_y = pc_top_y + len(panel_c_rows) * group_3_h
+
+    H = int(pc_bot_y + 52)
+
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" aria-label="ggrep Extended Benchmarks vs ripgrep 16.0.0 and bgrep 0.1.7">',
+        "<defs>",
+        '  <linearGradient id="extBlue" x1="0" y1="0" x2="1" y2="0">',
+        '    <stop offset="0%" stop-color="#1d4ed8"/>',
+        '    <stop offset="100%" stop-color="#3b82f6"/>',
+        "  </linearGradient>",
+        '  <linearGradient id="extCache" x1="0" y1="0" x2="1" y2="0">',
+        '    <stop offset="0%" stop-color="#047857"/>',
+        '    <stop offset="100%" stop-color="#10b981"/>',
+        "  </linearGradient>",
+        "</defs>",
+        "<style>",
+        f'  .title {{ font: 700 18px {FONT_SANS}; fill: #0f172a; }}',
+        f'  .subtitle {{ font: 400 12px {FONT_SANS}; fill: #475569; }}',
+        f'  .sec {{ font: 700 13.5px {FONT_SANS}; fill: #0f172a; }}',
+        f'  .legend {{ font: 600 11.5px {FONT_SANS}; fill: #334155; }}',
+        f'  .axis {{ font: 500 10.5px {FONT_MONO}; fill: #64748b; }}',
+        f'  .wname {{ font: 700 11.5px {FONT_SANS}; fill: #0f172a; }}',
+        f'  .wpat {{ font: 400 10px {FONT_MONO}; fill: #64748b; }}',
+        f'  .val-rg {{ font: 400 10px {FONT_MONO}; fill: #64748b; }}',
+        f'  .val-bg {{ font: 500 10px {FONT_MONO}; fill: #b45309; }}',
+        f'  .val-gg {{ font: 700 10px {FONT_MONO}; fill: #1e40af; }}',
+        f'  .val-ca {{ font: 700 10px {FONT_MONO}; fill: #047857; }}',
+        f'  .badge-green {{ font: 700 10.5px {FONT_SANS}; fill: #047857; }}',
+        f'  .badge-blue {{ font: 700 10.5px {FONT_SANS}; fill: #1d4ed8; }}',
+        f'  .badge-slate {{ font: 700 10.5px {FONT_SANS}; fill: #475569; }}',
+        f'  .note {{ font: 400 10.5px {FONT_SANS}; fill: #64748b; }}',
+        "</style>",
+        f'<rect x="0.5" y="0.5" width="{W-1}" height="{H-1}" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>',
+        '<text x="24" y="34" class="title">ggrep Extended Workloads — vs ripgrep 16.0.0 &amp; bgrep 0.1.7 (Lower is Better)</text>',
+        '<text x="24" y="54" class="subtitle">Apple M5 Ultra (darwin/arm64) · gg v0.9.2 · median of 5–7 rotated runs, warm cache · 100% identical match counts</text>',
+        f'<line x1="24" y1="66" x2="{W-24}" y2="66" stroke="#e2e8f0" stroke-width="1"/>',
+    ]
+
+    def fmt_ms(v: float) -> str:
+        if v >= 1000.0:
+            return f"{v/1000.0:.2f}s"
+        if v >= 100.0:
+            return f"{v:.0f}ms"
+        return f"{v:.1f}ms"
+
+    # Shared Legend
+    leg = [
+        ("#94a3b8", "ripgrep 16.0.0 (+PCRE2 JIT)", 206),
+        ("#f59e0b", "bgrep 0.1.7", 118),
+        ("url(#extBlue)", "gg --no-cache", 136),
+        ("url(#extCache)", "gg --cache (v3 default)", 200),
+    ]
+    lx = 24
+    for col, lbl, step in leg:
+        parts.append(f'<rect x="{lx}" y="{pa_legend_y-9}" width="12" height="10" rx="2.5" fill="{col}"/>')
+        parts.append(f'<text x="{lx+17}" y="{pa_legend_y}" class="legend">{esc(lbl)}</text>')
+        lx += step
+
+    def render_4bar_panel(title, rows, top_y, bot_y, max_val, ticks, fmt_tick):
+        parts.append(f'<text x="24" y="{top_y - (24 if title.startswith("A.") else 8):.1f}" class="sec">{esc(title)}</text>')
+        for idx in range(len(rows)):
+            gy = top_y + idx * group_4_h
+            if idx % 2 == 0:
+                parts.append(f'<rect x="16" y="{gy:.1f}" width="{W-32}" height="{group_4_h:.1f}" rx="6" fill="#f8fafc"/>')
+        for tv in ticks:
+            gx = chart_x0 + (tv / max_val) * chart_w
+            stroke = "#cbd5e1" if tv == 0 else "#e2e8f0"
+            dash = "" if tv == 0 else ' stroke-dasharray="3,3"'
+            parts.append(f'<line x1="{gx:.1f}" y1="{top_y-4:.1f}" x2="{gx:.1f}" y2="{bot_y+4:.1f}" stroke="{stroke}" stroke-width="1"{dash}/>')
+            parts.append(f'<text x="{gx:.1f}" y="{bot_y+17:.1f}" text-anchor="middle" class="axis">{esc(fmt_tick(tv))}</text>')
+
+        for idx, (name, pat, v_rg, v_bg, v_raw, v_ca, sp) in enumerate(rows):
+            gy = top_y + idx * group_4_h
+            mid_y = gy + group_4_h / 2.0
+            parts.append(f'<text x="{chart_x0-14}" y="{mid_y-3:.1f}" text-anchor="end" class="wname">{esc(name)}</text>')
+            parts.append(f'<text x="{chart_x0-14}" y="{mid_y+11:.1f}" text-anchor="end" class="wpat">{esc(pat)}</text>')
+
+            bars = [
+                (v_rg, "#94a3b8", "val-rg"),
+                (v_bg, "#f59e0b", "val-bg"),
+                (v_raw, "url(#extBlue)", "val-gg"),
+            ]
+            if v_ca is not None:
+                bars.append((v_ca, "url(#extCache)", "val-ca"))
+            inner_h = len(bars) * bar_h + (len(bars) - 1) * bar_gap
+            by0 = gy + (group_4_h - inner_h) / 2.0
+            for bi, (val, col, vcls) in enumerate(bars):
+                by = by0 + bi * (bar_h + bar_gap)
+                bw = max(3.0, (val / max_val) * chart_w)
+                parts.append(f'<rect x="{chart_x0}" y="{by:.1f}" width="{bw:.1f}" height="{bar_h}" rx="2" fill="{col}"/>')
+                parts.append(f'<text x="{chart_x0+bw+5:.1f}" y="{by+bar_h-1:.1f}" class="{vcls}">{fmt_ms(val)}</text>')
+
+            pill_x = 870
+            is_win = float(sp.rstrip("×")) >= 1.0
+            if not is_win:
+                bg, st, bcls = "#f1f5f9", "#cbd5e1", "badge-slate"
+            elif v_ca is not None:
+                bg, st, bcls = "#ecfdf5", "#a7f3d0", "badge-green"
+            else:
+                bg, st, bcls = "#eff6ff", "#bfdbfe", "badge-blue"
+            parts.append(f'<rect x="{pill_x}" y="{mid_y-10:.1f}" width="66" height="20" rx="10" fill="{bg}" stroke="{st}" stroke-width="0.9"/>')
+            parts.append(f'<text x="{pill_x+33}" y="{mid_y+4:.1f}" text-anchor="middle" class="{bcls}">{esc(sp)}</text>')
+
+    parts.append(f'<text x="24" y="{pa_title_y}" class="sec">A. Linux Kernel Tree (79,353 files) — Output Modes &amp; -P Lookaround / Backreference</text>')
+    for idx in range(len(panel_a_rows)):
+        gy = pa_top_y + idx * group_4_h
+        if idx % 2 == 0:
+            parts.append(f'<rect x="16" y="{gy:.1f}" width="{W-32}" height="{group_4_h:.1f}" rx="6" fill="#f8fafc"/>')
+    for tv in [0, 250, 500, 750, 1000, 1250]:
+        gx = chart_x0 + (tv / 1300.0) * chart_w
+        stroke = "#cbd5e1" if tv == 0 else "#e2e8f0"
+        dash = "" if tv == 0 else ' stroke-dasharray="3,3"'
+        parts.append(f'<line x1="{gx:.1f}" y1="{pa_top_y-4:.1f}" x2="{gx:.1f}" y2="{pa_bot_y+4:.1f}" stroke="{stroke}" stroke-width="1"{dash}/>')
+        parts.append(f'<text x="{gx:.1f}" y="{pa_bot_y+17:.1f}" text-anchor="middle" class="axis">{tv}ms</text>')
+    for idx, (name, pat, v_rg, v_bg, v_raw, v_ca, sp) in enumerate(panel_a_rows):
+        gy = pa_top_y + idx * group_4_h
+        mid_y = gy + group_4_h / 2.0
+        parts.append(f'<text x="{chart_x0-14}" y="{mid_y-3:.1f}" text-anchor="end" class="wname">{esc(name)}</text>')
+        parts.append(f'<text x="{chart_x0-14}" y="{mid_y+11:.1f}" text-anchor="end" class="wpat">{esc(pat)}</text>')
+        bars = [
+            (v_rg, "#94a3b8", "val-rg"),
+            (v_bg, "#f59e0b", "val-bg"),
+            (v_raw, "url(#extBlue)", "val-gg"),
+            (v_ca, "url(#extCache)", "val-ca"),
+        ]
+        inner_h = 4 * bar_h + 3 * bar_gap
+        by0 = gy + (group_4_h - inner_h) / 2.0
+        for bi, (val, col, vcls) in enumerate(bars):
+            by = by0 + bi * (bar_h + bar_gap)
+            bw = max(3.0, (val / 1300.0) * chart_w)
+            parts.append(f'<rect x="{chart_x0}" y="{by:.1f}" width="{bw:.1f}" height="{bar_h}" rx="2" fill="{col}"/>')
+            parts.append(f'<text x="{chart_x0+bw+5:.1f}" y="{by+bar_h-1:.1f}" class="{vcls}">{fmt_ms(val)}</text>')
+        pill_x = 870
+        is_win = float(sp.rstrip("×")) >= 1.0
+        bg, st, bcls = ("#ecfdf5", "#a7f3d0", "badge-green") if is_win else ("#f1f5f9", "#cbd5e1", "badge-slate")
+        parts.append(f'<rect x="{pill_x}" y="{mid_y-10:.1f}" width="66" height="20" rx="10" fill="{bg}" stroke="{st}" stroke-width="0.9"/>')
+        parts.append(f'<text x="{pill_x+33}" y="{mid_y+4:.1f}" text-anchor="middle" class="{bcls}">{esc(sp)}</text>')
+
+    parts.append(f'<line x1="24" y1="{pa_bot_y+27:.1f}" x2="{W-24}" y2="{pa_bot_y+27:.1f}" stroke="#e2e8f0" stroke-width="1"/>')
+
+    render_4bar_panel(
+        "B. Medium Tree (linux/fs, 2,139 files) & Compressed Search (-z over 150 .c.gz files)",
+        panel_b_rows, pb_top_y, pb_bot_y, 72.0, [0, 15, 30, 45, 60, 70], lambda t: f"{t}ms",
+    )
+
+    parts.append(f'<line x1="24" y1="{pb_bot_y+27:.1f}" x2="{W-24}" y2="{pb_bot_y+27:.1f}" stroke="#e2e8f0" stroke-width="1"/>')
+
+    # Panel C: normalized to rg = 100% so 57 ms and 6.1 s both display clearly
+    parts.append(f'<text x="24" y="{pc_title_y:.1f}" class="sec">C. Huge Single File (OpenSubtitles EN, 1.5 GB) — Relative Wall Time (rg = 100%)</text>')
+    for idx in range(len(panel_c_rows)):
+        gy = pc_top_y + idx * group_3_h
+        if idx % 2 == 0:
+            parts.append(f'<rect x="16" y="{gy:.1f}" width="{W-32}" height="{group_3_h:.1f}" rx="6" fill="#f8fafc"/>')
+    for pct in [0, 25, 50, 75, 100]:
+        gx = chart_x0 + (pct / 100.0) * chart_w
+        stroke = "#cbd5e1" if pct == 0 else "#e2e8f0"
+        dash = "" if pct == 0 else ' stroke-dasharray="3,3"'
+        parts.append(f'<line x1="{gx:.1f}" y1="{pc_top_y-4:.1f}" x2="{gx:.1f}" y2="{pc_bot_y+4:.1f}" stroke="{stroke}" stroke-width="1"{dash}/>')
+        parts.append(f'<text x="{gx:.1f}" y="{pc_bot_y+17:.1f}" text-anchor="middle" class="axis">{pct}%</text>')
+    for idx, (name, pat, v_rg, v_bg, v_raw, sp) in enumerate(panel_c_rows):
+        gy = pc_top_y + idx * group_3_h
+        mid_y = gy + group_3_h / 2.0
+        parts.append(f'<text x="{chart_x0-14}" y="{mid_y-3:.1f}" text-anchor="end" class="wname">{esc(name)}</text>')
+        parts.append(f'<text x="{chart_x0-14}" y="{mid_y+11:.1f}" text-anchor="end" class="wpat">{esc(pat)}</text>')
+        bars = [
+            (v_rg, "#94a3b8", "val-rg"),
+            (v_bg, "#f59e0b", "val-bg"),
+            (v_raw, "url(#extBlue)", "val-gg"),
+        ]
+        inner_h = 3 * bar_h + 2 * bar_gap
+        by0 = gy + (group_3_h - inner_h) / 2.0
+        for bi, (val, col, vcls) in enumerate(bars):
+            by = by0 + bi * (bar_h + bar_gap)
+            bw = max(3.0, (val / v_rg) * chart_w)
+            parts.append(f'<rect x="{chart_x0}" y="{by:.1f}" width="{bw:.1f}" height="{bar_h}" rx="2" fill="{col}"/>')
+            parts.append(f'<text x="{chart_x0+bw+5:.1f}" y="{by+bar_h-1:.1f}" class="{vcls}">{fmt_ms(val)}</text>')
+        pill_x = 870
+        parts.append(f'<rect x="{pill_x}" y="{mid_y-10:.1f}" width="66" height="20" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.9"/>')
+        parts.append(f'<text x="{pill_x+33}" y="{mid_y+4:.1f}" text-anchor="middle" class="badge-blue">{esc(sp)}</text>')
+
+    parts.append(
+        f'<text x="24" y="{H-14}" class="note">'
+        "Right-hand badges show gg speedup vs ripgrep 16.0.0 (cached for trees, raw for single file &amp; -z). "
+        "Reproduce with: make bench-rg-ext."
         "</text>"
     )
     parts.append("</svg>")
@@ -937,6 +1178,7 @@ def main():
     charts = [
         ("bench-summary-93e1a16.svg", generate_summary_svg()),
         ("bench-cli-vs-ripgrep.svg", generate_cli_vs_ripgrep_svg()),
+        ("bench-rg-extended.svg", generate_rg_extended_svg()),
         ("bench-regexp-ecosystem.svg", generate_regexp_ecosystem_svg()),
         ("bench-fd-vs-fd.svg", generate_fd_vs_fd_svg()),
         ("bench-find-vs-find.svg", generate_find_vs_find_svg()),

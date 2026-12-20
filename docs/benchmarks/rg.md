@@ -4,7 +4,7 @@ Complete corpus benchmark results comparing `gg` (`ggrep`) against `ripgrep 16.0
 
 ← Back to [Benchmarks Index](../benchmarks.md)
 
-**Current behavior.** Eligible directory searches now use [index v3](../trigram-index-design.md) by default. See the [v3 measurements](../cache.md#benchmarks) for build time, candidate counts and paired CLI runs. The README uses the [macOS v3 comparison](#13-linux-kernel-tree-with-index-v3). The detailed chart below and the historical tables retain v2 results. Single-file searches bypass the index.
+**Current behavior.** Eligible directory searches now use [index v3](../trigram-index-design.md) by default. See the [v3 measurements](../cache.md#benchmarks) for build time, candidate counts and paired CLI runs. The README overview reflects all 19 macOS Linux-tree queries ([13 official](#13-linux-kernel-tree-with-index-v3) + [6 extended](#14-extended-workloads--l--c---files--p--z-b-regex) with index v3). The historical v2 tables are kept below for reference. Single-file searches bypass the index.
 
 ## Machine & Environment
 
@@ -63,7 +63,7 @@ On a single core (`ggrep -j1`), `ggrep` matches or beats `rg 16.0.0` across all 
 
 ### 1.3 Linux kernel tree with index v3
 
-On the Linux kernel tree, `gg --rg` averaged **1.04× uncached** and **2.91× cached** relative to `rg 16.0.0`. The README shows the geometric mean of the per-query speedups. All 13 comparisons returned identical output after sorting.
+Across the 13 official `BurntSushi/ripgrep` Linux kernel queries, `gg --rg` averaged **1.04× uncached** and **2.91× cached** relative to `rg 16.0.0`. Combined with the 6 extended Linux-tree workloads in [Section 1.4](#14-extended-workloads--l--c---files--p--z-b-regex) (19 queries total), the geometric mean is **1.05× uncached** and **3.32× cached** (shown in the README overview). All comparisons returned identical output after sorting.
 
 We ran `gg` at `f505c44` from the root of `BurntSushi/linux` at `84e57d292203`. The 11 [Linux benchmarks](../../benchsuite/benchsuite) include two patterns with separate ASCII variants. Each command used `--no-config`, the arguments below and an explicit `.` search path. After one warmup per command, we rotated the command order over three timed runs. Times are means in milliseconds and exclude index construction.
 
@@ -83,7 +83,48 @@ We ran `gg` at `f505c44` from the root of `BurntSushi/linux` at `84e57d292203`. 
 | `-n ERR_SYS\|PME_TURN_OFF\|LINK_REQ_RST\|CFG_BME_EVT` | 140 | 895.1 | 882.4 | 140.6 |
 | `-n -i ERR_SYS\|PME_TURN_OFF\|LINK_REQ_RST\|CFG_BME_EVT` | 241 | 900.0 | 859.0 | 136.3 |
 
-### 1.4 Linux Kernel Tree (historical v2) — `BurntSushi/linux` (79,353 files, ~1.2 GB text)
+### 1.4 Extended Workloads (`-l`, `-c`, `--files`, `-P`, `-z`, `\b` regex)
+
+Beyond `BurntSushi/ripgrep`'s default benchsuite, [bench/bench_rg_ext.py](../../bench/bench_rg_ext.py) (`make bench-rg-ext`) tests output-mode fast paths (`-l`, `-c`, `--files`), `-P` extended regexes (positive lookbehind, positive lookahead, backreferences), word-bounded single-byte punctuation regexes (`\b[0-9]{4}-[0-9]{2}-[0-9]{2}\b`), and in-process `-z` gzip search. Measured on Apple M5 Ultra with `gg v0.9.2` against `ripgrep 16.0.0` (`+pcre2` JIT) and `bgrep 0.1.7` (median of 5–7 rotated runs, warm cache, `--no-config`, 100% identical line counts across all 18 workloads).
+
+![ggrep Extended Workloads vs ripgrep 16.0.0 and bgrep 0.1.7](../assets/bench-rg-extended.svg)
+
+#### Linux Kernel Tree (79,353 files) — `-l`, `-c`, `--files`, `-P`
+
+| Workload | Lines | `rg 16.0.0` | `bgrep 0.1.7` | `gg --no-cache` | `gg --cache` | `gg` raw / cache vs `rg` | `gg` cache vs `bgrep` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `-l EXPORT_SYMBOL` | 5,686 | 930.5 ms | 884.4 ms | **873.7 ms** | **131.4 ms** | 1.07× / **7.08×** | **6.73×** |
+| `-c EXPORT_SYMBOL` | 5,686 | 923.9 ms | 862.9 ms | **851.7 ms** | **135.7 ms** | 1.08× / **6.81×** | **6.36×** |
+| `--files` | 79,353 | 83.9 ms | 78.8 ms | 83.2 ms | **18.3 ms** | 1.01× / **4.59×** | **4.31×** |
+| `-P '(?<=EXPORT_SYMBOL\()[a-z0-9_]+'` | 16,354 | 1207.3 ms | 858.1 ms | **846.6 ms** | **108.5 ms** | **1.43×** / **11.13×** | **7.91×** |
+| `-P '[a-z_]+(?=_init\()'` | 72,516 | 978.8 ms | 878.2 ms | 916.1 ms | **316.8 ms** | 1.07× / **3.09×** | **2.77×** |
+| `-P '([a-z]{5,})_\1'` | 2,130 | 955.6 ms | 1023.0 ms | 1196.7 ms | 988.0 ms | 0.80× / 0.97× | **1.04×** |
+| **Geomean (6 extended Linux queries)** | — | — | — | — | — | **1.06×** / **4.41×** | **4.01×** |
+
+#### Medium Tree (`linux/fs`, 2,139 files)
+
+| Workload | Lines | `rg 16.0.0` | `bgrep 0.1.7` | `gg --no-cache` | `gg --cache` | `gg` raw / cache vs `rg` | `gg` cache vs `bgrep` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| literal `'static '` | 29,307 | 30.7 ms | 27.6 ms | 27.8 ms | **22.5 ms** | 1.10× / **1.37×** | **1.23×** |
+| `-l 'static '` | 1,557 | 44.4 ms | 26.1 ms | 26.9 ms | **21.2 ms** | **1.65×** / **2.09×** | **1.23×** |
+| `-c 'static '` | 1,557 | 45.9 ms | 27.0 ms | 27.4 ms | **21.8 ms** | **1.67×** / **2.11×** | **1.24×** |
+| `mutex_lock\|spin_lock\|rcu_read_lock` | 5,875 | 30.1 ms | 28.3 ms | 29.4 ms | **15.0 ms** | 1.02× / **2.00×** | **1.88×** |
+| `--files` | 2,139 | 9.4 ms | 5.6 ms | 6.8 ms | **4.9 ms** | **1.38×** / **1.92×** | **1.14×** |
+| `-P '(?<=static int )[a-z_]+\('` | 5,659 | 37.6 ms | 32.5 ms | **32.1 ms** | **26.4 ms** | 1.17× / **1.43×** | **1.23×** |
+| `-P '[a-z_]+(?=_init\()'` | 3,208 | 32.7 ms | 27.8 ms | **27.4 ms** | **17.1 ms** | 1.19× / **1.91×** | **1.63×** |
+| `-P '([a-z]{4,})_\1'` | 424 | 34.5 ms | 39.8 ms | 53.8 ms | 36.6 ms | 0.64× / 0.94× | **1.09×** |
+| **Geomean (8 `linux/fs` queries)** | — | — | — | — | — | **1.18×** / **1.67×** | **1.31×** |
+
+#### Huge Single File (OpenSubtitles EN, 1.5 GB) & Compressed Search (`-z`, 150 `.c.gz` files)
+
+| Workload | Lines | `rg 16.0.0` | `bgrep 0.1.7` | `gg` | vs `rg` | vs `bgrep` |
+|---|---:|---:|---:|---:|---:|---:|
+| EN 1.5 GB `\b[0-9]{4}-[0-9]{2}-[0-9]{2}\b` | 14 | 172.6 ms | 62.5 ms | **56.9 ms** | **3.03×** | **1.10×** |
+| EN 1.5 GB `-P '\b([a-z]{5,}) \1\b'` | 5,498 | 6114.4 ms | 3590.9 ms | **1043.8 ms** | **5.86×** | **3.44×** |
+| `-z 'static '` (150 `.c.gz`) | 2,197 | 67.2 ms | **11.5 ms** | 19.9 ms | **3.38×** | 0.58× |
+| `-z 'inode_lock'` (150 `.c.gz`) | 49 | 67.6 ms | **11.6 ms** | 19.4 ms | **3.48×** | 0.60× |
+
+### 1.5 Linux Kernel Tree (historical v2) — `BurntSushi/linux` (79,353 files, ~1.2 GB text)
 
 Both tools run across multiple cores here (one file per thread) and are bound by macOS VFS `open()`/`read()`/`close()` syscalls. Without cache, `ggrep` beats `rg 16.0.0` across all 11 benchmarks while matching all 79,353 files (`--files`) and every match count identically.
 
