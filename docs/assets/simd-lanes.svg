@@ -1,144 +1,217 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="370" viewBox="0 0 880 370" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="374" viewBox="0 0 880 374" role="img" aria-labelledby="title desc">
   <title id="title">Two anchors, sixteen possible starts</title>
   <desc id="desc">For cache the anchors c and h are three bytes apart. Starts zero and seven pass both comparisons. Only seven matches the complete needle.</desc>
   <style>
-    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif }
-    .title { font-size: 24px; font-weight: 700; letter-spacing: -0.4px }
-    .label { font-size: 13px; font-weight: 700; letter-spacing: 1.3px }
-    .body { font-size: 16px }
-    .strong { font-size: 16px; font-weight: 600 }
-    .number, .key, .byte { font-family: "SFMono-Regular", Menlo, Consolas, monospace; font-size: 16px }
-    .key { font-weight: 600 }
-    .byte { font-size: 15px }
+    svg {
+      --paper: #fff; --ink: #12243b; --muted: #50637a; --border: #dae3ec; --tile: #f2f5fa;
+      --blue: #225bc4; --sky: #e5efff; --teal: #08766f; --mint: #def5ef; --rust: #a34320; --peach: #fff0e8;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --paper: #0d1117; --ink: #e6edf3; --muted: #adbed3; --border: #303c4c; --tile: #1b2532;
+        --blue: #88bcff; --sky: #16335a; --teal: #5adbc4; --mint: #103934; --rust: #ffa67b; --peach: #43291f;
+      }
+    }
+    text { font: 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: var(--ink) }
+    .title { font-size: 24px; font-weight: 700; letter-spacing: -.4px }
+    .label { font-size: 13px; font-weight: 700; letter-spacing: 1.2px; fill: var(--muted) }
+    .mono, .key { font-family: "SFMono-Regular", Menlo, Consolas, monospace }
+    .key, .strong { font-weight: 600 }
+    .frame { fill: var(--paper); stroke: var(--border) }
+    .divider { stroke: var(--border) }
+    .tile { fill: var(--tile) }
+    .muted { fill: var(--muted) }
+    .sky { fill: var(--sky) }
+    .blue { fill: var(--blue) }
+    .mint { fill: var(--mint) }
+    .teal { fill: var(--teal) }
+    .arrow { stroke: var(--muted); stroke-width: 1.6; fill: none; stroke-linecap: round; stroke-linejoin: round }
+    .anchor { fill: var(--sky) }
+    .mask { fill: var(--blue) }
+    .inverse { fill: var(--paper) }
+    .peach { fill: var(--peach) }
+    .rust { fill: var(--rust) }
+    .outline { fill: none; stroke: var(--blue); stroke-width: 1.5 }
+    .pair { opacity: 0 }
+    @media (prefers-reduced-motion: no-preference) {
+      /* Highlight every equal lane together, then intersect and verify in offset order. */
+      .anchor { animation: compare 8s ease-in-out infinite }
+      .pair { animation: intersect 8s ease-in-out infinite }
+      .intersection { animation: mask 8s ease-in-out infinite }
+      .reject { animation: first 8s ease-in-out infinite }
+      .accept { animation: second 8s ease-in-out infinite }
+      @keyframes compare {
+        0%, 6%, 100% { fill: var(--tile) }
+        14%, 92% { fill: var(--sky) }
+      }
+      @keyframes intersect {
+        0%, 14%, 77%, 100% { opacity: 0 }
+        23%, 41% { opacity: 1 }
+      }
+      @keyframes mask {
+        0%, 22%, 100% { opacity: .24; transform: translateY(-5px) }
+        31%, 94% { opacity: 1; transform: none }
+      }
+      @keyframes first {
+        0%, 37%, 100% { opacity: .36 }
+        45%, 94% { opacity: 1 }
+      }
+      @keyframes second {
+        0%, 57%, 100% { opacity: .36 }
+        65%, 94% { opacity: 1 }
+      }
+    }
+    #still:target * { animation: none }
   </style>
-  <rect x="1" y="1" width="878" height="368" rx="12" fill="#ffffff" stroke="#dae3ec"/>
-  <text x="32" y="46" class="title" fill="#12243b" text-anchor="start">Two anchors, sixteen possible starts</text>
-  <text x="848" y="45" class="number" fill="#50637a" text-anchor="end">Memmem  /  NEON</text>
-  <path d="M32 67H848" fill="none" stroke="#dae3ec" stroke-width="1"/>
-  <text x="32" y="101" class="label" fill="#50637a" text-anchor="start">INPUT</text>
-  <text x="190" y="101" class="key" fill="#12243b" text-anchor="start">caxhe..cache...h....</text>
-  <text x="848" y="101" class="key" fill="#225bc4" text-anchor="end">Needle   cache</text>
-  <text x="32" y="143" class="body" fill="#50637a" text-anchor="start">Start i</text>
-  <text x="207.0" y="143" class="byte" fill="#50637a" text-anchor="middle">0</text>
-  <text x="248.5" y="143" class="byte" fill="#50637a" text-anchor="middle">1</text>
-  <text x="290.0" y="143" class="byte" fill="#50637a" text-anchor="middle">2</text>
-  <text x="331.5" y="143" class="byte" fill="#50637a" text-anchor="middle">3</text>
-  <text x="373.0" y="143" class="byte" fill="#50637a" text-anchor="middle">4</text>
-  <text x="414.5" y="143" class="byte" fill="#50637a" text-anchor="middle">5</text>
-  <text x="456.0" y="143" class="byte" fill="#50637a" text-anchor="middle">6</text>
-  <text x="497.5" y="143" class="byte" fill="#50637a" text-anchor="middle">7</text>
-  <text x="539.0" y="143" class="byte" fill="#50637a" text-anchor="middle">8</text>
-  <text x="580.5" y="143" class="byte" fill="#50637a" text-anchor="middle">9</text>
-  <text x="622.0" y="143" class="byte" fill="#50637a" text-anchor="middle">10</text>
-  <text x="663.5" y="143" class="byte" fill="#50637a" text-anchor="middle">11</text>
-  <text x="705.0" y="143" class="byte" fill="#50637a" text-anchor="middle">12</text>
-  <text x="746.5" y="143" class="byte" fill="#50637a" text-anchor="middle">13</text>
-  <text x="788.0" y="143" class="byte" fill="#50637a" text-anchor="middle">14</text>
-  <text x="829.5" y="143" class="byte" fill="#50637a" text-anchor="middle">15</text>
-  <text x="32" y="183" class="key" fill="#12243b" text-anchor="start">buf[i] = c</text>
-  <rect x="188.0" y="160" width="38" height="33" rx="4" fill="#e8f0fe" stroke="none"/>
-  <text x="207.0" y="183" class="key" fill="#225bc4" text-anchor="middle">c</text>
-  <rect x="229.5" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="248.5" y="183" class="byte" fill="#50637a" text-anchor="middle">a</text>
-  <rect x="271.0" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="290.0" y="183" class="byte" fill="#50637a" text-anchor="middle">x</text>
-  <rect x="312.5" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="331.5" y="183" class="byte" fill="#50637a" text-anchor="middle">h</text>
-  <rect x="354.0" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="373.0" y="183" class="byte" fill="#50637a" text-anchor="middle">e</text>
-  <rect x="395.5" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="414.5" y="183" class="byte" fill="#50637a" text-anchor="middle">.</text>
-  <rect x="437.0" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="456.0" y="183" class="byte" fill="#50637a" text-anchor="middle">.</text>
-  <rect x="478.5" y="160" width="38" height="33" rx="4" fill="#e8f0fe" stroke="none"/>
-  <text x="497.5" y="183" class="key" fill="#225bc4" text-anchor="middle">c</text>
-  <rect x="520.0" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="539.0" y="183" class="byte" fill="#50637a" text-anchor="middle">a</text>
-  <rect x="561.5" y="160" width="38" height="33" rx="4" fill="#e8f0fe" stroke="none"/>
-  <text x="580.5" y="183" class="key" fill="#225bc4" text-anchor="middle">c</text>
-  <rect x="603.0" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="622.0" y="183" class="byte" fill="#50637a" text-anchor="middle">h</text>
-  <rect x="644.5" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="663.5" y="183" class="byte" fill="#50637a" text-anchor="middle">e</text>
-  <rect x="686.0" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="705.0" y="183" class="byte" fill="#50637a" text-anchor="middle">.</text>
-  <rect x="727.5" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="746.5" y="183" class="byte" fill="#50637a" text-anchor="middle">.</text>
-  <rect x="769.0" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="788.0" y="183" class="byte" fill="#50637a" text-anchor="middle">.</text>
-  <rect x="810.5" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="829.5" y="183" class="byte" fill="#50637a" text-anchor="middle">h</text>
-  <text x="32" y="224" class="key" fill="#12243b" text-anchor="start">buf[i+3] = h</text>
-  <rect x="188.0" y="201" width="38" height="33" rx="4" fill="#e8f0fe" stroke="none"/>
-  <text x="207.0" y="224" class="key" fill="#225bc4" text-anchor="middle">h</text>
-  <rect x="229.5" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="248.5" y="224" class="byte" fill="#50637a" text-anchor="middle">e</text>
-  <rect x="271.0" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="290.0" y="224" class="byte" fill="#50637a" text-anchor="middle">.</text>
-  <rect x="312.5" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="331.5" y="224" class="byte" fill="#50637a" text-anchor="middle">.</text>
-  <rect x="354.0" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="373.0" y="224" class="byte" fill="#50637a" text-anchor="middle">c</text>
-  <rect x="395.5" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="414.5" y="224" class="byte" fill="#50637a" text-anchor="middle">a</text>
-  <rect x="437.0" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="456.0" y="224" class="byte" fill="#50637a" text-anchor="middle">c</text>
-  <rect x="478.5" y="201" width="38" height="33" rx="4" fill="#e8f0fe" stroke="none"/>
-  <text x="497.5" y="224" class="key" fill="#225bc4" text-anchor="middle">h</text>
-  <rect x="520.0" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="539.0" y="224" class="byte" fill="#50637a" text-anchor="middle">e</text>
-  <rect x="561.5" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="580.5" y="224" class="byte" fill="#50637a" text-anchor="middle">.</text>
-  <rect x="603.0" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="622.0" y="224" class="byte" fill="#50637a" text-anchor="middle">.</text>
-  <rect x="644.5" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="663.5" y="224" class="byte" fill="#50637a" text-anchor="middle">.</text>
-  <rect x="686.0" y="201" width="38" height="33" rx="4" fill="#e8f0fe" stroke="none"/>
-  <text x="705.0" y="224" class="key" fill="#225bc4" text-anchor="middle">h</text>
-  <rect x="727.5" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="746.5" y="224" class="byte" fill="#50637a" text-anchor="middle">.</text>
-  <rect x="769.0" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="788.0" y="224" class="byte" fill="#50637a" text-anchor="middle">.</text>
-  <rect x="810.5" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="829.5" y="224" class="byte" fill="#50637a" text-anchor="middle">.</text>
-  <text x="32" y="265" class="key" fill="#12243b" text-anchor="start">Both pass</text>
-  <rect x="188.0" y="242" width="38" height="33" rx="4" fill="#225bc4" stroke="none"/>
-  <text x="207.0" y="265" class="key" fill="#ffffff" text-anchor="middle">1</text>
-  <rect x="229.5" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="248.5" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
-  <rect x="271.0" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="290.0" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
-  <rect x="312.5" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="331.5" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
-  <rect x="354.0" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="373.0" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
-  <rect x="395.5" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="414.5" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
-  <rect x="437.0" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="456.0" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
-  <rect x="478.5" y="242" width="38" height="33" rx="4" fill="#225bc4" stroke="none"/>
-  <text x="497.5" y="265" class="key" fill="#ffffff" text-anchor="middle">1</text>
-  <rect x="520.0" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="539.0" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
-  <rect x="561.5" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="580.5" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
-  <rect x="603.0" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="622.0" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
-  <rect x="644.5" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="663.5" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
-  <rect x="686.0" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="705.0" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
-  <rect x="727.5" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="746.5" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
-  <rect x="769.0" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="788.0" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
-  <rect x="810.5" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="829.5" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
-  <path d="M32 297H848" fill="none" stroke="#dae3ec" stroke-width="1"/>
-  <text x="32" y="339" class="key" fill="#12243b" text-anchor="start">0   caxhe</text>
-  <path d="M160 333h30m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
-  <text x="213" y="339" class="strong" fill="#a34320" text-anchor="start">Reject at byte 2</text>
-  <text x="456" y="339" class="key" fill="#12243b" text-anchor="start">7   cache</text>
-  <path d="M584 333h30m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
-  <text x="637" y="339" class="strong" fill="#08766f" text-anchor="start">Return offset 7</text>
+  <g id="still">
+    <rect x="1" y="1" width="878" height="372" rx="12" class="frame"/>
+    <text x="30" y="43" class="title">Two anchors, sixteen possible starts</text>
+    <text x="850" y="42" class="mono muted" text-anchor="end">Memmem  /  NEON</text>
+    <path d="M30 64H850" class="divider"/>
+    <text x="30" y="99" class="label">INPUT</text>
+    <text x="174" y="99" class="mono">caxhe..cache...h....</text>
+    <text x="850" y="99" class="key blue" text-anchor="end">Needle   cache</text>
+    <text x="30" y="137" class="mono muted">Start i</text>
+    <g class="indices">
+      <text x="194" y="137" class="mono muted" text-anchor="middle">0</text>
+      <text x="236" y="137" class="mono muted" text-anchor="middle">1</text>
+      <text x="278" y="137" class="mono muted" text-anchor="middle">2</text>
+      <text x="320" y="137" class="mono muted" text-anchor="middle">3</text>
+      <text x="362" y="137" class="mono muted" text-anchor="middle">4</text>
+      <text x="404" y="137" class="mono muted" text-anchor="middle">5</text>
+      <text x="446" y="137" class="mono muted" text-anchor="middle">6</text>
+      <text x="488" y="137" class="mono muted" text-anchor="middle">7</text>
+      <text x="530" y="137" class="mono muted" text-anchor="middle">8</text>
+      <text x="572" y="137" class="mono muted" text-anchor="middle">9</text>
+      <text x="614" y="137" class="mono muted" text-anchor="middle">10</text>
+      <text x="656" y="137" class="mono muted" text-anchor="middle">11</text>
+      <text x="698" y="137" class="mono muted" text-anchor="middle">12</text>
+      <text x="740" y="137" class="mono muted" text-anchor="middle">13</text>
+      <text x="782" y="137" class="mono muted" text-anchor="middle">14</text>
+      <text x="824" y="137" class="mono muted" text-anchor="middle">15</text>
+    </g>
+    <g class="comparison">
+      <text x="30" y="173" class="key">buf[i] = c</text>
+      <rect x="175" y="150" width="38" height="35" rx="4" class="anchor"/>
+      <text x="194" y="173" class="key blue" text-anchor="middle">c</text>
+      <rect x="217" y="150" width="38" height="35" rx="4" class="tile"/>
+      <text x="236" y="173" class="mono muted" text-anchor="middle">a</text>
+      <rect x="259" y="150" width="38" height="35" rx="4" class="tile"/>
+      <text x="278" y="173" class="mono muted" text-anchor="middle">x</text>
+      <rect x="301" y="150" width="38" height="35" rx="4" class="tile"/>
+      <text x="320" y="173" class="mono muted" text-anchor="middle">h</text>
+      <rect x="343" y="150" width="38" height="35" rx="4" class="tile"/>
+      <text x="362" y="173" class="mono muted" text-anchor="middle">e</text>
+      <rect x="385" y="150" width="38" height="35" rx="4" class="tile"/>
+      <text x="404" y="173" class="mono muted" text-anchor="middle">.</text>
+      <rect x="427" y="150" width="38" height="35" rx="4" class="tile"/>
+      <text x="446" y="173" class="mono muted" text-anchor="middle">.</text>
+      <rect x="469" y="150" width="38" height="35" rx="4" class="anchor"/>
+      <text x="488" y="173" class="key blue" text-anchor="middle">c</text>
+      <rect x="511" y="150" width="38" height="35" rx="4" class="tile"/>
+      <text x="530" y="173" class="mono muted" text-anchor="middle">a</text>
+      <rect x="553" y="150" width="38" height="35" rx="4" class="anchor"/>
+      <text x="572" y="173" class="key blue" text-anchor="middle">c</text>
+      <rect x="595" y="150" width="38" height="35" rx="4" class="tile"/>
+      <text x="614" y="173" class="mono muted" text-anchor="middle">h</text>
+      <rect x="637" y="150" width="38" height="35" rx="4" class="tile"/>
+      <text x="656" y="173" class="mono muted" text-anchor="middle">e</text>
+      <rect x="679" y="150" width="38" height="35" rx="4" class="tile"/>
+      <text x="698" y="173" class="mono muted" text-anchor="middle">.</text>
+      <rect x="721" y="150" width="38" height="35" rx="4" class="tile"/>
+      <text x="740" y="173" class="mono muted" text-anchor="middle">.</text>
+      <rect x="763" y="150" width="38" height="35" rx="4" class="tile"/>
+      <text x="782" y="173" class="mono muted" text-anchor="middle">.</text>
+      <rect x="805" y="150" width="38" height="35" rx="4" class="tile"/>
+      <text x="824" y="173" class="mono muted" text-anchor="middle">h</text>
+    </g>
+    <g class="comparison">
+      <text x="30" y="216" class="key">buf[i+3] = h</text>
+      <rect x="175" y="193" width="38" height="35" rx="4" class="anchor"/>
+      <text x="194" y="216" class="key blue" text-anchor="middle">h</text>
+      <rect x="217" y="193" width="38" height="35" rx="4" class="tile"/>
+      <text x="236" y="216" class="mono muted" text-anchor="middle">e</text>
+      <rect x="259" y="193" width="38" height="35" rx="4" class="tile"/>
+      <text x="278" y="216" class="mono muted" text-anchor="middle">.</text>
+      <rect x="301" y="193" width="38" height="35" rx="4" class="tile"/>
+      <text x="320" y="216" class="mono muted" text-anchor="middle">.</text>
+      <rect x="343" y="193" width="38" height="35" rx="4" class="tile"/>
+      <text x="362" y="216" class="mono muted" text-anchor="middle">c</text>
+      <rect x="385" y="193" width="38" height="35" rx="4" class="tile"/>
+      <text x="404" y="216" class="mono muted" text-anchor="middle">a</text>
+      <rect x="427" y="193" width="38" height="35" rx="4" class="tile"/>
+      <text x="446" y="216" class="mono muted" text-anchor="middle">c</text>
+      <rect x="469" y="193" width="38" height="35" rx="4" class="anchor"/>
+      <text x="488" y="216" class="key blue" text-anchor="middle">h</text>
+      <rect x="511" y="193" width="38" height="35" rx="4" class="tile"/>
+      <text x="530" y="216" class="mono muted" text-anchor="middle">e</text>
+      <rect x="553" y="193" width="38" height="35" rx="4" class="tile"/>
+      <text x="572" y="216" class="mono muted" text-anchor="middle">.</text>
+      <rect x="595" y="193" width="38" height="35" rx="4" class="tile"/>
+      <text x="614" y="216" class="mono muted" text-anchor="middle">.</text>
+      <rect x="637" y="193" width="38" height="35" rx="4" class="tile"/>
+      <text x="656" y="216" class="mono muted" text-anchor="middle">.</text>
+      <rect x="679" y="193" width="38" height="35" rx="4" class="anchor"/>
+      <text x="698" y="216" class="key blue" text-anchor="middle">h</text>
+      <rect x="721" y="193" width="38" height="35" rx="4" class="tile"/>
+      <text x="740" y="216" class="mono muted" text-anchor="middle">.</text>
+      <rect x="763" y="193" width="38" height="35" rx="4" class="tile"/>
+      <text x="782" y="216" class="mono muted" text-anchor="middle">.</text>
+      <rect x="805" y="193" width="38" height="35" rx="4" class="tile"/>
+      <text x="824" y="216" class="mono muted" text-anchor="middle">.</text>
+    </g>
+    <g class="intersection">
+      <text x="30" y="259" class="key">Both pass</text>
+      <rect x="175" y="236" width="38" height="35" rx="4" class="mask"/>
+      <text x="194" y="259" class="key inverse" text-anchor="middle">1</text>
+      <rect x="217" y="236" width="38" height="35" rx="4" class="tile"/>
+      <text x="236" y="259" class="mono muted" text-anchor="middle">0</text>
+      <rect x="259" y="236" width="38" height="35" rx="4" class="tile"/>
+      <text x="278" y="259" class="mono muted" text-anchor="middle">0</text>
+      <rect x="301" y="236" width="38" height="35" rx="4" class="tile"/>
+      <text x="320" y="259" class="mono muted" text-anchor="middle">0</text>
+      <rect x="343" y="236" width="38" height="35" rx="4" class="tile"/>
+      <text x="362" y="259" class="mono muted" text-anchor="middle">0</text>
+      <rect x="385" y="236" width="38" height="35" rx="4" class="tile"/>
+      <text x="404" y="259" class="mono muted" text-anchor="middle">0</text>
+      <rect x="427" y="236" width="38" height="35" rx="4" class="tile"/>
+      <text x="446" y="259" class="mono muted" text-anchor="middle">0</text>
+      <rect x="469" y="236" width="38" height="35" rx="4" class="mask"/>
+      <text x="488" y="259" class="key inverse" text-anchor="middle">1</text>
+      <rect x="511" y="236" width="38" height="35" rx="4" class="tile"/>
+      <text x="530" y="259" class="mono muted" text-anchor="middle">0</text>
+      <rect x="553" y="236" width="38" height="35" rx="4" class="tile"/>
+      <text x="572" y="259" class="mono muted" text-anchor="middle">0</text>
+      <rect x="595" y="236" width="38" height="35" rx="4" class="tile"/>
+      <text x="614" y="259" class="mono muted" text-anchor="middle">0</text>
+      <rect x="637" y="236" width="38" height="35" rx="4" class="tile"/>
+      <text x="656" y="259" class="mono muted" text-anchor="middle">0</text>
+      <rect x="679" y="236" width="38" height="35" rx="4" class="tile"/>
+      <text x="698" y="259" class="mono muted" text-anchor="middle">0</text>
+      <rect x="721" y="236" width="38" height="35" rx="4" class="tile"/>
+      <text x="740" y="259" class="mono muted" text-anchor="middle">0</text>
+      <rect x="763" y="236" width="38" height="35" rx="4" class="tile"/>
+      <text x="782" y="259" class="mono muted" text-anchor="middle">0</text>
+      <rect x="805" y="236" width="38" height="35" rx="4" class="tile"/>
+      <text x="824" y="259" class="mono muted" text-anchor="middle">0</text>
+    </g>
+    <g class="pair">
+      <rect x="174" y="149" width="40" height="123" rx="6" class="outline"/>
+      <rect x="468" y="149" width="40" height="123" rx="6" class="outline"/>
+    </g>
+    <g class="reject">
+      <rect x="30" y="294" width="400" height="56" rx="7" class="peach"/>
+      <text x="46" y="328" class="mono muted">i = 0</text>
+      <text x="128" y="328" class="key">ca<tspan class="rust">x</tspan>he</text>
+      <path d="M200 322h26m-5-5 5 5-5 5" class="arrow"/>
+      <text x="245" y="328" class="strong rust">Reject at byte 2</text>
+    </g>
+    <g class="accept">
+      <rect x="450" y="294" width="400" height="56" rx="7" class="mint"/>
+      <text x="466" y="328" class="mono muted">i = 7</text>
+      <text x="548" y="328" class="key teal">cache</text>
+      <path d="M620 322h26m-5-5 5 5-5 5" class="arrow"/>
+      <text x="665" y="328" class="strong teal">Return offset 7</text>
+    </g>
+  </g>
 </svg>

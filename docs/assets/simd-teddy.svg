@@ -1,54 +1,157 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="372" viewBox="0 0 880 372" role="img" aria-labelledby="title desc">
-  <title id="title">Nibbles select a pattern bucket</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="406" viewBox="0 0 880 406" role="img" aria-labelledby="title desc">
+  <title id="title">Which pattern buckets survive?</title>
   <desc id="desc">With cat, car and dog in buckets zero through two, the three bytes of car produce masks 03, 03 and 02. Their intersection selects bucket one.</desc>
   <style>
-    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif }
-    .title { font-size: 24px; font-weight: 700; letter-spacing: -0.4px }
-    .label { font-size: 13px; font-weight: 700; letter-spacing: 1.3px }
-    .body { font-size: 16px }
-    .strong { font-size: 16px; font-weight: 600 }
-    .number, .key, .byte { font-family: "SFMono-Regular", Menlo, Consolas, monospace; font-size: 16px }
-    .key { font-weight: 600 }
-    .byte { font-size: 15px }
+    svg {
+      --paper: #fff; --ink: #12243b; --muted: #50637a; --border: #dae3ec; --tile: #f2f5fa;
+      --blue: #225bc4; --sky: #e5efff; --teal: #08766f; --mint: #def5ef; --rust: #a34320; --peach: #fff0e8;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --paper: #0d1117; --ink: #e6edf3; --muted: #adbed3; --border: #303c4c; --tile: #1b2532;
+        --blue: #88bcff; --sky: #16335a; --teal: #5adbc4; --mint: #103934; --rust: #ffa67b; --peach: #43291f;
+      }
+    }
+    text { font: 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: var(--ink) }
+    .title { font-size: 24px; font-weight: 700; letter-spacing: -.4px }
+    .label { font-size: 13px; font-weight: 700; letter-spacing: 1.2px; fill: var(--muted) }
+    .mono, .key { font-family: "SFMono-Regular", Menlo, Consolas, monospace }
+    .key, .strong { font-weight: 600 }
+    .frame { fill: var(--paper); stroke: var(--border) }
+    .divider { stroke: var(--border) }
+    .tile { fill: var(--tile) }
+    .muted { fill: var(--muted) }
+    .sky { fill: var(--sky) }
+    .blue { fill: var(--blue) }
+    .mint { fill: var(--mint) }
+    .teal { fill: var(--teal) }
+    .arrow { stroke: var(--muted); stroke-width: 1.6; fill: none; stroke-linecap: round; stroke-linejoin: round }
+    .selection { stroke: var(--teal); stroke-width: 1.6; fill: none }
+    @media (prefers-reduced-motion: no-preference) {
+      /* A bucket survives only if its bit is set at every position. */
+      .lookups { animation: lookup 8s ease-in-out infinite }
+      .buckets { animation: bits 8s ease-in-out infinite }
+      .selection, .result { animation: intersect 8s ease-in-out infinite }
+      .verify { animation: verify 8s ease-in-out infinite }
+      @keyframes lookup {
+        0%, 5%, 100% { opacity: .45 }
+        14%, 94% { opacity: 1 }
+      }
+      @keyframes bits {
+        0%, 17%, 100% { opacity: .32; transform: translateX(-7px) }
+        28%, 94% { opacity: 1; transform: none }
+      }
+      @keyframes intersect {
+        0%, 35%, 100% { opacity: .15; transform: translateY(-5px) }
+        47%, 94% { opacity: 1; transform: none }
+      }
+      @keyframes verify {
+        0%, 56%, 100% { opacity: .36 }
+        66%, 94% { opacity: 1 }
+      }
+    }
+    #still:target * { animation: none }
   </style>
-  <rect x="1" y="1" width="878" height="370" rx="12" fill="#ffffff" stroke="#dae3ec"/>
-  <text x="32" y="46" class="title" fill="#12243b" text-anchor="start">Nibbles select a pattern bucket</text>
-  <text x="848" y="45" class="number" fill="#50637a" text-anchor="end">Slim Teddy  /  car</text>
-  <path d="M32 67H848" fill="none" stroke="#dae3ec" stroke-width="1"/>
-  <rect x="32" y="87" width="260" height="45" rx="5" fill="#f4f7fb" stroke="none"/>
-  <text x="47" y="115" class="key" fill="#12243b" text-anchor="start">cat</text>
-  <text x="277" y="115" class="byte" fill="#50637a" text-anchor="end">bit 0  /  0x01</text>
-  <rect x="310" y="87" width="260" height="45" rx="5" fill="#e8f0fe" stroke="none"/>
-  <text x="325" y="115" class="key" fill="#225bc4" text-anchor="start">car</text>
-  <text x="555" y="115" class="byte" fill="#50637a" text-anchor="end">bit 1  /  0x02</text>
-  <rect x="588" y="87" width="260" height="45" rx="5" fill="#f4f7fb" stroke="none"/>
-  <text x="603" y="115" class="key" fill="#12243b" text-anchor="start">dog</text>
-  <text x="833" y="115" class="byte" fill="#50637a" text-anchor="end">bit 2  /  0x04</text>
-  <text x="32" y="168" class="label" fill="#50637a" text-anchor="start">BYTE</text>
-  <text x="192" y="168" class="label" fill="#50637a" text-anchor="start">LOW NIBBLE</text>
-  <text x="439" y="168" class="label" fill="#50637a" text-anchor="start">HIGH NIBBLE</text>
-  <text x="716" y="168" class="label" fill="#50637a" text-anchor="start">BUCKETS</text>
-  <text x="32" y="202" class="key" fill="#12243b" text-anchor="start">c   0x63</text>
-  <text x="192" y="202" class="number" fill="#12243b" text-anchor="start">lo[3] = 0x03</text>
-  <text x="376" y="202" class="label" fill="#50637a" text-anchor="start">AND</text>
-  <text x="439" y="202" class="number" fill="#12243b" text-anchor="start">hi[6] = 0x07</text>
-  <path d="M648 197h34m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
-  <text x="716" y="202" class="key" fill="#225bc4" text-anchor="start">0x03</text>
-  <text x="32" y="239" class="key" fill="#12243b" text-anchor="start">a   0x61</text>
-  <text x="192" y="239" class="number" fill="#12243b" text-anchor="start">lo[1] = 0x03</text>
-  <text x="376" y="239" class="label" fill="#50637a" text-anchor="start">AND</text>
-  <text x="439" y="239" class="number" fill="#12243b" text-anchor="start">hi[6] = 0x07</text>
-  <path d="M648 234h34m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
-  <text x="716" y="239" class="key" fill="#225bc4" text-anchor="start">0x03</text>
-  <text x="32" y="276" class="key" fill="#12243b" text-anchor="start">r   0x72</text>
-  <text x="192" y="276" class="number" fill="#12243b" text-anchor="start">lo[2] = 0x02</text>
-  <text x="376" y="276" class="label" fill="#50637a" text-anchor="start">AND</text>
-  <text x="439" y="276" class="number" fill="#12243b" text-anchor="start">hi[7] = 0x03</text>
-  <path d="M648 271h34m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
-  <text x="716" y="276" class="key" fill="#225bc4" text-anchor="start">0x02</text>
-  <rect x="32" y="299" width="816" height="51" rx="5" fill="#e4f6f2" stroke="none"/>
-  <text x="48" y="330" class="key" fill="#08766f" text-anchor="start">03 AND 03 AND 02 = 02</text>
-  <path d="M325 325h42m-6-5 6 5-6 5" fill="none" stroke="#08766f" stroke-width="1.6"/>
-  <text x="413" y="330" class="strong" fill="#08766f" text-anchor="start">Verify car in bucket 1</text>
-  <text x="828" y="330" class="key" fill="#08766f" text-anchor="end">Match</text>
+  <g id="still">
+    <rect x="1" y="1" width="878" height="404" rx="12" class="frame"/>
+    <text x="30" y="43" class="title">Which pattern buckets survive?</text>
+    <text x="850" y="42" class="mono muted" text-anchor="end">Slim Teddy  /  car</text>
+    <path d="M30 64H850" class="divider"/>
+    <text x="30" y="101" class="label">BYTE</text>
+    <text x="152" y="101" class="label">LOW NIBBLE</text>
+    <text x="340" y="101" class="label">HIGH NIBBLE</text>
+    <text x="511" y="101" class="label">MASK</text>
+    <text x="646" y="96" class="key" text-anchor="middle">cat</text>
+    <text x="646" y="116" class="mono muted" text-anchor="middle">bit 0</text>
+    <text x="728" y="96" class="key" text-anchor="middle">car</text>
+    <text x="728" y="116" class="mono muted" text-anchor="middle">bit 1</text>
+    <text x="810" y="96" class="key" text-anchor="middle">dog</text>
+    <text x="810" y="116" class="mono muted" text-anchor="middle">bit 2</text>
+    <text x="30" y="154" class="key">c  0x63</text>
+    <g class="lookups">
+      <text x="152" y="154" class="mono">lo[3] = 0x03</text>
+      <text x="298" y="154" class="key muted">&amp;</text>
+      <text x="340" y="154" class="mono">hi[6] = 0x07</text>
+    </g>
+    <path d="M473 149h17m-5-5 5 5-5 5" class="arrow"/>
+    <text x="511" y="154" class="key blue">0x03</text>
+    <g class="buckets">
+      <rect x="611" y="131" width="70" height="36" rx="5" class="sky"/>
+      <text x="646" y="155" class="key blue" text-anchor="middle">1</text>
+    </g>
+    <g class="buckets">
+      <rect x="693" y="131" width="70" height="36" rx="5" class="sky"/>
+      <text x="728" y="155" class="key blue" text-anchor="middle">1</text>
+    </g>
+    <g class="buckets">
+      <rect x="775" y="131" width="70" height="36" rx="5" class="tile"/>
+      <text x="810" y="155" class="mono muted" text-anchor="middle">0</text>
+    </g>
+    <text x="30" y="200" class="key">a  0x61</text>
+    <g class="lookups">
+      <text x="152" y="200" class="mono">lo[1] = 0x03</text>
+      <text x="298" y="200" class="key muted">&amp;</text>
+      <text x="340" y="200" class="mono">hi[6] = 0x07</text>
+    </g>
+    <path d="M473 195h17m-5-5 5 5-5 5" class="arrow"/>
+    <text x="511" y="200" class="key blue">0x03</text>
+    <g class="buckets">
+      <rect x="611" y="177" width="70" height="36" rx="5" class="sky"/>
+      <text x="646" y="201" class="key blue" text-anchor="middle">1</text>
+    </g>
+    <g class="buckets">
+      <rect x="693" y="177" width="70" height="36" rx="5" class="sky"/>
+      <text x="728" y="201" class="key blue" text-anchor="middle">1</text>
+    </g>
+    <g class="buckets">
+      <rect x="775" y="177" width="70" height="36" rx="5" class="tile"/>
+      <text x="810" y="201" class="mono muted" text-anchor="middle">0</text>
+    </g>
+    <text x="30" y="246" class="key">r  0x72</text>
+    <g class="lookups">
+      <text x="152" y="246" class="mono">lo[2] = 0x02</text>
+      <text x="298" y="246" class="key muted">&amp;</text>
+      <text x="340" y="246" class="mono">hi[7] = 0x03</text>
+    </g>
+    <path d="M473 241h17m-5-5 5 5-5 5" class="arrow"/>
+    <text x="511" y="246" class="key blue">0x02</text>
+    <g class="buckets">
+      <rect x="611" y="223" width="70" height="36" rx="5" class="tile"/>
+      <text x="646" y="247" class="mono muted" text-anchor="middle">0</text>
+    </g>
+    <g class="buckets">
+      <rect x="693" y="223" width="70" height="36" rx="5" class="sky"/>
+      <text x="728" y="247" class="key blue" text-anchor="middle">1</text>
+    </g>
+    <g class="buckets">
+      <rect x="775" y="223" width="70" height="36" rx="5" class="tile"/>
+      <text x="810" y="247" class="mono muted" text-anchor="middle">0</text>
+    </g>
+    <path d="M30 271H850" class="divider"/>
+    <text x="30" y="305" class="label">INTERSECTION</text>
+    <text x="182" y="305" class="key">0x03 &amp; 0x03 &amp; 0x02</text>
+    <path d="M439 299h44m-5-5 5 5-5 5" class="arrow"/>
+    <text x="511" y="305" class="key teal">0x02</text>
+    <g class="result">
+      <rect x="611" y="281" width="70" height="36" rx="5" class="tile"/>
+      <text x="646" y="305" class="mono muted" text-anchor="middle">0</text>
+    </g>
+    <g class="result">
+      <rect x="693" y="281" width="70" height="36" rx="5" class="mint"/>
+      <text x="728" y="305" class="key teal" text-anchor="middle">1</text>
+    </g>
+    <g class="result">
+      <rect x="775" y="281" width="70" height="36" rx="5" class="tile"/>
+      <text x="810" y="305" class="mono muted" text-anchor="middle">0</text>
+    </g>
+    <rect x="691" y="124" width="74" height="196" rx="7" class="selection"/>
+    <g class="verify">
+      <rect x="30" y="338" width="820" height="46" rx="5" class="mint"/>
+      <text x="48" y="367" class="strong teal">Bit 1 survives</text>
+      <path d="M218 361h38m-5-5 5 5-5 5" class="arrow"/>
+      <text x="310" y="367" class="strong teal">Verify the full literal</text>
+      <text x="559" y="367" class="key teal">car = car</text>
+      <text x="830" y="367" class="strong teal" text-anchor="end">Match</text>
+    </g>
+  </g>
 </svg>

@@ -1,48 +1,130 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="319" viewBox="0 0 880 319" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="324" viewBox="0 0 880 324" role="img" aria-labelledby="title desc">
   <title id="title">Which lines reach the regex engine?</title>
   <desc id="desc">For cache followed by digits, the literal scan skips buffer, sends cacheX to the regex for rejection and accepts cache42 after verification.</desc>
   <style>
-    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif }
-    .title { font-size: 24px; font-weight: 700; letter-spacing: -0.4px }
-    .label { font-size: 13px; font-weight: 700; letter-spacing: 1.3px }
-    .body { font-size: 16px }
-    .strong { font-size: 16px; font-weight: 600 }
-    .number, .key, .byte { font-family: "SFMono-Regular", Menlo, Consolas, monospace; font-size: 16px }
-    .key { font-weight: 600 }
-    .byte { font-size: 15px }
+    svg {
+      --paper: #fff; --ink: #12243b; --muted: #50637a; --border: #dae3ec; --tile: #f2f5fa;
+      --blue: #225bc4; --sky: #e5efff; --teal: #08766f; --mint: #def5ef; --rust: #a34320; --peach: #fff0e8;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --paper: #0d1117; --ink: #e6edf3; --muted: #adbed3; --border: #303c4c; --tile: #1b2532;
+        --blue: #88bcff; --sky: #16335a; --teal: #5adbc4; --mint: #103934; --rust: #ffa67b; --peach: #43291f;
+      }
+    }
+    text { font: 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: var(--ink) }
+    .title { font-size: 24px; font-weight: 700; letter-spacing: -.4px }
+    .label { font-size: 13px; font-weight: 700; letter-spacing: 1.2px; fill: var(--muted) }
+    .mono, .key { font-family: "SFMono-Regular", Menlo, Consolas, monospace }
+    .key, .strong { font-weight: 600 }
+    .frame { fill: var(--paper); stroke: var(--border) }
+    .divider { stroke: var(--border) }
+    .tile { fill: var(--tile) }
+    .muted { fill: var(--muted) }
+    .sky { fill: var(--sky) }
+    .blue { fill: var(--blue) }
+    .mint { fill: var(--mint) }
+    .teal { fill: var(--teal) }
+    .arrow { stroke: var(--muted); stroke-width: 1.6; fill: none; stroke-linecap: round; stroke-linejoin: round }
+    .rust { fill: var(--rust) }
+    .peach { fill: var(--peach) }
+    .cursor, .travel, .forward { opacity: 0 }
+    @media (prefers-reduced-motion: no-preference) {
+      /* The first line never reaches the regex check. */
+      .cursor { animation: read 7s linear infinite }
+      .travel { animation: scan 7s ease-in-out infinite }
+      .scan, .skip { animation: select 7s ease-in-out infinite }
+      .forward { animation: forward 7s ease-in-out infinite }
+      .check, .suffix { animation: verify 7s ease-in-out infinite }
+      @keyframes read {
+        0%, 4%, 100% { opacity: 0 }
+        5% { opacity: 1; transform: none }
+        22% { opacity: 1; transform: translateX(59px) }
+        23% { opacity: 0; transform: translateX(59px) }
+      }
+      @keyframes scan {
+        0%, 22%, 100% { opacity: 0 }
+        23% { opacity: 1; transform: none }
+        34%, 35% { opacity: 1; transform: translateX(31px) }
+        36% { opacity: 0; transform: translateX(31px) }
+      }
+      @keyframes select {
+        0%, 29%, 100% { opacity: .36 }
+        37%, 94% { opacity: 1 }
+      }
+      @keyframes forward {
+        0%, 43%, 100% { opacity: 0 }
+        44% { opacity: 1; transform: none }
+        55% { opacity: 1; transform: translateX(30px) }
+        57% { opacity: 0; transform: translateX(30px) }
+      }
+      @keyframes verify {
+        0%, 53%, 100% { opacity: .36 }
+        62%, 94% { opacity: 1 }
+      }
+    }
+    #still:target * { animation: none }
   </style>
-  <rect x="1" y="1" width="878" height="317" rx="12" fill="#ffffff" stroke="#dae3ec"/>
-  <text x="32" y="46" class="title" fill="#12243b" text-anchor="start">Which lines reach the regex engine?</text>
-  <text x="848" y="45" class="number" fill="#50637a" text-anchor="end">cache[0-9]+</text>
-  <path d="M32 67H848" fill="none" stroke="#dae3ec" stroke-width="1"/>
-  <text x="32" y="102" class="label" fill="#50637a" text-anchor="start">INPUT LINE</text>
-  <text x="304" y="102" class="label" fill="#50637a" text-anchor="start">LITERAL SCAN</text>
-  <text x="569" y="102" class="label" fill="#50637a" text-anchor="start">REGEX CHECK</text>
-  <rect x="32" y="121" width="199" height="39" rx="5" fill="#f4f7fb" stroke="none"/>
-  <text x="49" y="146" class="number" fill="#12243b" text-anchor="start">buffer</text>
-  <path d="M251 141h30m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
-  <rect x="304" y="121" width="192" height="39" rx="5" fill="#f4f7fb" stroke="none"/>
-  <text x="321" y="146" class="strong" fill="#50637a" text-anchor="start">No hit</text>
-  <path d="M517 141h27m0-6v12" fill="none" stroke="#dae3ec" stroke-width="2"/>
-  <rect x="569" y="121" width="279" height="39" rx="5" fill="#f4f7fb" stroke="none"/>
-  <text x="586" y="146" class="strong" fill="#50637a" text-anchor="start">Skipped</text>
-  <rect x="32" y="170" width="199" height="39" rx="5" fill="#f4f7fb" stroke="none"/>
-  <text x="49" y="195" class="key" fill="#225bc4" text-anchor="start">cache</text>
-  <text x="97" y="195" class="number" fill="#12243b" text-anchor="start">X</text>
-  <path d="M251 190h30m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
-  <rect x="304" y="170" width="192" height="39" rx="5" fill="#e8f0fe" stroke="none"/>
-  <text x="321" y="195" class="strong" fill="#225bc4" text-anchor="start">Found cache</text>
-  <path d="M517 190h30m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
-  <rect x="569" y="170" width="279" height="39" rx="5" fill="#fff0e8" stroke="none"/>
-  <text x="586" y="195" class="strong" fill="#a34320" text-anchor="start">Missing digit</text>
-  <rect x="32" y="219" width="199" height="39" rx="5" fill="#f4f7fb" stroke="none"/>
-  <text x="49" y="244" class="key" fill="#225bc4" text-anchor="start">cache</text>
-  <text x="97" y="244" class="number" fill="#12243b" text-anchor="start">42</text>
-  <path d="M251 239h30m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
-  <rect x="304" y="219" width="192" height="39" rx="5" fill="#e8f0fe" stroke="none"/>
-  <text x="321" y="244" class="strong" fill="#225bc4" text-anchor="start">Found cache</text>
-  <path d="M517 239h30m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
-  <rect x="569" y="219" width="279" height="39" rx="5" fill="#e4f6f2" stroke="none"/>
-  <text x="586" y="244" class="strong" fill="#08766f" text-anchor="start">Match</text>
-  <text x="32" y="295" class="body" fill="#50637a" text-anchor="start">A literal hit selects a line. The regex can then find a match anywhere on that line.</text>
+  <g id="still">
+    <rect x="1" y="1" width="878" height="322" rx="12" class="frame"/>
+    <text x="30" y="43" class="title">Which lines reach the regex engine?</text>
+    <text x="850" y="42" class="mono muted" text-anchor="end">cache[0-9]+</text>
+    <path d="M30 64H850" class="divider"/>
+    <text x="30" y="101" class="label">INPUT LINE</text>
+    <text x="304" y="101" class="label">LITERAL SCAN</text>
+    <text x="568" y="101" class="label">REGEX CHECK</text>
+    <rect x="30" y="119" width="199" height="40" rx="5" class="tile"/>
+    <text x="48" y="145" class="mono">buffer</text>
+    <path d="M250 139h31m-5-5 5 5-5 5" class="arrow"/>
+    <g class="scan">
+      <rect x="304" y="119" width="191" height="40" rx="5" class="tile"/>
+      <text x="320" y="145" class="strong muted">No hit</text>
+    </g>
+    <path d="M516 139h28m0-7v14" class="arrow"/>
+    <g class="skip">
+      <rect x="568" y="119" width="282" height="40" rx="5" class="tile"/>
+      <text x="585" y="145" class="strong muted">Skipped</text>
+    </g>
+    <rect x="30" y="170" width="199" height="40" rx="5" class="tile"/>
+    <text x="48" y="196" class="key blue">cache<tspan class="rust">X</tspan></text>
+    <path d="M250 190h31m-5-5 5 5-5 5" class="arrow"/>
+    <rect x="96.2" y="200" width="10" height="2" rx="1" class="suffix rust"/>
+    <g class="scan">
+      <rect x="304" y="170" width="191" height="40" rx="5" class="sky"/>
+      <text x="320" y="196" class="strong blue">Found cache</text>
+    </g>
+    <path d="M516 190h30m-5-5 5 5-5 5" class="arrow"/>
+    <g class="check">
+      <rect x="568" y="170" width="282" height="40" rx="5" class="peach"/>
+      <text x="585" y="196" class="strong rust">Missing digit</text>
+    </g>
+    <rect x="30" y="221" width="199" height="40" rx="5" class="tile"/>
+    <text x="48" y="247" class="key blue">cache<tspan class="teal">42</tspan></text>
+    <path d="M250 241h31m-5-5 5 5-5 5" class="arrow"/>
+    <rect x="96.2" y="251" width="20" height="2" rx="1" class="suffix teal"/>
+    <g class="scan">
+      <rect x="304" y="221" width="191" height="40" rx="5" class="sky"/>
+      <text x="320" y="247" class="strong blue">Found cache</text>
+    </g>
+    <path d="M516 241h30m-5-5 5 5-5 5" class="arrow"/>
+    <g class="check">
+      <rect x="568" y="221" width="282" height="40" rx="5" class="mint"/>
+      <text x="585" y="247" class="strong teal">Match</text>
+    </g>
+    <g class="cursor">
+      <rect x="46" y="126" width="2" height="26" rx="1" class="blue"/>
+      <rect x="46" y="177" width="2" height="26" rx="1" class="blue"/>
+      <rect x="46" y="228" width="2" height="26" rx="1" class="blue"/>
+    </g>
+    <g class="travel">
+      <rect x="245" y="134" width="10" height="10" rx="5" class="blue"/>
+      <rect x="245" y="185" width="10" height="10" rx="5" class="blue"/>
+      <rect x="245" y="236" width="10" height="10" rx="5" class="blue"/>
+    </g>
+    <g class="forward">
+      <rect x="511" y="185" width="10" height="10" rx="5" class="blue"/>
+      <rect x="511" y="236" width="10" height="10" rx="5" class="blue"/>
+    </g>
+    <text x="30" y="299" class="body muted">Only lines containing cache reach the regex engine. A match also requires at least one digit.</text>
+  </g>
 </svg>

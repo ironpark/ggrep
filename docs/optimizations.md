@@ -21,7 +21,10 @@ DEBUG: backend=arm64-neon strategy=simd-memmem+regex threads=1
 cache42
 ```
 
-![The literal scanner skips buffer. Both cacheX and cache42 contain cache, but only cache42 passes the regex check.](assets/simd-prefilter.svg)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/simd-prefilter.svg#still">
+  <img src="assets/simd-prefilter.svg" alt="The literal scanner skips buffer. Both cacheX and cache42 contain cache, but only cache42 passes the regex check.">
+</picture>
 
 - **`backend`** identifies the compiled search implementation. On AMD64, the label `amd64-avx2` covers several runtime paths, including AVX-512 on capable CPUs.
 - **`strategy`** describes the plan the matcher selected. Here `simd-memmem` finds the required substring and `+regex` checks the containing line. A build without the SIMD experiment can report the same strategy with `backend=pure-go`.
@@ -80,7 +83,10 @@ target bytes = max(1 MiB, floor(buffer bytes / (4 × workers)))
 
 A 64 MiB buffer with four workers targets 4 MiB chunks. Workers claim the next chunk as they finish. An unusually long line can push a boundary far past its target, so the actual number of chunks depends on the input.
 
-![Chunks with three, two and four terminators start at lines one, four and six. Workers finish B, C, A and the writer emits A, B, C.](assets/simd-chunks.svg)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/simd-chunks.svg#still">
+  <img src="assets/simd-chunks.svg" alt="Chunks with three, two and four terminators start at lines one, four and six. Workers finish B, C, A and the writer emits A, B, C.">
+</picture>
 
 With `-n` or `--vimgrep`, workers first count terminators in each chunk. A prefix sum assigns the starting line numbers. Chunk B starts at `1 + 3 = 4` and C starts at `1 + 3 + 2 = 6`. Byte offsets use the chunk's starting position. Workers format into separate buffers, and the writer emits them in file order. This ordering applies within a file.
 

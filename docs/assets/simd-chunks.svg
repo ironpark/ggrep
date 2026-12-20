@@ -1,51 +1,110 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="337" viewBox="0 0 880 337" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="360" viewBox="0 0 880 360" role="img" aria-labelledby="title desc">
   <title id="title">Independent scans, ordered output</title>
   <desc id="desc">Line-aligned chunks contain three, two and four terminators. A prefix sum gives start lines one, four and six. Workers finish out of order and the writer emits A B C.</desc>
   <style>
-    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif }
-    .title { font-size: 24px; font-weight: 700; letter-spacing: -0.4px }
-    .label { font-size: 13px; font-weight: 700; letter-spacing: 1.3px }
-    .body { font-size: 16px }
-    .strong { font-size: 16px; font-weight: 600 }
-    .number, .key, .byte { font-family: "SFMono-Regular", Menlo, Consolas, monospace; font-size: 16px }
-    .key { font-weight: 600 }
-    .byte { font-size: 15px }
+    svg {
+      --paper: #fff; --ink: #12243b; --muted: #50637a; --border: #dae3ec; --tile: #f2f5fa;
+      --blue: #225bc4; --sky: #e5efff; --teal: #08766f; --mint: #def5ef; --rust: #a34320; --peach: #fff0e8;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --paper: #0d1117; --ink: #e6edf3; --muted: #adbed3; --border: #303c4c; --tile: #1b2532;
+        --blue: #88bcff; --sky: #16335a; --teal: #5adbc4; --mint: #103934; --rust: #ffa67b; --peach: #43291f;
+      }
+    }
+    text { font: 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: var(--ink) }
+    .title { font-size: 24px; font-weight: 700; letter-spacing: -.4px }
+    .label { font-size: 13px; font-weight: 700; letter-spacing: 1.2px; fill: var(--muted) }
+    .mono, .key { font-family: "SFMono-Regular", Menlo, Consolas, monospace }
+    .key, .strong { font-weight: 600 }
+    .frame { fill: var(--paper); stroke: var(--border) }
+    .divider { stroke: var(--border) }
+    .tile { fill: var(--tile) }
+    .muted { fill: var(--muted) }
+    .sky { fill: var(--sky) }
+    .blue { fill: var(--blue) }
+    .mint { fill: var(--mint) }
+    .teal { fill: var(--teal) }
+    .arrow { stroke: var(--muted); stroke-width: 1.6; fill: none; stroke-linecap: round; stroke-linejoin: round }
+    @media (prefers-reduced-motion: no-preference) {
+      /* All scans start together. Output waits for A. */
+      .progress-A { animation: scanA 9s linear infinite }
+      .progress-B { animation: scanB 9s linear infinite }
+      .progress-C { animation: scanC 9s linear infinite }
+      .done-B { animation: first 9s ease-in-out infinite }
+      .done-C { animation: second 9s ease-in-out infinite }
+      .done-A { animation: third 9s ease-in-out infinite }
+      .emit-A { animation: emitA 9s ease-in-out infinite }
+      .emit-B { animation: emitB 9s ease-in-out infinite }
+      .emit-C { animation: emitC 9s ease-in-out infinite }
+      @keyframes scanA { 0%, 6%, 100% { transform: scaleX(0) } 49%, 95% { transform: scaleX(1) } }
+      @keyframes scanB { 0%, 6%, 100% { transform: scaleX(0) } 23%, 95% { transform: scaleX(1) } }
+      @keyframes scanC { 0%, 6%, 100% { transform: scaleX(0) } 36%, 95% { transform: scaleX(1) } }
+      @keyframes first  { 0%, 23%, 100% { opacity: .28 } 27%, 95% { opacity: 1 } }
+      @keyframes second { 0%, 36%, 100% { opacity: .28 } 40%, 95% { opacity: 1 } }
+      @keyframes third  { 0%, 49%, 100% { opacity: .28 } 53%, 95% { opacity: 1 } }
+      @keyframes emitA  { 0%, 56%, 100% { opacity: .28 } 60%, 95% { opacity: 1 } }
+      @keyframes emitB  { 0%, 65%, 100% { opacity: .28 } 69%, 95% { opacity: 1 } }
+      @keyframes emitC  { 0%, 74%, 100% { opacity: .28 } 78%, 95% { opacity: 1 } }
+    }
+    #still:target * { animation: none }
   </style>
-  <rect x="1" y="1" width="878" height="335" rx="12" fill="#ffffff" stroke="#dae3ec"/>
-  <text x="32" y="46" class="title" fill="#12243b" text-anchor="start">Independent scans, ordered output</text>
-  <text x="848" y="45" class="number" fill="#50637a" text-anchor="end">Example  /  -n</text>
-  <path d="M32 67H848" fill="none" stroke="#dae3ec" stroke-width="1"/>
-  <rect x="32" y="90" width="264" height="43" rx="4" fill="#12243b" stroke="none"/>
-  <text x="164" y="117" class="strong" fill="#ffffff" text-anchor="middle">Chunk A   /   3 newlines</text>
-  <path d="M164 137v18m-5-5 5 5 5-5" fill="none" stroke="#50637a" stroke-width="1.5"/>
-  <rect x="32" y="163" width="264" height="39" rx="4" fill="#e8f0fe" stroke="none"/>
-  <text x="164" y="188" class="key" fill="#225bc4" text-anchor="middle">First line  1</text>
-  <rect x="308" y="90" width="264" height="43" rx="4" fill="#304966" stroke="none"/>
-  <text x="440" y="117" class="strong" fill="#ffffff" text-anchor="middle">Chunk B   /   2 newlines</text>
-  <path d="M440 137v18m-5-5 5 5 5-5" fill="none" stroke="#50637a" stroke-width="1.5"/>
-  <rect x="308" y="163" width="264" height="39" rx="4" fill="#e8f0fe" stroke="none"/>
-  <text x="440" y="188" class="key" fill="#225bc4" text-anchor="middle">First line  4</text>
-  <rect x="584" y="90" width="264" height="43" rx="4" fill="#12243b" stroke="none"/>
-  <text x="716" y="117" class="strong" fill="#ffffff" text-anchor="middle">Chunk C   /   4 newlines</text>
-  <path d="M716 137v18m-5-5 5 5 5-5" fill="none" stroke="#50637a" stroke-width="1.5"/>
-  <rect x="584" y="163" width="264" height="39" rx="4" fill="#e8f0fe" stroke="none"/>
-  <text x="716" y="188" class="key" fill="#225bc4" text-anchor="middle">First line  6</text>
-  <text x="32" y="243" class="label" fill="#50637a" text-anchor="start">WORKERS FINISH</text>
-  <text x="32" y="299" class="label" fill="#50637a" text-anchor="start">WRITER EMITS</text>
-  <rect x="232" y="219" width="189" height="37" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="326" y="243" class="key" fill="#304966" text-anchor="middle">B</text>
-  <path d="M424 238h15m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
-  <rect x="443" y="219" width="189" height="37" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="537" y="243" class="key" fill="#304966" text-anchor="middle">C</text>
-  <path d="M635 238h15m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
-  <rect x="654" y="219" width="189" height="37" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="748" y="243" class="key" fill="#304966" text-anchor="middle">A</text>
-  <rect x="232" y="274" width="189" height="37" rx="4" fill="#e4f6f2" stroke="none"/>
-  <text x="326" y="298" class="key" fill="#08766f" text-anchor="middle">A</text>
-  <path d="M424 293h15m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
-  <rect x="443" y="274" width="189" height="37" rx="4" fill="#e4f6f2" stroke="none"/>
-  <text x="537" y="298" class="key" fill="#08766f" text-anchor="middle">B</text>
-  <path d="M635 293h15m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
-  <rect x="654" y="274" width="189" height="37" rx="4" fill="#e4f6f2" stroke="none"/>
-  <text x="748" y="298" class="key" fill="#08766f" text-anchor="middle">C</text>
+  <g id="still">
+    <rect x="1" y="1" width="878" height="358" rx="12" class="frame"/>
+    <text x="30" y="43" class="title">Independent scans, ordered output</text>
+    <text x="850" y="42" class="mono muted" text-anchor="end">Example  /  -n</text>
+    <path d="M30 64H850" class="divider"/>
+    <rect x="30" y="88" width="264" height="86" rx="7" class="tile"/>
+    <text x="44" y="115" class="strong">Chunk A</text>
+    <text x="280" y="115" class="mono muted" text-anchor="end">3 newlines</text>
+    <text x="44" y="151" class="body muted">First line</text>
+    <text x="280" y="151" class="key blue" text-anchor="end">1</text>
+    <rect x="30" y="169" width="264" height="5" rx="2" class="sky"/>
+    <g transform="translate(30 169)"><rect x="0" y="0" width="264" height="5" rx="2" class="blue progress-A"/></g>
+    <rect x="308" y="88" width="264" height="86" rx="7" class="tile"/>
+    <text x="322" y="115" class="strong">Chunk B</text>
+    <text x="558" y="115" class="mono muted" text-anchor="end">2 newlines</text>
+    <text x="322" y="151" class="body muted">First line</text>
+    <text x="558" y="151" class="key blue" text-anchor="end">4</text>
+    <rect x="308" y="169" width="264" height="5" rx="2" class="sky"/>
+    <g transform="translate(308 169)"><rect x="0" y="0" width="264" height="5" rx="2" class="blue progress-B"/></g>
+    <rect x="586" y="88" width="264" height="86" rx="7" class="tile"/>
+    <text x="600" y="115" class="strong">Chunk C</text>
+    <text x="836" y="115" class="mono muted" text-anchor="end">4 newlines</text>
+    <text x="600" y="151" class="body muted">First line</text>
+    <text x="836" y="151" class="key blue" text-anchor="end">6</text>
+    <rect x="586" y="169" width="264" height="5" rx="2" class="sky"/>
+    <g transform="translate(586 169)"><rect x="0" y="0" width="264" height="5" rx="2" class="blue progress-C"/></g>
+    <text x="30" y="224" class="label">WORKERS FINISH</text>
+    <text x="30" y="282" class="label">WRITER EMITS</text>
+    <g class="done-B">
+      <rect x="230" y="196" width="196" height="43" rx="5" class="sky"/>
+      <text x="328" y="224" class="key blue" text-anchor="middle">B</text>
+    </g>
+    <path d="M429 218h10m-5-5 5 5-5 5" class="arrow"/>
+    <g class="emit-A">
+      <rect x="230" y="254" width="196" height="43" rx="5" class="mint"/>
+      <text x="328" y="282" class="key teal" text-anchor="middle">A</text>
+    </g>
+    <path d="M429 276h10m-5-5 5 5-5 5" class="arrow"/>
+    <g class="done-C">
+      <rect x="442" y="196" width="196" height="43" rx="5" class="sky"/>
+      <text x="540" y="224" class="key blue" text-anchor="middle">C</text>
+    </g>
+    <path d="M641 218h10m-5-5 5 5-5 5" class="arrow"/>
+    <g class="emit-B">
+      <rect x="442" y="254" width="196" height="43" rx="5" class="mint"/>
+      <text x="540" y="282" class="key teal" text-anchor="middle">B</text>
+    </g>
+    <path d="M641 276h10m-5-5 5 5-5 5" class="arrow"/>
+    <g class="done-A">
+      <rect x="654" y="196" width="196" height="43" rx="5" class="sky"/>
+      <text x="752" y="224" class="key blue" text-anchor="middle">A</text>
+    </g>
+    <g class="emit-C">
+      <rect x="654" y="254" width="196" height="43" rx="5" class="mint"/>
+      <text x="752" y="282" class="key teal" text-anchor="middle">C</text>
+    </g>
+    <text x="30" y="333" class="body muted">B and C finish before A. The writer waits for A to preserve file order.</text>
+  </g>
 </svg>

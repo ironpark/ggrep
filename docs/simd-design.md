@@ -50,7 +50,10 @@ The [parallel searcher](optimizations.md#parallel-search) uses this kernel to co
 
 The first anchor is `h` at offset 3. The second is the first `c` at offset 0. The selector prefers different byte values. When all values are identical, it uses the endpoints.
 
-![A NEON vector checks sixteen starts for cache. The two anchors pass at offsets 0 and 7. A full comparison rejects caxhe at 0 and accepts cache at 7.](assets/simd-lanes.svg)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/simd-lanes.svg#still">
+  <img src="assets/simd-lanes.svg" alt="A NEON vector checks sixteen starts for cache. The two anchors pass at offsets 0 and 7. A full comparison rejects caxhe at 0 and accepts cache at 7.">
+</picture>
 
 The 20-byte input `caxhe..cache...h....` has exactly `20 − 5 + 1 = 16` valid starts. Each dot is a literal period. The first load covers bytes 0–15 and the shifted load covers bytes 3–18. Aligning the loads this way makes lane `i` in both masks refer to the **same potential start**.
 
@@ -80,7 +83,10 @@ score = 200 × distinctBytes
 
 Here `leadByteCount` counts bytes in `0xC2–0xEF`. The chosen offsets are sorted for forward access. At each offset the builder records two 16-entry lookup tables, one for each half-byte or **nibble**. A lookup returns an eight-bit mask. The scanner intersects the two masks and then intersects across offsets.
 
-![For cat, car and dog, the bytes of car yield hexadecimal masks 03, 03 and 02. Bit 1 survives, so the verifier checks car.](assets/simd-teddy.svg)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/simd-teddy.svg#still">
+  <img src="assets/simd-teddy.svg" alt="For cat, car and dog, the bytes of car yield hexadecimal masks 03, 03 and 02. Bit 1 survives, so the verifier checks car.">
+</picture>
 
 For `NewTeddy` given `cat`, `car` and `dog` in that order, all three positions are used. The first `c` has low nibble 3 and high nibble 6. The low table returns `0x03` for the two patterns starting with `c`. The high table returns `0x07` because `d` also has high nibble 6. Their intersection keeps buckets 0 and 1. The last byte `r` isolates bucket 1.
 
@@ -125,7 +131,10 @@ A cache holds at most 4,096 states by default. Repeated flushes can cost more th
 
 The [shift accelerator](../internal/dfa/shift.go) moves the state dependency from the address of a memory load to a shift count. When at least 1 MiB remains, it profiles 64 KiB. Up to 14 states must account for at least 99% of sampled visits to justify building the packed rows.
 
-![An illustrative shift-DFA row stores destination 5 for slot 2. Shifting by 8 and masking yields 20, the encoded value for slot 5.](assets/simd-shift.svg)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/simd-shift.svg#still">
+  <img src="assets/simd-shift.svg" alt="An illustrative shift-DFA row stores destination 5 for slot 2. Shifting by 8 and masking yields 20, the encoded value for slot 5.">
+</picture>
 
 There is one 64-bit row per byte value, or 2 KiB for all 256 rows. The destination for slot `j` occupies bits `4j + 2` through `4j + 5`. The running state is encoded as `s = 4 × slot`. The mask leaves the next slot already multiplied by four.
 

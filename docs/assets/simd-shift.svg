@@ -1,73 +1,181 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="336" viewBox="0 0 880 336" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="408" viewBox="0 0 880 408" role="img" aria-labelledby="title desc">
   <title id="title">A transition in the shift DFA</title>
-  <desc id="desc">A packed row for one input byte holds slots zero through thirteen and an escape slot. Slot two contains five. Shifting by eight and masking yields the encoded next state twenty.</desc>
+  <desc id="desc">Slot 2 selects bits 13 through 10 of the packed row. A right shift by 8 and a mask of 0x3C give 00010100, or 20, the encoded value of slot 5. Dots denote unspecified bits.</desc>
   <style>
-    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif }
-    .title { font-size: 24px; font-weight: 700; letter-spacing: -0.4px }
-    .label { font-size: 13px; font-weight: 700; letter-spacing: 1.3px }
-    .body { font-size: 16px }
-    .strong { font-size: 16px; font-weight: 600 }
-    .number, .key, .byte { font-family: "SFMono-Regular", Menlo, Consolas, monospace; font-size: 16px }
-    .key { font-weight: 600 }
-    .byte { font-size: 15px }
+    svg {
+      --paper: #fff; --ink: #12243b; --muted: #50637a; --border: #dae3ec; --tile: #f2f5fa;
+      --blue: #225bc4; --sky: #e5efff; --teal: #08766f; --mint: #def5ef; --rust: #a34320; --peach: #fff0e8;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --paper: #0d1117; --ink: #e6edf3; --muted: #adbed3; --border: #303c4c; --tile: #1b2532;
+        --blue: #88bcff; --sky: #16335a; --teal: #5adbc4; --mint: #103934; --rust: #ffa67b; --peach: #43291f;
+      }
+    }
+    text { font: 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: var(--ink) }
+    .title { font-size: 24px; font-weight: 700; letter-spacing: -.4px }
+    .label { font-size: 13px; font-weight: 700; letter-spacing: 1.2px; fill: var(--muted) }
+    .mono, .key { font-family: "SFMono-Regular", Menlo, Consolas, monospace }
+    .key, .strong { font-weight: 600 }
+    .frame { fill: var(--paper); stroke: var(--border) }
+    .divider { stroke: var(--border) }
+    .tile { fill: var(--tile) }
+    .muted { fill: var(--muted) }
+    .sky { fill: var(--sky) }
+    .blue { fill: var(--blue) }
+    .mint { fill: var(--mint) }
+    .teal { fill: var(--teal) }
+    .arrow { stroke: var(--muted); stroke-width: 1.6; fill: none; stroke-linecap: round; stroke-linejoin: round }
+    .packed .sky { stroke: var(--blue) }
+    @media (prefers-reduced-motion: no-preference) {
+      /* Right shift by eight cells, each 42 units wide. */
+      .shift { animation: slide 8s ease-in-out infinite }
+      .masked { animation: apply 8s ease-in-out infinite }
+      .next { animation: next 8s ease-in-out infinite }
+      @keyframes slide {
+        0%, 6%, 100% { opacity: 0; transform: translateX(-336px) }
+        14%, 21% { opacity: 1; transform: translateX(-336px) }
+        43%, 94% { opacity: 1; transform: none }
+        99% { opacity: 0; transform: none }
+      }
+      @keyframes apply {
+        0%, 46%, 100% { opacity: .22 }
+        55%, 94% { opacity: 1 }
+      }
+      @keyframes next {
+        0%, 61%, 100% { opacity: .36 }
+        70%, 94% { opacity: 1 }
+      }
+    }
+    #still:target * { animation: none }
   </style>
-  <rect x="1" y="1" width="878" height="334" rx="12" fill="#ffffff" stroke="#dae3ec"/>
-  <text x="32" y="46" class="title" fill="#12243b" text-anchor="start">A transition in the shift DFA</text>
-  <text x="848" y="45" class="number" fill="#50637a" text-anchor="end">Illustrative row</text>
-  <path d="M32 67H848" fill="none" stroke="#dae3ec" stroke-width="1"/>
-  <text x="32" y="103" class="label" fill="#50637a" text-anchor="start">CURRENT SLOT</text>
-  <text x="203" y="103" class="key" fill="#225bc4" text-anchor="start">2</text>
-  <path d="M252 97h36m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
-  <text x="314" y="103" class="key" fill="#12243b" text-anchor="start">s = 4 × 2 = 8</text>
-  <text x="848" y="103" class="number" fill="#50637a" text-anchor="end">rows[b]   /   64 bits</text>
-  <text x="59" y="145" class="byte" fill="#50637a" text-anchor="middle">0</text>
-  <rect x="33" y="156" width="51" height="40" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="59" y="182" class="key" fill="#50637a" text-anchor="middle">·</text>
-  <text x="113" y="145" class="byte" fill="#50637a" text-anchor="middle">1</text>
-  <rect x="87" y="156" width="51" height="40" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="113" y="182" class="key" fill="#50637a" text-anchor="middle">·</text>
-  <text x="167" y="145" class="byte" fill="#225bc4" text-anchor="middle">2</text>
-  <rect x="141" y="156" width="51" height="40" rx="4" fill="#225bc4" stroke="none"/>
-  <text x="167" y="182" class="key" fill="#ffffff" text-anchor="middle">5</text>
-  <text x="221" y="145" class="byte" fill="#50637a" text-anchor="middle">3</text>
-  <rect x="195" y="156" width="51" height="40" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="221" y="182" class="key" fill="#50637a" text-anchor="middle">·</text>
-  <text x="275" y="145" class="byte" fill="#50637a" text-anchor="middle">4</text>
-  <rect x="249" y="156" width="51" height="40" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="275" y="182" class="key" fill="#50637a" text-anchor="middle">·</text>
-  <text x="329" y="145" class="byte" fill="#50637a" text-anchor="middle">5</text>
-  <rect x="303" y="156" width="51" height="40" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="329" y="182" class="key" fill="#50637a" text-anchor="middle">·</text>
-  <text x="383" y="145" class="byte" fill="#50637a" text-anchor="middle">6</text>
-  <rect x="357" y="156" width="51" height="40" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="383" y="182" class="key" fill="#50637a" text-anchor="middle">·</text>
-  <text x="437" y="145" class="byte" fill="#50637a" text-anchor="middle">7</text>
-  <rect x="411" y="156" width="51" height="40" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="437" y="182" class="key" fill="#50637a" text-anchor="middle">·</text>
-  <text x="491" y="145" class="byte" fill="#50637a" text-anchor="middle">8</text>
-  <rect x="465" y="156" width="51" height="40" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="491" y="182" class="key" fill="#50637a" text-anchor="middle">·</text>
-  <text x="545" y="145" class="byte" fill="#50637a" text-anchor="middle">9</text>
-  <rect x="519" y="156" width="51" height="40" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="545" y="182" class="key" fill="#50637a" text-anchor="middle">·</text>
-  <text x="599" y="145" class="byte" fill="#50637a" text-anchor="middle">10</text>
-  <rect x="573" y="156" width="51" height="40" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="599" y="182" class="key" fill="#50637a" text-anchor="middle">·</text>
-  <text x="653" y="145" class="byte" fill="#50637a" text-anchor="middle">11</text>
-  <rect x="627" y="156" width="51" height="40" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="653" y="182" class="key" fill="#50637a" text-anchor="middle">·</text>
-  <text x="707" y="145" class="byte" fill="#50637a" text-anchor="middle">12</text>
-  <rect x="681" y="156" width="51" height="40" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="707" y="182" class="key" fill="#50637a" text-anchor="middle">·</text>
-  <text x="761" y="145" class="byte" fill="#50637a" text-anchor="middle">13</text>
-  <rect x="735" y="156" width="51" height="40" rx="4" fill="#f4f7fb" stroke="none"/>
-  <text x="761" y="182" class="key" fill="#50637a" text-anchor="middle">·</text>
-  <text x="815" y="145" class="byte" fill="#50637a" text-anchor="middle">ESC</text>
-  <rect x="789" y="156" width="51" height="40" rx="4" fill="#fff0e8" stroke="none"/>
-  <text x="815" y="182" class="key" fill="#a34320" text-anchor="middle">14</text>
-  <text x="32" y="225" class="body" fill="#50637a" text-anchor="start">Four bits per destination, shown in slot order. Slot 14 returns control to the table DFA.</text>
-  <rect x="32" y="252" width="816" height="57" rx="5" fill="#e4f6f2" stroke="none"/>
-  <text x="51" y="287" class="key" fill="#08766f" text-anchor="start">(rows[b] &gt;&gt; 8) &amp; 0x3C = 20</text>
-  <path d="M391 281h50m-6-5 6 5-6 5" fill="none" stroke="#08766f" stroke-width="1.6"/>
-  <text x="480" y="287" class="key" fill="#08766f" text-anchor="start">Next slot   20 / 4 = 5</text>
+  <g id="still">
+    <rect x="1" y="1" width="878" height="406" rx="12" class="frame"/>
+    <text x="30" y="43" class="title">A transition in the shift DFA</text>
+    <text x="850" y="42" class="mono muted" text-anchor="end">Slot 2  →  slot 5</text>
+    <path d="M30 64H850" class="divider"/>
+    <text x="30" y="99" class="label">CURRENT SLOT</text>
+    <text x="180" y="99" class="key blue">2</text>
+    <path d="M222 93h33m-5-5 5 5-5 5" class="arrow"/>
+    <text x="282" y="99" class="key">s = 4 × 2 = 8</text>
+    <text x="850" y="99" class="body muted" text-anchor="end">Low 16 bits of a 64-bit row</text>
+    <text x="30" y="137" class="body muted">Bit position</text>
+    <text x="30" y="176" class="key">rows[b]</text>
+    <text x="30" y="225" class="key blue">&gt;&gt; 8</text>
+    <text x="30" y="274" class="key teal">&amp; 0x3C</text>
+    <g class="positions">
+      <text x="200" y="137" class="mono muted" text-anchor="middle">15</text>
+      <text x="242" y="137" class="mono muted" text-anchor="middle">14</text>
+      <text x="284" y="137" class="mono muted" text-anchor="middle">13</text>
+      <text x="326" y="137" class="mono muted" text-anchor="middle">12</text>
+      <text x="368" y="137" class="mono muted" text-anchor="middle">11</text>
+      <text x="410" y="137" class="mono muted" text-anchor="middle">10</text>
+      <text x="452" y="137" class="mono muted" text-anchor="middle">9</text>
+      <text x="494" y="137" class="mono muted" text-anchor="middle">8</text>
+      <text x="536" y="137" class="mono muted" text-anchor="middle">7</text>
+      <text x="578" y="137" class="mono muted" text-anchor="middle">6</text>
+      <text x="620" y="137" class="mono muted" text-anchor="middle">5</text>
+      <text x="662" y="137" class="mono muted" text-anchor="middle">4</text>
+      <text x="704" y="137" class="mono muted" text-anchor="middle">3</text>
+      <text x="746" y="137" class="mono muted" text-anchor="middle">2</text>
+      <text x="788" y="137" class="mono muted" text-anchor="middle">1</text>
+      <text x="830" y="137" class="mono muted" text-anchor="middle">0</text>
+    </g>
+    <g class="packed">
+      <rect x="181" y="152" width="38" height="36" rx="4" class="tile"/>
+      <text x="200" y="176" class="mono muted" text-anchor="middle">·</text>
+      <rect x="223" y="152" width="38" height="36" rx="4" class="tile"/>
+      <text x="242" y="176" class="mono muted" text-anchor="middle">·</text>
+      <rect x="265" y="152" width="38" height="36" rx="4" class="sky"/>
+      <text x="284" y="176" class="key blue" text-anchor="middle">0</text>
+      <rect x="307" y="152" width="38" height="36" rx="4" class="sky"/>
+      <text x="326" y="176" class="key blue" text-anchor="middle">1</text>
+      <rect x="349" y="152" width="38" height="36" rx="4" class="sky"/>
+      <text x="368" y="176" class="key blue" text-anchor="middle">0</text>
+      <rect x="391" y="152" width="38" height="36" rx="4" class="sky"/>
+      <text x="410" y="176" class="key blue" text-anchor="middle">1</text>
+      <rect x="433" y="152" width="38" height="36" rx="4" class="tile"/>
+      <text x="452" y="176" class="mono muted" text-anchor="middle">·</text>
+      <rect x="475" y="152" width="38" height="36" rx="4" class="tile"/>
+      <text x="494" y="176" class="mono muted" text-anchor="middle">·</text>
+      <rect x="517" y="152" width="38" height="36" rx="4" class="tile"/>
+      <text x="536" y="176" class="mono muted" text-anchor="middle">·</text>
+      <rect x="559" y="152" width="38" height="36" rx="4" class="tile"/>
+      <text x="578" y="176" class="mono muted" text-anchor="middle">·</text>
+      <rect x="601" y="152" width="38" height="36" rx="4" class="tile"/>
+      <text x="620" y="176" class="mono muted" text-anchor="middle">·</text>
+      <rect x="643" y="152" width="38" height="36" rx="4" class="tile"/>
+      <text x="662" y="176" class="mono muted" text-anchor="middle">·</text>
+      <rect x="685" y="152" width="38" height="36" rx="4" class="tile"/>
+      <text x="704" y="176" class="mono muted" text-anchor="middle">·</text>
+      <rect x="727" y="152" width="38" height="36" rx="4" class="tile"/>
+      <text x="746" y="176" class="mono muted" text-anchor="middle">·</text>
+      <rect x="769" y="152" width="38" height="36" rx="4" class="tile"/>
+      <text x="788" y="176" class="mono muted" text-anchor="middle">·</text>
+      <rect x="811" y="152" width="38" height="36" rx="4" class="tile"/>
+      <text x="830" y="176" class="mono muted" text-anchor="middle">·</text>
+    </g>
+    <g class="shift">
+      <rect x="517" y="201" width="38" height="36" rx="4" class="tile"/>
+      <text x="536" y="225" class="mono muted" text-anchor="middle">·</text>
+      <rect x="559" y="201" width="38" height="36" rx="4" class="tile"/>
+      <text x="578" y="225" class="mono muted" text-anchor="middle">·</text>
+      <rect x="601" y="201" width="38" height="36" rx="4" class="sky"/>
+      <text x="620" y="225" class="key blue" text-anchor="middle">0</text>
+      <rect x="643" y="201" width="38" height="36" rx="4" class="sky"/>
+      <text x="662" y="225" class="key blue" text-anchor="middle">1</text>
+      <rect x="685" y="201" width="38" height="36" rx="4" class="sky"/>
+      <text x="704" y="225" class="key blue" text-anchor="middle">0</text>
+      <rect x="727" y="201" width="38" height="36" rx="4" class="sky"/>
+      <text x="746" y="225" class="key blue" text-anchor="middle">1</text>
+      <rect x="769" y="201" width="38" height="36" rx="4" class="tile"/>
+      <text x="788" y="225" class="mono muted" text-anchor="middle">·</text>
+      <rect x="811" y="201" width="38" height="36" rx="4" class="tile"/>
+      <text x="830" y="225" class="mono muted" text-anchor="middle">·</text>
+    </g>
+    <g class="masked">
+      <rect x="181" y="250" width="38" height="36" rx="4" class="tile"/>
+      <text x="200" y="274" class="mono muted" text-anchor="middle">0</text>
+      <rect x="223" y="250" width="38" height="36" rx="4" class="tile"/>
+      <text x="242" y="274" class="mono muted" text-anchor="middle">0</text>
+      <rect x="265" y="250" width="38" height="36" rx="4" class="tile"/>
+      <text x="284" y="274" class="mono muted" text-anchor="middle">0</text>
+      <rect x="307" y="250" width="38" height="36" rx="4" class="tile"/>
+      <text x="326" y="274" class="mono muted" text-anchor="middle">0</text>
+      <rect x="349" y="250" width="38" height="36" rx="4" class="tile"/>
+      <text x="368" y="274" class="mono muted" text-anchor="middle">0</text>
+      <rect x="391" y="250" width="38" height="36" rx="4" class="tile"/>
+      <text x="410" y="274" class="mono muted" text-anchor="middle">0</text>
+      <rect x="433" y="250" width="38" height="36" rx="4" class="tile"/>
+      <text x="452" y="274" class="mono muted" text-anchor="middle">0</text>
+      <rect x="475" y="250" width="38" height="36" rx="4" class="tile"/>
+      <text x="494" y="274" class="mono muted" text-anchor="middle">0</text>
+      <rect x="517" y="250" width="38" height="36" rx="4" class="tile"/>
+      <text x="536" y="274" class="mono muted" text-anchor="middle">0</text>
+      <rect x="559" y="250" width="38" height="36" rx="4" class="tile"/>
+      <text x="578" y="274" class="mono muted" text-anchor="middle">0</text>
+      <rect x="601" y="250" width="38" height="36" rx="4" class="mint"/>
+      <text x="620" y="274" class="key teal" text-anchor="middle">0</text>
+      <rect x="643" y="250" width="38" height="36" rx="4" class="mint"/>
+      <text x="662" y="274" class="key teal" text-anchor="middle">1</text>
+      <rect x="685" y="250" width="38" height="36" rx="4" class="mint"/>
+      <text x="704" y="274" class="key teal" text-anchor="middle">0</text>
+      <rect x="727" y="250" width="38" height="36" rx="4" class="mint"/>
+      <text x="746" y="274" class="key teal" text-anchor="middle">1</text>
+      <rect x="769" y="250" width="38" height="36" rx="4" class="tile"/>
+      <text x="788" y="274" class="mono muted" text-anchor="middle">0</text>
+      <rect x="811" y="250" width="38" height="36" rx="4" class="tile"/>
+      <text x="830" y="274" class="mono muted" text-anchor="middle">0</text>
+    </g>
+    <text x="30" y="318" class="body muted">Bits 10–13 move to positions 2–5. The mask clears all other bits. Dots mark unspecified bits.</text>
+    <g class="next">
+      <rect x="30" y="340" width="820" height="46" rx="5" class="mint"/>
+      <text x="46" y="369" class="key teal">00010100</text>
+      <path d="M174 363h32m-5-5 5 5-5 5" class="arrow"/>
+      <text x="238" y="369" class="key teal">s = 20</text>
+      <path d="M354 363h32m-5-5 5 5-5 5" class="arrow"/>
+      <text x="420" y="369" class="key teal">Slot 5  (20 / 4)</text>
+      <text x="830" y="369" class="strong teal" text-anchor="end">Next shift by 20 bits</text>
+    </g>
+  </g>
 </svg>
