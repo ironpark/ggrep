@@ -64,6 +64,9 @@ type grepOptions struct {
 	Label          string
 	Threads        int
 	LineBuffered   bool
+	UseCache       *bool
+	CacheDir       string
+	CacheRebuild   bool
 	ShowHelp       bool
 	ShowVer        bool
 }
@@ -498,6 +501,19 @@ func applyGrepLongFlag(o *grepOptions, name, eqVal string, hasEq bool, nextVal f
 			return fmt.Errorf("invalid threads: %s", v)
 		}
 		o.Threads = n
+	case "cache":
+		o.UseCache = new(true)
+	case "no-cache":
+		o.UseCache = new(false)
+	case "cache-dir":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		o.CacheDir = v
+	case "cache-rebuild":
+		o.CacheRebuild = true
+		o.UseCache = new(true)
 	case "binary", "mmap", "no-mmap":
 		// Accepted for GNU grep compatibility.
 	default:
@@ -890,25 +906,28 @@ func runGrep(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 
 		if len(filePaths) > 0 {
-			wCfg := walker.Config{
-				Paths:          filePaths,
-				Threads:        threads,
-				Hidden:         true, // grep searches dotfiles
-				FollowSymlinks: opts.FollowSymlinks,
-				NoIgnore:       true, // grep ignores .gitignore
-				GlobFilter:     globFilter,
-				NoMessages:     opts.NoMessages,
-				ErrWriter:      stderr,
-				OnErr: func(string, error) {
-					hadError.Store(true)
-				},
-			}
-			walker.WalkFast(wCfg, func(workerID int, ent *walker.FileEntry) bool {
-				if opts.Quiet && s.FoundAny() {
-					return false
+			if !tryRunGrepWithCache(opts, filePaths, m, s, threads, globFilter) {
+				wCfg := walker.Config{
+					Paths:          filePaths,
+					Threads:        threads,
+					Hidden:         true, // grep searches dotfiles
+					IncludeGitDir:  true, // grep -r traverses .git
+					FollowSymlinks: opts.FollowSymlinks,
+					NoIgnore:       true, // grep ignores .gitignore
+					GlobFilter:     globFilter,
+					NoMessages:     opts.NoMessages,
+					ErrWriter:      stderr,
+					OnErr: func(string, error) {
+						hadError.Store(true)
+					},
 				}
-				return s.SearchFileEntry(workerID, ent) && !(opts.Quiet && s.FoundAny())
-			})
+				walker.WalkFast(wCfg, func(workerID int, ent *walker.FileEntry) bool {
+					if opts.Quiet && s.FoundAny() {
+						return false
+					}
+					return s.SearchFileEntry(workerID, ent) && !(opts.Quiet && s.FoundAny())
+				})
+			}
 		}
 	}
 

@@ -292,3 +292,109 @@ func TestFdCacheParitySymlinksEnvAndStaleness(t *testing.T) {
 		t.Fatalf("fd --cache missed newly created file: %q", freshOut.String())
 	}
 }
+
+func TestFindAndGrepCacheParityAndStaleness(t *testing.T) {
+	root := t.TempDir()
+	cacheDir := t.TempDir()
+	mustWrite := func(rel, body string) {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mustWrite(".git/HEAD", "ref: refs/heads/main\n")
+	mustWrite(".gitignore", "*.log\n")
+	mustWrite(".hidden", "NEEDLE_TOKEN in hidden\n")
+	mustWrite("main.go", "package main\n// NEEDLE_TOKEN here\n")
+	mustWrite("app.log", "NEEDLE_TOKEN in gitignored log\n")
+	mustWrite("sub/util.go", "package sub\n// other line\n")
+	mustWrite("sub/big.txt", strings.Repeat("A", 200)+"\n")
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink(filepath.Join(root, "main.go"), filepath.Join(root, "sym.go")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	past := time.Now().Add(-5 * time.Second)
+	_ = filepath.WalkDir(root, func(p string, _ os.DirEntry, _ error) error {
+		_ = os.Chtimes(p, past, past)
+		return nil
+	})
+
+	// Build shared (Hidden+NoIgnore+IncludeGitDir) cache via --find --cache
+	var out, errBuf bytes.Buffer
+	if code := cli.Run([]string{"--find", "--cache", "--cache-dir", cacheDir, root}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("find --cache build exit=%d err=%q", code, errBuf.String())
+	}
+
+	// 1. Verify gg --find --cache matches uncached gg --find across queries (including .git, hidden, symlinks, size)
+	findQueries := [][]string{
+		{root},
+		{root, "-name", "*.go", "-type", "f"},
+		{root, "-type", "d"},
+		{root, "-type", "l"},
+		{root, "-maxdepth", "2", "-type", "f"},
+		{root, "-type", "f", "-size", "+100c"},
+	}
+	for _, q := range findQueries {
+		var wantOut, wantErr, gotOut, gotErr bytes.Buffer
+		if code := cli.Run(append([]string{"--find", "--no-cache"}, q...), nil, &wantOut, &wantErr); code != 0 {
+			t.Fatalf("find uncached %v exit=%d err=%q", q, code, wantErr.String())
+		}
+		if code := cli.Run(append([]string{"--find", "--cache", "--cache-dir", cacheDir}, q...), nil, &gotOut, &gotErr); code != 0 {
+			t.Fatalf("find cached %v exit=%d err=%q", q, code, gotErr.String())
+		}
+		want := normalizeFdLines(wantOut.String())
+		got := normalizeFdLines(gotOut.String())
+		if !slices.Equal(got, want) {
+			t.Fatalf("find --cache mismatch for %v:\ngot =%v\nwant=%v", q, got, want)
+		}
+	}
+
+	// 2. Verify gg --grep --cache reuses the exact same cache & matches uncached gg --grep
+	grepQueries := [][]string{
+		{"-rn", "NEEDLE_TOKEN", root},
+		{"-rni", "needle_token", root},
+		{"-rl", "NEEDLE_TOKEN", root},
+		{"-rn", "--include=*.go", "NEEDLE_TOKEN", root},
+		{"-rn", "--exclude=*.log", "NEEDLE_TOKEN", root},
+	}
+	for _, q := range grepQueries {
+		var wantOut, wantErr, gotOut, gotErr bytes.Buffer
+		if code := cli.Run(append([]string{"--grep", "--no-cache"}, q...), nil, &wantOut, &wantErr); code != 0 {
+			t.Fatalf("grep uncached %v exit=%d err=%q", q, code, wantErr.String())
+		}
+		if code := cli.Run(append([]string{"--grep", "--cache", "--cache-dir", cacheDir}, q...), nil, &gotOut, &gotErr); code != 0 {
+			t.Fatalf("grep cached %v exit=%d err=%q", q, code, gotErr.String())
+		}
+		want := normalizeFdLines(wantOut.String())
+		got := normalizeFdLines(gotOut.String())
+		if !slices.Equal(got, want) {
+			t.Fatalf("grep --cache mismatch for %v:\ngot =%v\nwant=%v", q, got, want)
+		}
+	}
+
+	// 3. Verify GGREP_CACHE=1 works for both --find and --grep, and staleness is 0% on new files
+	t.Setenv("GGREP_CACHE", "1")
+	mustWrite("sub/fresh.go", "package sub\n// NEEDLE_TOKEN fresh\n")
+
+	var fOut, fErr bytes.Buffer
+	if code := cli.Run([]string{"--find", "--cache-dir", cacheDir, root, "-name", "fresh.go"}, nil, &fOut, &fErr); code != 0 {
+		t.Fatalf("GGREP_CACHE=1 find exit=%d err=%q", code, fErr.String())
+	}
+	if !strings.Contains(fOut.String(), "fresh.go") {
+		t.Fatalf("GGREP_CACHE=1 find missed newly created file: %q", fOut.String())
+	}
+
+	var gOut, gErr bytes.Buffer
+	if code := cli.Run([]string{"--grep", "--cache-dir", cacheDir, "-rl", "NEEDLE_TOKEN", root}, nil, &gOut, &gErr); code != 0 {
+		t.Fatalf("GGREP_CACHE=1 grep exit=%d err=%q", code, gErr.String())
+	}
+	if !strings.Contains(gOut.String(), "fresh.go") {
+		t.Fatalf("GGREP_CACHE=1 grep missed newly created file: %q", gOut.String())
+	}
+}

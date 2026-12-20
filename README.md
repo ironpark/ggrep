@@ -247,12 +247,14 @@ gg --debug "func [A-Za-z_]+\("
 `gg` also ships built-in compatibility modes sharing the same SIMD/DFA engine and parallel walker — usable via a leading mode flag or automatically via `argv[0]` when symlinked as `grep`/`egrep`/`fgrep`, `find`, or `fd`:
 
 ```bash
-# POSIX/GNU grep mode (stdin default, -r recursive without .gitignore, BRE->ERE)
+# POSIX/GNU grep mode (stdin default, -r recursive without .gitignore, BRE->ERE, --cache / GGREP_CACHE=1)
 gg --grep -rn --include="*.go" --exclude-dir=vendor "func " ./src
+gg --grep --cache -rni "PM_RESUME" ./linux
 echo "foo+bar" | gg --grep "foo+bar"
 
-# POSIX/GNU find mode (expressions, -name/-type/-maxdepth/-size/-mtime/-prune/-exec/-delete)
+# POSIX/GNU find mode (expressions, -name/-type/-maxdepth/-size/-mtime/-prune/-exec/-delete, --cache / GGREP_CACHE=1)
 gg --find . \( -name .git -o -name vendor \) -prune -o -type f -name "*.go" -print
+gg --find --cache ./linux -name "*.c" -type f
 gg --find ./src -type f -size +10k -exec wc -l {} +
 
 # Modern fd mode (smart-case regex, respects .gitignore, skips hidden, -x/-X placeholders, --cache / GGREP_CACHE=1)

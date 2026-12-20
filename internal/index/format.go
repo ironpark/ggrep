@@ -88,6 +88,7 @@ var crc32cTable = crc32.MakeTable(crc32.Castagnoli)
 // Scope defines the explicit traversal scope baked into an index.
 type Scope struct {
 	Hidden               bool
+	IncludeGitDir        bool
 	NoIgnore             bool
 	NoIgnoreDot          bool
 	NoIgnoreVCS          bool
@@ -125,6 +126,9 @@ func ComputeRootScopeHash(absRoot string, scope Scope) [32]byte {
 		boolByte(scope.NoRequireGit),
 		boolByte(scope.IgnoreFileCaseInsens),
 	})
+	if scope.IncludeGitDir {
+		h.Write([]byte{1, 'G'})
+	}
 	extras := append([]string(nil), scope.ExtraIgnoreFiles...)
 	sort.Strings(extras)
 	for _, e := range extras {

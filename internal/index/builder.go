@@ -266,6 +266,7 @@ func walkerConfigFromScope(root string, scope Scope, threads int) walker.Config 
 		Paths:                []string{root},
 		Threads:              threads,
 		Hidden:               scope.Hidden,
+		IncludeGitDir:        scope.IncludeGitDir,
 		NoIgnore:             scope.NoIgnore,
 		NoIgnoreDot:          scope.NoIgnoreDot,
 		NoIgnoreVCS:          scope.NoIgnoreVCS,

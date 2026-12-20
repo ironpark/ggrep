@@ -9,6 +9,8 @@ Writes SVGs into docs/assets/:
   - docs/assets/bench-cli-vs-ripgrep.svg    (full CLI corpus comparison vs ripgrep 16.0.0)
   - docs/assets/bench-regexp-ecosystem.svg  (full 10-workload comparison vs Go regex libraries)
   - docs/assets/bench-fd-vs-fd.svg          (gg --fd uncached & --cache comparison vs fd 10.5.2)
+  - docs/assets/bench-find-vs-find.svg      (gg --find uncached & --cache comparison vs /usr/bin/find)
+  - docs/assets/bench-grep-vs-grep.svg      (gg --grep uncached & --cache comparison vs /usr/bin/grep)
 """
 
 import html
@@ -767,12 +769,249 @@ def generate_fd_vs_fd_svg() -> str:
     return "\n".join(parts) + "\n"
 
 
+def generate_find_vs_find_svg() -> str:
+    """Horizontal grouped bar chart comparing gg --find (uncached & --cache) against /usr/bin/find."""
+    W = 960
+    chart_x0 = 226
+    chart_w = 576  # bar max ends at 802; labels 808..866; badge 872..934
+
+    rows = [
+        ("All entries", "84,600 entries", 235.2, 77.3, 13.4, "17.6×"),
+        ("C source files", "-name '*.c' -type f (32,303)", 265.4, 78.0, 12.9, "20.5×"),
+        ("Header files", "-name '*.h' -type f (23,611)", 258.7, 77.2, 13.8, "18.8×"),
+        ("Directories only", "-type d (5,149)", 227.6, 76.5, 11.3, "20.1×"),
+        ("Symlinks only", "-type l (56)", 244.7, 76.1, 10.6, "23.0×"),
+        ("Max depth 3", "-maxdepth 3 -type f (15,139)", 42.1, 15.0, 9.3, "4.5×"),
+        ("Size > 100 KiB", "-type f -size +100k (1,107)", 241.8, 98.6, 73.4, "3.3×"),
+    ]
+
+    bar_h = 10
+    bar_gap = 3
+    group_h = 3 * bar_h + 2 * bar_gap + 14  # 50
+    legend_y = 92
+    top_y = 108
+    bot_y = top_y + len(rows) * group_h
+    H = bot_y + 54
+
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" aria-label="gg --find vs /usr/bin/find Benchmarks">',
+        "<defs>",
+        '  <linearGradient id="fndBlue" x1="0" y1="0" x2="1" y2="0">',
+        '    <stop offset="0%" stop-color="#1d4ed8"/>',
+        '    <stop offset="100%" stop-color="#3b82f6"/>',
+        "  </linearGradient>",
+        '  <linearGradient id="fndCache" x1="0" y1="0" x2="1" y2="0">',
+        '    <stop offset="0%" stop-color="#047857"/>',
+        '    <stop offset="100%" stop-color="#10b981"/>',
+        "  </linearGradient>",
+        "</defs>",
+        "<style>",
+        f'  .title {{ font: 700 18px {FONT_SANS}; fill: #0f172a; }}',
+        f'  .sub {{ font: 400 12px {FONT_SANS}; fill: #475569; }}',
+        f'  .legend {{ font: 600 11px {FONT_SANS}; fill: #334155; }}',
+        f'  .wname {{ font: 600 12px {FONT_SANS}; fill: #0f172a; }}',
+        f'  .wpat {{ font: 400 10px {FONT_MONO}; fill: #64748b; }}',
+        f'  .axis {{ font: 500 10px {FONT_MONO}; fill: #64748b; }}',
+        f'  .val-sys {{ font: 400 10px {FONT_MONO}; fill: #64748b; }}',
+        f'  .val-gg {{ font: 700 10px {FONT_MONO}; fill: #1e40af; }}',
+        f'  .val-ca {{ font: 700 10px {FONT_MONO}; fill: #047857; }}',
+        f'  .badge-green {{ font: 700 10.5px {FONT_SANS}; fill: #047857; }}',
+        f'  .note {{ font: 400 10.5px {FONT_SANS}; fill: #64748b; }}',
+        "</style>",
+        f'<rect x="0.5" y="0.5" width="{W-1}" height="{H-1}" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>',
+        '<text x="24" y="34" class="title">gg --find vs /usr/bin/find — Linux Kernel Tree</text>',
+        '<text x="24" y="54" class="sub">Apple M5 Ultra (darwin/arm64) · BurntSushi/linux (84,600 entries incl. .git &amp; symlinks) · median ms, lower is better · 100% identical counts</text>',
+        f'<line x1="24" y1="68" x2="{W-24}" y2="68" stroke="#e2e8f0" stroke-width="1"/>',
+    ]
+
+    leg = [
+        ("#94a3b8", "/usr/bin/find", 136),
+        ("url(#fndBlue)", "gg --find (parallel, zero-stat d_type)", 260),
+        ("url(#fndCache)", "gg --find --cache (shared mmap index v3, dir-strict)", 350),
+    ]
+    lx = 24
+    for col, lbl, step in leg:
+        parts.append(f'<rect x="{lx}" y="{legend_y-9}" width="12" height="10" rx="2.5" fill="{col}"/>')
+        parts.append(f'<text x="{lx+17}" y="{legend_y}" class="legend">{esc(lbl)}</text>')
+        lx += step
+
+    max_v = 280.0
+
+    def xv(v: float) -> float:
+        return chart_x0 + (v / max_v) * chart_w
+
+    for idx in range(len(rows)):
+        gy = top_y + idx * group_h
+        if idx % 2 == 0:
+            parts.append(f'<rect x="16" y="{gy}" width="{W-32}" height="{group_h}" rx="6" fill="#f8fafc"/>')
+
+    for tv in [0, 50, 100, 150, 200, 250, 280]:
+        gx = xv(tv)
+        stroke = "#cbd5e1" if tv == 0 else "#e2e8f0"
+        dash = "" if tv == 0 else ' stroke-dasharray="3,3"'
+        parts.append(f'<line x1="{gx:.1f}" y1="{top_y-4}" x2="{gx:.1f}" y2="{bot_y+4}" stroke="{stroke}" stroke-width="1"{dash}/>')
+        parts.append(f'<text x="{gx:.1f}" y="{bot_y+18}" text-anchor="middle" class="axis">{tv}ms</text>')
+
+    for idx, (name, pat, v_sys, v_gg, v_ca, sp) in enumerate(rows):
+        gy = top_y + idx * group_h
+        by0 = gy + 7
+        mid_y = gy + group_h / 2.0
+        parts.append(f'<text x="{chart_x0-14}" y="{mid_y-3:.1f}" text-anchor="end" class="wname">{esc(name)}</text>')
+        parts.append(f'<text x="{chart_x0-14}" y="{mid_y+12:.1f}" text-anchor="end" class="wpat">{esc(pat)}</text>')
+
+        bars = [
+            (v_sys, "#94a3b8", "val-sys"),
+            (v_gg, "url(#fndBlue)", "val-gg"),
+            (v_ca, "url(#fndCache)", "val-ca"),
+        ]
+        for bi, (val, col, vcls) in enumerate(bars):
+            by = by0 + bi * (bar_h + bar_gap)
+            bw = max(4.0, xv(val) - chart_x0)
+            parts.append(f'<rect x="{chart_x0}" y="{by:.1f}" width="{bw:.1f}" height="{bar_h}" rx="2.5" fill="{col}"/>')
+            parts.append(f'<text x="{chart_x0+bw+6:.1f}" y="{by+bar_h-1.5:.1f}" class="{vcls}">{val:.1f}ms</text>')
+
+        pill_x = 872
+        parts.append(f'<rect x="{pill_x}" y="{mid_y-10:.1f}" width="62" height="20" rx="10" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="0.9"/>')
+        parts.append(f'<text x="{pill_x+31}" y="{mid_y+4:.1f}" text-anchor="middle" class="badge-green">{esc(sp)}</text>')
+
+    parts.append(
+        f'<text x="24" y="{H-14}" class="note">'
+        "Right-hand badges show gg --find --cache speedup vs /usr/bin/find (uncached is 2.5×–3.4× faster). "
+        "Reproduce with: make bench-find."
+        "</text>"
+    )
+    parts.append("</svg>")
+    return "\n".join(parts) + "\n"
+
+
+def generate_grep_vs_grep_svg() -> str:
+    """Log-scale horizontal bar chart comparing gg --grep (uncached & --cache) against /usr/bin/grep."""
+    W = 960
+    chart_x0 = 236
+    chart_w = 556  # bar max ends at 792; labels 798..864; badge 870..936
+
+    rows = [
+        ("Literal (-rn)", "PM_RESUME (39 lines)", 7485.3, 711.8, 103.6, "72.3×"),
+        ("Case-insensitive (-rni)", "PM_RESUME (536 lines)", 20478.4, 717.4, 104.8, "195.5×"),
+        ("ERE alternation (-rnE)", "PM_RESUME|PM_SUSPEND (492)", 18073.2, 723.3, 119.6, "151.1×"),
+        ("Word match (-rnw)", "PM_RESUME (9 lines)", 8153.6, 708.4, 96.2, "84.8×"),
+        ("Files with match (-rl)", "PM_RESUME (13 files)", 7251.2, 705.9, 100.1, "72.4×"),
+    ]
+
+    bar_h = 11
+    bar_gap = 3
+    group_h = 3 * bar_h + 2 * bar_gap + 15  # 54
+    legend_y = 92
+    top_y = 108
+    bot_y = top_y + len(rows) * group_h
+    H = bot_y + 56
+
+    min_l = math.log10(50.0)
+    max_l = math.log10(30000.0)
+
+    def xv(ms: float) -> float:
+        t = (math.log10(ms) - min_l) / (max_l - min_l)
+        return chart_x0 + max(0.0, min(1.0, t)) * chart_w
+
+    def fmt_ms(ms: float) -> str:
+        if ms >= 1000.0:
+            return f"{ms/1000.0:.2f}s"
+        return f"{ms:.1f}ms"
+
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" aria-label="gg --grep vs /usr/bin/grep Benchmarks">',
+        "<defs>",
+        '  <linearGradient id="grpBlue" x1="0" y1="0" x2="1" y2="0">',
+        '    <stop offset="0%" stop-color="#1d4ed8"/>',
+        '    <stop offset="100%" stop-color="#3b82f6"/>',
+        "  </linearGradient>",
+        '  <linearGradient id="grpCache" x1="0" y1="0" x2="1" y2="0">',
+        '    <stop offset="0%" stop-color="#047857"/>',
+        '    <stop offset="100%" stop-color="#10b981"/>',
+        "  </linearGradient>",
+        "</defs>",
+        "<style>",
+        f'  .title {{ font: 700 18px {FONT_SANS}; fill: #0f172a; }}',
+        f'  .sub {{ font: 400 12px {FONT_SANS}; fill: #475569; }}',
+        f'  .legend {{ font: 600 11px {FONT_SANS}; fill: #334155; }}',
+        f'  .wname {{ font: 600 12px {FONT_SANS}; fill: #0f172a; }}',
+        f'  .wpat {{ font: 400 10px {FONT_MONO}; fill: #64748b; }}',
+        f'  .axis {{ font: 500 10px {FONT_MONO}; fill: #64748b; }}',
+        f'  .val-sys {{ font: 400 10px {FONT_MONO}; fill: #64748b; }}',
+        f'  .val-gg {{ font: 700 10px {FONT_MONO}; fill: #1e40af; }}',
+        f'  .val-ca {{ font: 700 10px {FONT_MONO}; fill: #047857; }}',
+        f'  .badge-green {{ font: 700 10.5px {FONT_SANS}; fill: #047857; }}',
+        f'  .note {{ font: 400 10.5px {FONT_SANS}; fill: #64748b; }}',
+        "</style>",
+        f'<rect x="0.5" y="0.5" width="{W-1}" height="{H-1}" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>',
+        '<text x="24" y="34" class="title">gg --grep vs /usr/bin/grep — Linux Kernel Tree</text>',
+        '<text x="24" y="54" class="sub">Apple M5 Ultra (darwin/arm64) · BurntSushi/linux (79,353 files, ~1.2 GB) · log₁₀ scale, lower is better · 100% identical counts</text>',
+        f'<line x1="24" y1="68" x2="{W-24}" y2="68" stroke="#e2e8f0" stroke-width="1"/>',
+    ]
+
+    leg = [
+        ("#94a3b8", "/usr/bin/grep (BSD)", 168),
+        ("url(#grpBlue)", "gg --grep (SIMD + parallel)", 216),
+        ("url(#grpCache)", "gg --grep --cache (shared mmap trigram index v3, strict)", 370),
+    ]
+    lx = 24
+    for col, lbl, step in leg:
+        parts.append(f'<rect x="{lx}" y="{legend_y-9}" width="12" height="10" rx="2.5" fill="{col}"/>')
+        parts.append(f'<text x="{lx+17}" y="{legend_y}" class="legend">{esc(lbl)}</text>')
+        lx += step
+
+    for idx in range(len(rows)):
+        gy = top_y + idx * group_h
+        if idx % 2 == 0:
+            parts.append(f'<rect x="16" y="{gy}" width="{W-32}" height="{group_h}" rx="6" fill="#f8fafc"/>')
+
+    for tv, tlbl in [(50, "50ms"), (100, "100ms"), (500, "500ms"), (1000, "1s"), (5000, "5s"), (25000, "25s")]:
+        gx = xv(tv)
+        stroke = "#cbd5e1" if tv == 50 else "#e2e8f0"
+        dash = "" if tv == 50 else ' stroke-dasharray="3,3"'
+        parts.append(f'<line x1="{gx:.1f}" y1="{top_y-4}" x2="{gx:.1f}" y2="{bot_y+4}" stroke="{stroke}" stroke-width="1"{dash}/>')
+        parts.append(f'<text x="{gx:.1f}" y="{bot_y+18}" text-anchor="middle" class="axis">{tlbl}</text>')
+
+    for idx, (name, pat, v_sys, v_gg, v_ca, sp) in enumerate(rows):
+        gy = top_y + idx * group_h
+        by0 = gy + 7
+        mid_y = gy + group_h / 2.0
+        parts.append(f'<text x="{chart_x0-14}" y="{mid_y-3:.1f}" text-anchor="end" class="wname">{esc(name)}</text>')
+        parts.append(f'<text x="{chart_x0-14}" y="{mid_y+12:.1f}" text-anchor="end" class="wpat">{esc(pat)}</text>')
+
+        bars = [
+            (v_sys, "#94a3b8", "val-sys"),
+            (v_gg, "url(#grpBlue)", "val-gg"),
+            (v_ca, "url(#grpCache)", "val-ca"),
+        ]
+        for bi, (val, col, vcls) in enumerate(bars):
+            by = by0 + bi * (bar_h + bar_gap)
+            bw = max(6.0, xv(val) - chart_x0)
+            parts.append(f'<rect x="{chart_x0}" y="{by:.1f}" width="{bw:.1f}" height="{bar_h}" rx="2.5" fill="{col}"/>')
+            parts.append(f'<text x="{chart_x0+bw+6:.1f}" y="{by+bar_h-1.5:.1f}" class="{vcls}">{fmt_ms(val)}</text>')
+
+        pill_x = 870
+        parts.append(f'<rect x="{pill_x}" y="{mid_y-10:.1f}" width="66" height="20" rx="10" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="0.9"/>')
+        parts.append(f'<text x="{pill_x+33}" y="{mid_y+4:.1f}" text-anchor="middle" class="badge-green">{esc(sp)}</text>')
+
+    parts.append(
+        f'<text x="24" y="{H-14}" class="note">'
+        "Right-hand badges show gg --grep --cache speedup vs /usr/bin/grep (uncached is 10.3×–28.5× faster). "
+        "Reproduce with: make bench-grep."
+        "</text>"
+    )
+    parts.append("</svg>")
+    return "\n".join(parts) + "\n"
+
+
 def main():
     charts = [
         ("bench-summary.svg", generate_summary_svg()),
         ("bench-cli-vs-ripgrep.svg", generate_cli_vs_ripgrep_svg()),
         ("bench-regexp-ecosystem.svg", generate_regexp_ecosystem_svg()),
         ("bench-fd-vs-fd.svg", generate_fd_vs_fd_svg()),
+        ("bench-find-vs-find.svg", generate_find_vs_find_svg()),
+        ("bench-grep-vs-grep.svg", generate_grep_vs_grep_svg()),
     ]
     for name, content in charts:
         path = os.path.join(OUT_DIR, name)

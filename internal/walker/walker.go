@@ -22,6 +22,7 @@ type Config struct {
 	Paths                []string
 	Threads              int
 	Hidden               bool
+	IncludeGitDir        bool
 	FollowSymlinks       bool
 	MaxDepth             int // 0 means unlimited
 	MaxFilesize          int64
@@ -489,7 +490,7 @@ func processDirRaw(
 			continue
 		}
 
-		if isDir && nameView == ".git" {
+		if isDir && nameView == ".git" && !cfg.IncludeGitDir {
 			continue
 		}
 

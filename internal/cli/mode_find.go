@@ -38,11 +38,15 @@ type findGlobalOpts struct {
 	XDev        bool // -xdev / -mount
 	DayStart    bool // -daystart
 	RegexType   string
-	HasAction   bool
-	HasQuit     bool
-	HasSeqExec  bool
-	ShowHelp    bool
-	ShowVer     bool
+	HasAction    bool
+	HasQuit      bool
+	HasSeqExec   bool
+	HasPrune     bool
+	UseCache     *bool
+	CacheDir     string
+	CacheRebuild bool
+	ShowHelp     bool
+	ShowVer      bool
 }
 
 type findEntry struct {
@@ -699,6 +703,7 @@ func (p *findParser) parsePrimary() (findExpr, error) {
 			return true
 		}}, nil
 	case "-prune":
+		p.opts.HasPrune = true
 		return &findFuncExpr{fn: func(e *findEntry, st *findEvalState) bool {
 			if e.isDir {
 				st.pruned = true
@@ -798,6 +803,24 @@ func (p *findParser) parsePrimary() (findExpr, error) {
 			return err == nil
 		}}, nil
 
+	case "--cache":
+		p.opts.UseCache = new(true)
+		return &findFuncExpr{fn: func(_ *findEntry, _ *findEvalState) bool { return true }}, nil
+	case "--no-cache":
+		p.opts.UseCache = new(false)
+		return &findFuncExpr{fn: func(_ *findEntry, _ *findEvalState) bool { return true }}, nil
+	case "--cache-rebuild":
+		p.opts.CacheRebuild = true
+		p.opts.UseCache = new(true)
+		return &findFuncExpr{fn: func(_ *findEntry, _ *findEvalState) bool { return true }}, nil
+	case "--cache-dir":
+		v, err := p.nextArg(tok)
+		if err != nil {
+			return nil, err
+		}
+		p.opts.CacheDir = v
+		return &findFuncExpr{fn: func(_ *findEntry, _ *findEvalState) bool { return true }}, nil
+
 	default:
 		return nil, fmt.Errorf("unrecognized find predicate/option: %s", tok)
 	}
@@ -821,6 +844,23 @@ func runFind(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 		case "-P":
 			opts.SymlinkMode = findSymlinkNever
 			i++
+		case "--cache":
+			opts.UseCache = new(true)
+			i++
+		case "--no-cache":
+			opts.UseCache = new(false)
+			i++
+		case "--cache-rebuild":
+			opts.CacheRebuild = true
+			opts.UseCache = new(true)
+			i++
+		case "--cache-dir":
+			if i+1 >= len(argv) {
+				fmt.Fprintln(stderr, "gg --find: --cache-dir requires a value")
+				return 1
+			}
+			opts.CacheDir = argv[i+1]
+			i += 2
 		case "-h", "--help":
 			fmt.Fprint(stdout, findHelpText)
 			return 0
@@ -891,7 +931,9 @@ parsePaths:
 	}
 
 	if canParallel {
-		runFindParallel(&opts, expr, refNow, bw, &outMu, stderr, &errMu, &hadErrAtomic, batchExecs)
+		if !tryRunFindWithCache(&opts, expr, refNow, bw, &outMu, stderr, &hadErrAtomic, batchExecs) {
+			runFindParallel(&opts, expr, refNow, bw, &outMu, stderr, &errMu, &hadErrAtomic, batchExecs)
+		}
 	} else {
 		st := &findEvalState{
 			now:       refNow,
