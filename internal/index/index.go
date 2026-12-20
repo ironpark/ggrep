@@ -543,11 +543,15 @@ func (idx *Index) Invalidate(paths ...string) error {
 			continue
 		}
 
-		// Single regular file: tombstone existing ID (if any) and mark dirty
+		// Single regular file: tombstone existing ID (if any) and mark dirty only if in scope
 		if id, ok := snap.parsed.lookupFileID(rel); ok {
 			ov.deletedIDs[id] = struct{}{}
 		}
-		ov.dirtyPaths[rel] = struct{}{}
+		if fi.Mode().IsRegular() && walker.IsFileInScope(idx.cfg.Root, rel, walkerConfigFromScope(idx.cfg.Root, idx.cfg.Scope, 1)) {
+			ov.dirtyPaths[rel] = struct{}{}
+		} else {
+			delete(ov.dirtyPaths, rel)
+		}
 	}
 
 	idx.gen++

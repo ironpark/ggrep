@@ -640,6 +640,94 @@ func buildParentScope(startDir string, base *ignore.Scope, cfg Config) (*ignore.
 	return scope, inGit
 }
 
+// IsFileInScope reports whether a relative slash-separated path under root would be
+// visited by WalkFast under cfg's hidden and ignore rules (including ancestor and
+// per-directory ignore files along the path).
+func IsFileInScope(root, relSlash string, cfg Config) bool {
+	if relSlash == "" || relSlash == "." {
+		return false
+	}
+
+	var baseScope *ignore.Scope
+	if !cfg.NoIgnore {
+		var globalRules []ignore.Rule
+		if !cfg.NoIgnoreGlobal && !cfg.NoIgnoreVCS {
+			globalRules = append(globalRules, ignore.LoadGlobalGitignore(cfg.IgnoreFileCaseInsens)...)
+		}
+		if !cfg.NoIgnoreFiles {
+			for _, igPath := range cfg.ExtraIgnoreFiles {
+				if rules, err := ignore.ParseFile(igPath, cfg.IgnoreFileCaseInsens); err == nil {
+					globalRules = append(globalRules, rules...)
+				}
+			}
+		}
+		if len(globalRules) > 0 {
+			baseScope = ignore.NewScope(nil, "", globalRules)
+		}
+	}
+
+	scope, inGit := buildParentScope(root, baseScope, cfg)
+	segs := strings.Split(relSlash, "/")
+	curDir := root
+
+	for i, name := range segs {
+		if name == "" || name == "." {
+			continue
+		}
+		if !cfg.NoIgnore {
+			hasGitDir := false
+			if _, err := os.Stat(filepath.Join(curDir, ".git")); err == nil {
+				hasGitDir = true
+				inGit = true
+			}
+			var localRules []ignore.Rule
+			if hasGitDir && !cfg.NoIgnoreVCS && !cfg.NoIgnoreExclude {
+				if r, err := ignore.ParseFile(filepath.Join(curDir, ".git", "info", "exclude"), cfg.IgnoreFileCaseInsens); err == nil {
+					localRules = append(localRules, r...)
+				}
+			}
+			if !cfg.NoIgnoreVCS && (inGit || cfg.NoRequireGit) {
+				if r, err := ignore.ParseFile(filepath.Join(curDir, ".gitignore"), cfg.IgnoreFileCaseInsens); err == nil {
+					localRules = append(localRules, r...)
+				}
+			}
+			if !cfg.NoIgnoreDot {
+				if r, err := ignore.ParseFile(filepath.Join(curDir, ".ignore"), cfg.IgnoreFileCaseInsens); err == nil {
+					localRules = append(localRules, r...)
+				}
+				if r, err := ignore.ParseFile(filepath.Join(curDir, ".rgignore"), cfg.IgnoreFileCaseInsens); err == nil {
+					localRules = append(localRules, r...)
+				}
+			}
+			if len(localRules) > 0 {
+				scope = ignore.NewScope(scope, curDir, localRules)
+			}
+		}
+
+		isDir := i < len(segs)-1
+		if isDir && name == ".git" && !cfg.IncludeGitDir {
+			return false
+		}
+
+		isHidden := len(name) > 0 && name[0] == '.'
+		ignoreDecision := ignore.NoMatch
+		if !cfg.NoIgnore && scope != nil {
+			ignoreDecision = scope.MatchSplit(curDir, name, isDir)
+			if ignoreDecision == ignore.Ignored {
+				return false
+			}
+		}
+		if isHidden && !cfg.Hidden && ignoreDecision != ignore.Whitelisted {
+			return false
+		}
+
+		if isDir {
+			curDir = filepath.Join(curDir, name)
+		}
+	}
+	return true
+}
+
 func trimDisplayRoot(p string) string {
 	trimmed := strings.TrimRight(p, string(filepath.Separator))
 	if trimmed == "" && strings.HasPrefix(p, string(filepath.Separator)) {
