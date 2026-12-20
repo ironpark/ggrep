@@ -46,7 +46,7 @@ Installiert `gg` standardmäßig nach `~/.local/bin`. Anpassbar über Umgebungsv
 
 ```sh
 # Bestimmte Version festlegen oder Zielverzeichnis ändern
-curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.sh | GG_VERSION=v0.7.0 GG_INSTALL_DIR=/usr/local/bin sh
+curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.sh | GG_VERSION=v0.8.1 GG_INSTALL_DIR=/usr/local/bin sh
 ```
 
 ### Windows (PowerShell — x64 & ARM64)
@@ -58,7 +58,7 @@ irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | 
 Installiert `gg.exe` in `%LOCALAPPDATA%\Programs\gg\bin` und fügt den Pfad dem Benutzer-`PATH` hinzu. Anpassbar über Umgebungsvariablen:
 
 ```powershell
-$env:GG_VERSION = "v0.7.0"; $env:GG_INSTALL_DIR = "$env:USERPROFILE\bin"; irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | iex
+$env:GG_VERSION = "v0.8.1"; $env:GG_INSTALL_DIR = "$env:USERPROFILE\bin"; irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | iex
 ```
 
 <details>
