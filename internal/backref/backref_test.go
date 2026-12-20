@@ -415,6 +415,10 @@ func TestLookaroundAtomicAndNamedBackref(t *testing.T) {
 		// Repeated capture group (Simplify duplicates OpCapture)
 		{`(a|b){2}\1`, "abb", true, "abb"},
 		{`(a|b){2}\1`, "aba", false, ""},
+		// Fixed-length lookbehind with alternation & quantifiers + Unicode fold-width safety (k / U+212A Kelvin)
+		{`(?<=foo|bar)123`, "xxbar123yy", true, "123"},
+		{`(?<=[0-9]{4}-)[a-z]+`, "2026-ggrep", true, "ggrep"},
+		{`(?i)(?<=k)ey`, "\u212aey", true, "ey"},
 	}
 	for _, tc := range cases {
 		re, err := backref.Compile(tc.pat)
@@ -529,4 +533,35 @@ func TestHomunBackrefOracleAndSIMDPrefilterParity(t *testing.T) {
 		t.Classify("has_match", len(wantLines) > 0)
 		t.Classify("no_match", len(wantLines) == 0)
 	}, homun.WithChecks(300), homun.WithPropID("backref_oracle_and_simd_prefilter_parity"))
+}
+
+func BenchmarkLookbehind(b *testing.B) {
+	// 512-byte line with a lookbehind target near the end.
+	buf := append(bytes.Repeat([]byte("alpha beta gamma delta 0123456789 "), 15), []byte("prefix_12345")...)
+	b.Run("FixedLength_O1", func(b *testing.B) {
+		re, err := backref.Compile(`(?<=prefix_)[0-9]+`)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.SetBytes(int64(len(buf)))
+		b.ResetTimer()
+		for b.Loop() {
+			if re.FindIndex(buf) == nil {
+				b.Fatal("expected match")
+			}
+		}
+	})
+	b.Run("VariableLength", func(b *testing.B) {
+		re, err := backref.Compile(`(?<=prefi[a-z]+_)[0-9]+`)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.SetBytes(int64(len(buf)))
+		b.ResetTimer()
+		for b.Loop() {
+			if re.FindIndex(buf) == nil {
+				b.Fatal("expected match")
+			}
+		}
+	})
 }

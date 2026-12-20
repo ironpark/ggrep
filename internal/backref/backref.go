@@ -538,6 +538,7 @@ type compiler struct {
 	sentinelBase rune
 	items        []extItem
 	capMap       []int // maps local syntax.Regexp.Cap (1..MaxCap) -> global capture index
+	fixedByteLen int   // >= 0 if compiled pattern has exact fixed UTF-8 byte length, else -1
 }
 
 func (c *compiler) emit(ins inst) int {
@@ -559,6 +560,11 @@ func (c *compiler) compilePattern(pattern string, flags syntax.Flags) (*syntax.R
 	c.sentinelBase = base
 	c.items = items
 	c.capMap = make([]int, synRE.MaxCap()+1)
+	if n, ok := fixedUTF8ByteLen(synRE, base, len(items)); ok {
+		c.fixedByteLen = n
+	} else {
+		c.fixedByteLen = -1
+	}
 
 	// Build conservative WildcardAST before compiling.
 	wild := c.buildWildcardAST(synRE)
@@ -568,6 +574,92 @@ func (c *compiler) compilePattern(pattern string, flags syntax.Flags) (*syntax.R
 		return nil, err
 	}
 	return wild, nil
+}
+
+// fixedUTF8ByteLen computes the exact UTF-8 byte length matched by re if constant
+// across all possible matches (including Unicode SimpleFold variants), enabling O(1) lookbehind.
+func fixedUTF8ByteLen(re *syntax.Regexp, sentinelBase rune, numItems int) (int, bool) {
+	switch re.Op {
+	case syntax.OpEmptyMatch, syntax.OpBeginLine, syntax.OpEndLine,
+		syntax.OpBeginText, syntax.OpEndText, syntax.OpWordBoundary, syntax.OpNoWordBoundary:
+		return 0, true
+	case syntax.OpLiteral:
+		fold := re.Flags&syntax.FoldCase != 0
+		total := 0
+		for _, r := range re.Rune {
+			if numItems > 0 && r >= sentinelBase && r < sentinelBase+rune(numItems) {
+				return 0, false
+			}
+			w := utf8.RuneLen(r)
+			if w < 0 {
+				return 0, false
+			}
+			if fold {
+				for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+					if utf8.RuneLen(f) != w {
+						return 0, false
+					}
+				}
+			}
+			total += w
+		}
+		return total, true
+	case syntax.OpCharClass:
+		if len(re.Rune) < 2 {
+			return 0, false
+		}
+		w := utf8.RuneLen(re.Rune[0])
+		if w < 0 {
+			return 0, false
+		}
+		for i := 0; i < len(re.Rune); i += 2 {
+			if utf8.RuneLen(re.Rune[i]) != w || utf8.RuneLen(re.Rune[i+1]) != w {
+				return 0, false
+			}
+		}
+		return w, true
+	case syntax.OpCapture:
+		if len(re.Sub) != 1 {
+			return 0, false
+		}
+		return fixedUTF8ByteLen(re.Sub[0], sentinelBase, numItems)
+	case syntax.OpConcat:
+		total := 0
+		for _, s := range re.Sub {
+			n, ok := fixedUTF8ByteLen(s, sentinelBase, numItems)
+			if !ok {
+				return 0, false
+			}
+			total += n
+		}
+		return total, true
+	case syntax.OpAlternate:
+		if len(re.Sub) == 0 {
+			return 0, true
+		}
+		first, ok := fixedUTF8ByteLen(re.Sub[0], sentinelBase, numItems)
+		if !ok {
+			return 0, false
+		}
+		for _, s := range re.Sub[1:] {
+			n, ok := fixedUTF8ByteLen(s, sentinelBase, numItems)
+			if !ok || n != first {
+				return 0, false
+			}
+		}
+		return first, true
+	case syntax.OpRepeat:
+		if re.Min != re.Max || len(re.Sub) != 1 {
+			return 0, false
+		}
+		n, ok := fixedUTF8ByteLen(re.Sub[0], sentinelBase, numItems)
+		if !ok {
+			return 0, false
+		}
+		return re.Min * n, true
+	default:
+		return 0, false
+	}
 }
 
 func (c *compiler) buildWildcardAST(re *syntax.Regexp) *syntax.Regexp {
@@ -813,9 +905,9 @@ func (c *compiler) compileExtItem(it extItem, nodeFlags syntax.Flags) error {
 		case extNegLookahead:
 			c.emit(inst{op: opLookahead, fold: true, sub: subC.prog})
 		case extPosLookbehind:
-			c.emit(inst{op: opLookbehind, fold: false, sub: subC.prog})
+			c.emit(inst{op: opLookbehind, arg: subC.fixedByteLen, fold: false, sub: subC.prog})
 		case extNegLookbehind:
-			c.emit(inst{op: opLookbehind, fold: true, sub: subC.prog})
+			c.emit(inst{op: opLookbehind, arg: subC.fixedByteLen, fold: true, sub: subC.prog})
 		case extAtomic:
 			c.emit(inst{op: opAtomic, sub: subC.prog})
 		}
@@ -1060,19 +1152,29 @@ func runProg(b []byte, startPos int, prog []inst, requireEnd int, st *vmState, s
 			savedCap := len(st.capUndo)
 			savedLp := len(st.lpUndo)
 			matched := false
-			for scan := pos; ; {
-				subCap := len(st.capUndo)
-				subLp := len(st.lpUndo)
-				if ok, _ := runProg(b, scan, ins.sub, pos, st, steps, maxSteps); ok {
-					matched = true
-					break
+			if ins.arg >= 0 {
+				// O(1) fixed-byte-length lookbehind fast path
+				start := pos - ins.arg
+				if start >= 0 {
+					if ok, _ := runProg(b, start, ins.sub, pos, st, steps, maxSteps); ok {
+						matched = true
+					}
 				}
-				st.unwind(subCap, subLp)
-				if scan == 0 || *steps > maxSteps {
-					break
+			} else {
+				for scan := pos; ; {
+					subCap := len(st.capUndo)
+					subLp := len(st.lpUndo)
+					if ok, _ := runProg(b, scan, ins.sub, pos, st, steps, maxSteps); ok {
+						matched = true
+						break
+					}
+					st.unwind(subCap, subLp)
+					if scan == 0 || *steps > maxSteps {
+						break
+					}
+					_, w := utf8.DecodeLastRune(b[:scan])
+					scan -= w
 				}
-				_, w := utf8.DecodeLastRune(b[:scan])
-				scan -= w
 			}
 			if ins.fold { // negative lookbehind (?<!...)
 				st.unwind(savedCap, savedLp)

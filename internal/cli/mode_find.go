@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -38,6 +39,8 @@ type findGlobalOpts struct {
 	DayStart    bool // -daystart
 	RegexType   string
 	HasAction   bool
+	HasQuit     bool
+	HasSeqExec  bool
 	ShowHelp    bool
 	ShowVer     bool
 }
@@ -50,6 +53,7 @@ type findEntry struct {
 	mode    fs.FileMode
 	fi      os.FileInfo
 	loaded  bool
+	hasType bool
 	isDir   bool
 	isLink  bool
 	errStat error
@@ -67,6 +71,7 @@ func (e *findEntry) ensureInfo(follow bool) (os.FileInfo, error) {
 	}
 	if e.fi != nil {
 		e.mode = e.fi.Mode()
+		e.hasType = true
 		e.isDir = e.fi.IsDir()
 		e.isLink = e.mode&fs.ModeSymlink != 0
 	}
@@ -397,7 +402,7 @@ func (p *findParser) parsePrimary() (findExpr, error) {
 		}
 		return &findFuncExpr{fn: func(e *findEntry, st *findEvalState) bool {
 			m := e.mode
-			if m == 0 && !e.loaded {
+			if !e.hasType && !e.loaded {
 				if fi, err := e.ensureInfo(st.follow); err == nil && fi != nil {
 					m = fi.Mode()
 				}
@@ -716,6 +721,7 @@ func (p *findParser) parsePrimary() (findExpr, error) {
 		}}, nil
 	case "-quit":
 		p.opts.HasAction = true
+		p.opts.HasQuit = true
 		return &findFuncExpr{fn: func(_ *findEntry, st *findEvalState) bool {
 			st.quit = true
 			return true
@@ -748,6 +754,9 @@ func (p *findParser) parsePrimary() (findExpr, error) {
 		}
 		cmdName := cmdArgs[0]
 		tmpl := cmdArgs[1:]
+		if !batch {
+			p.opts.HasSeqExec = true
+		}
 		if batch {
 			if isDirExec {
 				eb := &findExecDirBatch{cmd: cmdName, args: tmpl}
@@ -869,27 +878,125 @@ parsePaths:
 		expr = &findAndExpr{left: expr, right: printAction}
 	}
 
+	canParallel := !opts.DepthFirst && !opts.HasQuit && !opts.HasSeqExec && opts.SymlinkMode != findSymlinkAll
+
 	bw := bufio.NewWriterSize(stdout, 64*1024)
 	var outMu sync.Mutex
+	var errMu sync.Mutex
+	var hadErrAtomic atomic.Bool
 	refNow := time.Now()
 	if opts.DayStart {
 		y, mo, d := refNow.Date()
 		refNow = time.Date(y, mo, d, 0, 0, 0, 0, refNow.Location()).Add(24 * time.Hour)
 	}
-	st := &findEvalState{
+
+	if canParallel {
+		runFindParallel(&opts, expr, refNow, bw, &outMu, stderr, &errMu, &hadErrAtomic, batchExecs)
+	} else {
+		st := &findEvalState{
+			now:       refNow,
+			follow:    opts.SymlinkMode == findSymlinkAll,
+			stdout:    bw,
+			outMu:     &outMu,
+			stderr:    stderr,
+			batchExec: batchExecs,
+		}
+
+		for _, root := range opts.Paths {
+			if st.quit {
+				break
+			}
+			followRoot := opts.SymlinkMode == findSymlinkAll || opts.SymlinkMode == findSymlinkCmd
+			var fi os.FileInfo
+			var err error
+			if followRoot {
+				fi, err = os.Stat(root)
+			} else {
+				fi, err = os.Lstat(root)
+			}
+			if err != nil {
+				fmt.Fprintf(stderr, "gg --find: %s: %v\n", root, err)
+				st.hadError = true
+				continue
+			}
+			rootDev, hasRootDev := walker.DeviceID(root, fi)
+			visited := make(map[string]struct{})
+			if opts.SymlinkMode == findSymlinkAll {
+				if real, rerr := filepath.EvalSymlinks(root); rerr == nil {
+					visited[real] = struct{}{}
+				}
+			}
+			walkFindNode(root, root, filepath.Base(root), 0, fi, &opts, expr, st, rootDev, hasRootDev, visited)
+		}
+		if st.hadError {
+			hadErrAtomic.Store(true)
+		}
+	}
+
+	_ = bw.Flush()
+
+	for _, be := range batchExecs {
+		if !be.flush(stdout, stderr) {
+			hadErrAtomic.Store(true)
+		}
+	}
+	for _, eb := range execDirBatches {
+		if !eb.flush(stdout, stderr) {
+			hadErrAtomic.Store(true)
+		}
+	}
+
+	if hadErrAtomic.Load() {
+		return 1
+	}
+	return 0
+}
+
+// runFindParallel traverses starting roots using a multi-worker pool with lazy Lstat
+// (zero stat syscalls when predicates only inspect name/path/type!).
+func runFindParallel(
+	opts *findGlobalOpts,
+	expr findExpr,
+	refNow time.Time,
+	bw *bufio.Writer,
+	outMu *sync.Mutex,
+	stderr io.Writer,
+	errMu *sync.Mutex,
+	hadErr *atomic.Bool,
+	batchExecs []*findBatchExec,
+) {
+	type findDirJob struct {
+		root       string
+		dirPath    string
+		depth      int
+		rootDev    uint64
+		hasRootDev bool
+	}
+
+	var jobMu sync.Mutex
+	var queue []findDirJob
+	cond := sync.NewCond(&jobMu)
+	var pending atomic.Int64
+
+	enqueue := func(j findDirJob) {
+		pending.Add(1)
+		jobMu.Lock()
+		queue = append(queue, j)
+		jobMu.Unlock()
+		cond.Signal()
+	}
+
+	// Evaluate root entries at depth 0 first and enqueue root directories.
+	rootState := &findEvalState{
 		now:       refNow,
-		follow:    opts.SymlinkMode == findSymlinkAll,
+		follow:    false,
 		stdout:    bw,
-		outMu:     &outMu,
+		outMu:     outMu,
 		stderr:    stderr,
 		batchExec: batchExecs,
 	}
-
 	for _, root := range opts.Paths {
-		if st.quit {
-			break
-		}
-		followRoot := opts.SymlinkMode == findSymlinkAll || opts.SymlinkMode == findSymlinkCmd
+		followRoot := opts.SymlinkMode == findSymlinkCmd
 		var fi os.FileInfo
 		var err error
 		if followRoot {
@@ -898,37 +1005,183 @@ parsePaths:
 			fi, err = os.Lstat(root)
 		}
 		if err != nil {
+			errMu.Lock()
 			fmt.Fprintf(stderr, "gg --find: %s: %v\n", root, err)
-			st.hadError = true
+			errMu.Unlock()
+			hadErr.Store(true)
 			continue
 		}
-		rootDev, hasRootDev := walker.DeviceID(root, fi)
-		visited := make(map[string]struct{})
-		if opts.SymlinkMode == findSymlinkAll {
-			if real, rerr := filepath.EvalSymlinks(root); rerr == nil {
-				visited[real] = struct{}{}
+		ent := findEntry{
+			root:   root,
+			path:   root,
+			name:   filepath.Base(root),
+			depth:  0,
+			mode:   fi.Mode(),
+			fi:     fi,
+			loaded: true,
+			isDir:  fi.IsDir(),
+			isLink: fi.Mode()&fs.ModeSymlink != 0,
+		}
+		pruned := false
+		if opts.MinDepth <= 0 {
+			rootState.pruned = false
+			_ = expr.eval(&ent, rootState)
+			pruned = rootState.pruned
+		}
+		if ent.isDir && !pruned && (opts.MaxDepth < 0 || opts.MaxDepth > 0) {
+			rootDev, hasRootDev := walker.DeviceID(root, fi)
+			enqueue(findDirJob{
+				root:       root,
+				dirPath:    root,
+				depth:      0,
+				rootDev:    rootDev,
+				hasRootDev: hasRootDev,
+			})
+		}
+	}
+	if rootState.hadError {
+		hadErr.Store(true)
+	}
+	if pending.Load() == 0 {
+		return
+	}
+
+	threads := runtime.GOMAXPROCS(0)
+	var wg sync.WaitGroup
+	for range threads {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// Per-worker buffered writer flushed to shared bw per directory.
+			var localOut strings.Builder
+			var localMu sync.Mutex
+			localBW := bufio.NewWriterSize(&localOut, 16*1024)
+			st := &findEvalState{
+				now:       refNow,
+				follow:    false,
+				stdout:    localBW,
+				outMu:     &localMu,
+				stderr:    stderr,
+				batchExec: batchExecs,
 			}
-		}
-		walkFindNode(root, root, filepath.Base(root), 0, fi, &opts, expr, st, rootDev, hasRootDev, visited)
-	}
 
-	_ = bw.Flush()
+			for {
+				jobMu.Lock()
+				for len(queue) == 0 && pending.Load() > 0 {
+					cond.Wait()
+				}
+				if len(queue) == 0 && pending.Load() == 0 {
+					jobMu.Unlock()
+					return
+				}
+				job := queue[len(queue)-1]
+				queue = queue[:len(queue)-1]
+				jobMu.Unlock()
 
-	for _, be := range batchExecs {
-		if !be.flush(stdout, stderr) {
-			st.hadError = true
-		}
-	}
-	for _, eb := range execDirBatches {
-		if !eb.flush(stdout, stderr) {
-			st.hadError = true
-		}
-	}
+				processJob := func() {
+					defer func() {
+						if pending.Add(-1) == 0 {
+							cond.Broadcast()
+						}
+					}()
+					entries, err := os.ReadDir(job.dirPath)
+					if err != nil {
+						errMu.Lock()
+						fmt.Fprintf(stderr, "gg --find: %s: %v\n", job.dirPath, err)
+						errMu.Unlock()
+						hadErr.Store(true)
+						return
+					}
 
-	if st.hadError {
-		return 1
+					childDepth := job.depth + 1
+					hasSep := strings.HasSuffix(job.dirPath, string(filepath.Separator)) || strings.HasSuffix(job.dirPath, "/")
+					prefix := job.dirPath
+					if !hasSep {
+						prefix += string(filepath.Separator)
+					}
+
+					for _, de := range entries {
+						cname := de.Name()
+						childPath := prefix + cname
+						dt := de.Type()
+
+						var ent findEntry
+						if opts.XDev && job.hasRootDev {
+							cfi, serr := de.Info()
+							if serr != nil {
+								errMu.Lock()
+								fmt.Fprintf(stderr, "gg --find: %s: %v\n", childPath, serr)
+								errMu.Unlock()
+								hadErr.Store(true)
+								continue
+							}
+							if dev, ok := walker.DeviceID(childPath, cfi); ok && dev != job.rootDev {
+								continue
+							}
+							ent = findEntry{
+								root:    job.root,
+								path:    childPath,
+								name:    cname,
+								depth:   childDepth,
+								mode:    cfi.Mode(),
+								fi:      cfi,
+								loaded:  true,
+								hasType: true,
+								isDir:   cfi.IsDir(),
+								isLink:  cfi.Mode()&fs.ModeSymlink != 0,
+							}
+						} else {
+							// Zero-stat fast path: os.ReadDir guarantees de.Type() is resolved
+							// (falling back to lstat only for DT_UNKNOWN on older filesystems).
+							// Predicates that need size/mtime/perm/uid lazily call ensureInfo().
+							ent = findEntry{
+								root:    job.root,
+								path:    childPath,
+								name:    cname,
+								depth:   childDepth,
+								mode:    dt,
+								loaded:  false,
+								hasType: true,
+								isDir:   de.IsDir(),
+								isLink:  dt&fs.ModeSymlink != 0,
+							}
+						}
+
+						pruned := false
+						if childDepth >= opts.MinDepth {
+							st.pruned = false
+							_ = expr.eval(&ent, st)
+							pruned = st.pruned
+						}
+
+						if ent.isDir && !pruned && (opts.MaxDepth < 0 || childDepth < opts.MaxDepth) {
+							enqueue(findDirJob{
+								root:       job.root,
+								dirPath:    childPath,
+								depth:      childDepth,
+								rootDev:    job.rootDev,
+								hasRootDev: job.hasRootDev,
+							})
+						}
+					}
+
+					_ = localBW.Flush()
+					if localOut.Len() > 0 {
+						outMu.Lock()
+						_, _ = bw.WriteString(localOut.String())
+						outMu.Unlock()
+						localOut.Reset()
+					}
+					if st.hadError {
+						hadErr.Store(true)
+						st.hadError = false
+					}
+				}
+				processJob()
+			}
+		}()
 	}
-	return 0
+	wg.Wait()
 }
 
 func walkFindNode(
