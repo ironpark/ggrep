@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="562" viewBox="0 0 880 562" role="img" aria-labelledby="title desc">
+  <title id="title">From trigram to file path</title>
+  <desc id="desc">The folded key owl leads through sections 4, 5 and 6 to file ID 8. Sections 0 and 1 resolve its path to CREDITS. The right column shows absolute file offsets.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif }
+    .title { font-size: 24px; font-weight: 700; letter-spacing: -0.4px }
+    .label { font-size: 13px; font-weight: 700; letter-spacing: 1.3px }
+    .body { font-size: 16px }
+    .strong { font-size: 16px; font-weight: 600 }
+    .number, .key, .byte { font-family: "SFMono-Regular", Menlo, Consolas, monospace; font-size: 16px }
+    .key { font-weight: 600 }
+    .byte { font-size: 15px }
+  </style>
+  <rect x="1" y="1" width="878" height="560" rx="12" fill="#ffffff" stroke="#dae3ec"/>
+  <text x="32" y="46" class="title" fill="#12243b" text-anchor="start">From trigram to file path</text>
+  <text x="848" y="45" class="number" fill="#50637a" text-anchor="end">v3  /  Linux tree</text>
+  <path d="M32 67H848" fill="none" stroke="#dae3ec" stroke-width="1"/>
+  <text x="32" y="100" class="label" fill="#50637a" text-anchor="start">SECTION</text>
+  <text x="252" y="100" class="label" fill="#50637a" text-anchor="start">LOOKUP</text>
+  <text x="846" y="100" class="label" fill="#50637a" text-anchor="end">FILE OFFSET (B)</text>
+  <!-- PrefixJump -->
+  <path d="M49 161v37m-4-5 4 5 4-5" fill="none" stroke="#96abc1" stroke-width="1.5"/>
+  <path d="M82 181H848" fill="none" stroke="#e7edf4" stroke-width="1"/>
+  <circle cx="49" cy="145" r="15" fill="#225bc4"/>
+  <text x="49" y="150" class="byte" fill="#ffffff" text-anchor="middle">4</text>
+  <text x="82" y="150" class="key" fill="#225bc4" text-anchor="start">PrefixJump</text>
+  <text x="252" y="142" class="strong" fill="#12243b" text-anchor="start">Prefix “ow”</text>
+  <text x="252" y="165" class="body" fill="#50637a" text-anchor="start">75 directory entries share this prefix.</text>
+  <text x="846" y="150" class="number" fill="#12243b" text-anchor="end">7,918,260</text>
+  <!-- TrigramDir -->
+  <path d="M49 233v37m-4-5 4 5 4-5" fill="none" stroke="#96abc1" stroke-width="1.5"/>
+  <path d="M82 253H848" fill="none" stroke="#e7edf4" stroke-width="1"/>
+  <circle cx="49" cy="217" r="15" fill="#225bc4"/>
+  <text x="49" y="222" class="byte" fill="#ffffff" text-anchor="middle">5</text>
+  <text x="82" y="222" class="key" fill="#225bc4" text-anchor="start">TrigramDir</text>
+  <text x="252" y="214" class="strong" fill="#12243b" text-anchor="start">Key “owl”</text>
+  <text x="252" y="237" class="body" fill="#50637a" text-anchor="start">Entry 156,313 points to a list of 2,155 IDs.</text>
+  <text x="846" y="222" class="number" fill="#12243b" text-anchor="end">11,817,784</text>
+  <!-- PostingBlob -->
+  <path d="M49 305v37m-4-5 4 5 4-5" fill="none" stroke="#96abc1" stroke-width="1.5"/>
+  <path d="M82 325H848" fill="none" stroke="#e7edf4" stroke-width="1"/>
+  <circle cx="49" cy="289" r="15" fill="#225bc4"/>
+  <text x="49" y="294" class="byte" fill="#ffffff" text-anchor="middle">6</text>
+  <text x="82" y="294" class="key" fill="#225bc4" text-anchor="start">PostingBlob</text>
+  <text x="252" y="286" class="strong" fill="#12243b" text-anchor="start">First varint  ·  0x08</text>
+  <text x="252" y="309" class="body" fill="#50637a" text-anchor="start">The first value gives file ID 8.</text>
+  <text x="846" y="294" class="number" fill="#12243b" text-anchor="end">79,447,940</text>
+  <!-- FileTable -->
+  <path d="M49 377v37m-4-5 4 5 4-5" fill="none" stroke="#96abc1" stroke-width="1.5"/>
+  <path d="M82 397H848" fill="none" stroke="#e7edf4" stroke-width="1"/>
+  <circle cx="49" cy="361" r="15" fill="#304966"/>
+  <text x="49" y="366" class="byte" fill="#ffffff" text-anchor="middle">0</text>
+  <text x="82" y="366" class="key" fill="#304966" text-anchor="start">FileTable</text>
+  <text x="252" y="358" class="strong" fill="#12243b" text-anchor="start">Record 8  ·  56 bytes per record</text>
+  <text x="252" y="381" class="body" fill="#50637a" text-anchor="start">The path starts at byte 99 of PathBlob.</text>
+  <text x="846" y="366" class="number" fill="#12243b" text-anchor="end">832</text>
+  <!-- PathBlob -->
+  <circle cx="49" cy="433" r="15" fill="#304966"/>
+  <text x="49" y="438" class="byte" fill="#ffffff" text-anchor="middle">1</text>
+  <text x="82" y="438" class="key" fill="#304966" text-anchor="start">PathBlob</text>
+  <text x="252" y="430" class="strong" fill="#12243b" text-anchor="start">Path bytes  ·  [99, 106)</text>
+  <text x="252" y="453" class="body" fill="#50637a" text-anchor="start">Read seven bytes at the stored offset.</text>
+  <text x="846" y="438" class="number" fill="#12243b" text-anchor="end">4,447,387</text>
+  <!-- ASCII bytes at the resolved path offset. -->
+  <rect x="32" y="479" width="816" height="60" rx="6" fill="#ebf8f5" stroke="none"/>
+  <text x="52" y="515" class="label" fill="#08766f" text-anchor="start">PATH BYTES</text>
+  <text x="225" y="515" class="key" fill="#12243b" text-anchor="start">43 52 45 44 49 54 53</text>
+  <path d="M486 509h40m-7-6 7 6-7 6" fill="none" stroke="#08766f" stroke-width="1.7"/>
+  <text x="552" y="515" class="key" fill="#08766f" text-anchor="start">CREDITS</text>
+  <text x="825" y="515" class="body" fill="#08766f" text-anchor="end">7 bytes</text>
+</svg>

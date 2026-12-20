@@ -22,7 +22,7 @@
 - **영속 `mmap` 트라이그램 인덱스**: CLI에서 기본 활성화(`--no-cache` / `GGREP_CACHE=0`으로 비활성화)되며 `ggrep.OpenIndex` Go API와 함께 증분 `RefreshStrict` / `RefreshManual` (`Invalidate`) 모드로 반복 검색 및 AI 에이전트 코드베이스 탐색을 가속합니다.
 - **Go 라이브러리, `io/fs.FS` & 표준 `regexp` 드롭인**: 임포트 가능한 `package ggrep`(`Engine`, `SearchFS`, `OpenIndex`)과 Go 표준 `regexp` 패키지를 1줄 교체로 대체하는 `github.com/ironpark/ggrep/regexp`를 제공합니다.
 
-엔진 아키텍처는 [docs/architecture.md](architecture.md), `mmap` 트라이그램 인덱스 설계는 [docs/trigram-index-design.md](trigram-index-design.md), 전체 벤치마크 결과는 [docs/benchmarks.md](benchmarks.md)를 참고하세요.
+[엔진 아키텍처](architecture.md) · [캐시 사용법과 무효화](cache.md) · [v3 인덱스 설계와 알고리즘](trigram-index-design.md) · [벤치마크](benchmarks.md)
 
 ## 설치
 
@@ -222,7 +222,7 @@ matches, err = eng.Search(ctx)
 ### 영속 `mmap` 트라이그램 인덱스 (반복 검색 / AI 에이전트용)
 
 ```go
-// 저장소 외부 캐시(UserCacheDir/ggrep/v1)에 mmap 트라이그램 인덱스 열기/생성
+// 설정된 캐시 디렉터리에서 v3 인덱스 열기 또는 생성
 idx, err := ggrep.OpenIndex(ctx, repoRoot,
 	ggrep.WithRefreshMode(ggrep.RefreshStrict), // 또는 RefreshManual + idx.Invalidate(paths...)
 )
@@ -272,7 +272,7 @@ gg -g "*.rs" -g "!**/target/**" "fn main"
 # 영속 mmap 트라이그램 인덱스 (기본 활성화, macOS·Linux는 ~/.cache/ggrep/v1 저장, 저장소 오염 없음)
 gg "PM_RESUME" ./linux
 gg --cache-rebuild "PM_RESUME" ./linux
-gg --cache-clear
+# gg --cache-clear   # 캐시 디렉터리에 있는 모든 검색 루트의 캐시 삭제
 gg --no-cache "init_task_struct" ./linux   # 또는 GGREP_CACHE=0
 
 # 전후 문맥, 매치 개수, JSON Lines, 치환, 전략 디버그
@@ -287,25 +287,27 @@ gg --debug "func [A-Za-z_]+\("
 `gg`는 동일한 SIMD/DFA 엔진과 병렬 워커를 공유하는 호환 모드를 내장하고 있습니다. 선두 모드 플래그로 직접 호출하거나 `grep`/`egrep`/`fgrep`, `find`, `fd`로 심링크하면 `argv[0]`에 따라 자동 실행됩니다:
 
 ```bash
-# POSIX/GNU grep 모드 (기본 stdin, .gitignore 미적용 -r 재귀, BRE->ERE, --cache / GGREP_CACHE=1)
+# POSIX/GNU grep 모드 (기본 stdin, .gitignore 미적용 -r 재귀, BRE->ERE)
 gg --grep -rn --include="*.go" --exclude-dir=vendor "func " ./src
-gg --grep --cache -rni "PM_RESUME" ./linux
+gg --grep -rni "PM_RESUME" ./linux
 echo "foo+bar" | gg --grep "foo+bar"
 
-# POSIX/GNU find 모드 (표현식, -name/-type/-maxdepth/-size/-mtime/-prune/-exec/-delete, --cache / GGREP_CACHE=1)
+# POSIX/GNU find 모드 (표현식, -name/-type/-maxdepth/-size/-mtime/-prune/-exec/-delete)
 gg --find . \( -name .git -o -name vendor \) -prune -o -type f -name "*.go" -print
-gg --find --cache ./linux -name "*.c" -type f
+gg --find ./linux -name "*.c" -type f
 gg --find ./src -type f -size +10k -exec wc -l {} +
 
-# 모던 fd 모드 (스마트 케이스 정규식, .gitignore 준수, 숨김 제외, -x/-X 플레이스홀더, --cache / GGREP_CACHE=1)
+# 모던 fd 모드 (스마트 케이스 정규식, .gitignore 준수, 숨김 제외, -x/-X 플레이스홀더)
 gg --fd "handler" -e go -t f -d 3
-gg --fd --cache -e c -t f . ./linux
+gg --fd -e c -t f . ./linux
 gg --fd -e md "" . -x echo "{/.}" "{/}"
 ```
 
 ### 설정 파일
 
-`gg`는 macOS·Linux의 `~/.config/ggrep/config`(`$XDG_CONFIG_HOME/ggrep/config` 설정 시 해당 경로) 또는 Windows의 `%APPDATA%\ggrep\config`에서 선택적 INI/TOML-lite 설정 파일을 읽습니다(`GGREP_CONFIG_PATH`로 경로 변경 가능). 우선순위는 `CLI 플래그 > 환경변수 > 설정 파일 > 기본값`이며, `--no-config`는 이 파일과 `RIPGREP_CONFIG_PATH`를 모두 무시합니다:
+`gg`는 macOS·Linux의 `~/.config/ggrep/config`(`$XDG_CONFIG_HOME/ggrep/config` 설정 시 해당 경로) 또는 Windows의 `%APPDATA%\ggrep\config`에서 선택적 INI/TOML-lite 설정 파일을 읽습니다(`GGREP_CONFIG_PATH`로 경로 변경 가능). 우선순위는 `CLI 플래그 > 환경변수 > 설정 파일 > 기본값`입니다.
+
+ripgrep 모드에서 `--no-config`는 `[rg]`, `RIPGREP_CONFIG_PATH`, `[cache].enabled`를 건너뜁니다. 인덱스는 `dir`과 `max_size`를 계속 읽을 수 있습니다. 캐시를 끄려면 `--no-cache`를 사용하세요.
 
 ```ini
 [cache]

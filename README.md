@@ -22,7 +22,7 @@
 - **Persistent `mmap` Trigram Index**: Enabled by default in the CLI (opt out via `--no-cache` / `GGREP_CACHE=0`) and available via `ggrep.OpenIndex` Go API with incremental `RefreshStrict` / `RefreshManual` (`Invalidate`) for fast repeated & AI-agent codebase searches.
 - **Go Library, `io/fs.FS` & Stdlib `regexp` Drop-In**: Importable `package ggrep` (`Engine`, `SearchFS`, `OpenIndex`) plus `github.com/ironpark/ggrep/regexp` as a 1-line drop-in replacement for Go's standard `regexp` package.
 
-See [docs/architecture.md](docs/architecture.md) for engine architecture, [docs/trigram-index-design.md](docs/trigram-index-design.md) for the `mmap` trigram index design, and [docs/benchmarks.md](docs/benchmarks.md) for full benchmark results.
+[Architecture](docs/architecture.md) · [Cache guide](docs/cache.md) · [Index v3 algorithms](docs/trigram-index-design.md) · [Benchmarks](docs/benchmarks.md)
 
 ## Install
 
@@ -222,7 +222,7 @@ matches, err = eng.Search(ctx)
 ### Persistent `mmap` Trigram Index (For Repeated / AI Agent Searches)
 
 ```go
-// Open or build a repo-external mmap trigram index (stored in UserCacheDir/ggrep/v1)
+// Open or build the v3 index in the configured cache directory
 idx, err := ggrep.OpenIndex(ctx, repoRoot,
 	ggrep.WithRefreshMode(ggrep.RefreshStrict), // or RefreshManual + idx.Invalidate(paths...)
 )
@@ -272,7 +272,7 @@ gg -g "*.rs" -g "!**/target/**" "fn main"
 # Persistent mmap trigram index (enabled by default; ~/.cache/ggrep/v1 on macOS/Linux, zero repo pollution)
 gg "PM_RESUME" ./linux
 gg --cache-rebuild "PM_RESUME" ./linux
-gg --cache-clear
+# gg --cache-clear   # Clear all roots in the cache directory
 gg --no-cache "init_task_struct" ./linux   # or GGREP_CACHE=0
 
 # Context, counts, JSON Lines, replacement, debug strategy
@@ -287,25 +287,27 @@ gg --debug "func [A-Za-z_]+\("
 `gg` also ships built-in compatibility modes sharing the same SIMD/DFA engine and parallel walker — usable via a leading mode flag or automatically via `argv[0]` when symlinked as `grep`/`egrep`/`fgrep`, `find`, or `fd`:
 
 ```bash
-# POSIX/GNU grep mode (stdin default, -r recursive without .gitignore, BRE->ERE, --cache / GGREP_CACHE=1)
+# POSIX/GNU grep mode (stdin default, -r recursive without .gitignore, BRE->ERE)
 gg --grep -rn --include="*.go" --exclude-dir=vendor "func " ./src
-gg --grep --cache -rni "PM_RESUME" ./linux
+gg --grep -rni "PM_RESUME" ./linux
 echo "foo+bar" | gg --grep "foo+bar"
 
-# POSIX/GNU find mode (expressions, -name/-type/-maxdepth/-size/-mtime/-prune/-exec/-delete, --cache / GGREP_CACHE=1)
+# POSIX/GNU find mode (expressions, -name/-type/-maxdepth/-size/-mtime/-prune/-exec/-delete)
 gg --find . \( -name .git -o -name vendor \) -prune -o -type f -name "*.go" -print
-gg --find --cache ./linux -name "*.c" -type f
+gg --find ./linux -name "*.c" -type f
 gg --find ./src -type f -size +10k -exec wc -l {} +
 
-# Modern fd mode (smart-case regex, respects .gitignore, skips hidden, -x/-X placeholders, --cache / GGREP_CACHE=1)
+# Modern fd mode (smart-case regex, respects .gitignore, skips hidden, -x/-X placeholders)
 gg --fd "handler" -e go -t f -d 3
-gg --fd --cache -e c -t f . ./linux
+gg --fd -e c -t f . ./linux
 gg --fd -e md "" . -x echo "{/.}" "{/}"
 ```
 
 ### Configuration File
 
-`gg` reads an optional zero-dependency INI/TOML-lite config file from `~/.config/ggrep/config` on macOS/Linux (`$XDG_CONFIG_HOME/ggrep/config` if set) or `%APPDATA%\ggrep\config` on Windows (override with `GGREP_CONFIG_PATH`). Precedence: `CLI flags > env vars > config file > defaults`. `--no-config` ignores both this file and `RIPGREP_CONFIG_PATH`:
+`gg` reads an optional zero-dependency INI/TOML-lite config file from `~/.config/ggrep/config` on macOS/Linux (`$XDG_CONFIG_HOME/ggrep/config` if set) or `%APPDATA%\ggrep\config` on Windows (override with `GGREP_CONFIG_PATH`). Precedence: `CLI flags > env vars > config file > defaults`.
+
+In ripgrep mode, `--no-config` skips `[rg]`, `RIPGREP_CONFIG_PATH` and `[cache].enabled`. The index can still read `dir` and `max_size`. Use `--no-cache` to disable caching.
 
 ```ini
 [cache]

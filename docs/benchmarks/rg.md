@@ -1,8 +1,10 @@
 # Benchmarks: `gg` vs `ripgrep 16.0.0` (`rg`)
 
-Complete corpus benchmark results comparing `gg` (`ggrep`) against `ripgrep 16.0.0` on macOS (ARM64 NEON) and Windows (AMD64 AVX-512 / AVX2), including opt-in persistent `mmap` trigram index (`--cache`).
+Complete corpus benchmark results comparing `gg` (`ggrep`) against `ripgrep 16.0.0` on macOS (ARM64 NEON) and Windows (AMD64 AVX-512 / AVX2), including historical v2 index measurements.
 
 ← Back to [Benchmarks Index](../benchmarks.md)
+
+**Current behavior.** Eligible directory searches now use [index v3](../trigram-index-design.md) by default. See the [v3 measurements](../cache.md#benchmarks) for build time, candidate counts and paired CLI runs. The Linux-tree tables and chart below preserve the original v2 comparison. Their plain `ggrep` columns correspond to `--no-cache` today. Single-file searches bypass the index.
 
 ## Machine & Environment
 
@@ -59,11 +61,11 @@ Every single CLI benchmark on both platforms produced **100% identical line coun
 
 On a single core (`ggrep -j1`), `ggrep` matches or beats `rg 16.0.0` across all 21 English and Russian benchmarks — ~3.5× faster on English literal-free `no_literal` (lazy DFA with shift-DFA hot-state accelerator), ~2.2× on Russian `no_literal` (table DFA), and ~4.4× faster on Cyrillic case-insensitive alternation (`ru_alternate_casei`, fold-aware Teddy).
 
-### 1.3 Linux Kernel Tree — `BurntSushi/linux` (79,353 files, ~1.2 GB text)
+### 1.3 Linux Kernel Tree (historical v2) — `BurntSushi/linux` (79,353 files, ~1.2 GB text)
 
 Both tools run across multiple cores here (one file per thread) and are bound by macOS VFS `open()`/`read()`/`close()` syscalls. Without cache, `ggrep` beats `rg 16.0.0` across all 11 benchmarks while matching all 79,353 files (`--files`) and every match count identically.
 
-With opt-in `--cache` (repo-external `mmap` trigram + 4-gram Bloom index `v2` in `UserCacheDir/ggrep/v1`), cold-process CLI runs in `RefreshStrict` mode (including full 79,353-file `lstat` staleness verification) beat `rg 16.0.0` on all 11 benchmarks and run **4.2×–7.3× faster** on queries containing ≥ 3-byte literals.
+In the original v2 runs, `--cache` included strict metadata checks in each new process. Queries with selective literals ran **4.2×–7.3×** faster than `rg 16.0.0`.
 
 | Index Metric (`BurntSushi/linux`, `v2`) | Measured |
 |---|---|
@@ -124,7 +126,7 @@ Measured on Windows 11 Pro (`10.0.26300`, NTFS), Go `1.27.1 windows/amd64` (`GOE
 | `subtitles_ru_alternate_casei` | `-ni` 5 Cyrillic names | 735 | 1.534s | 0.755s | **0.311s** | **4.9×** |
 | `subtitles_ru_no_literal` | `\w{5}\s+...` (7×, Unicode) | 41 | 2.615s | 2.182s | **0.381s** | **6.9×** |
 
-### 2.3 Linux Kernel Tree — `BurntSushi/linux` (79,350 files on NTFS)
+### 2.3 Linux Kernel Tree (historical v2) — `BurntSushi/linux` (79,350 files on NTFS)
 
 > Extracted via `git archive` skipping the 3 Windows reserved device names (`aux.c`/`aux.h`) and symlinks; `rg --files` and `gg --files` both report **79,350** files identically.
 
@@ -158,7 +160,8 @@ With batched per-directory `ReadDir` `RefreshStrict` (**58.9 ms** for 79,350 fil
 
 ```bash
 make benchsuite-download
-make benchsuite-linux
+GGREP_CACHE=0 make benchsuite-linux
+GGREP_CACHE=1 make benchsuite-linux
 make benchsuite-subtitles
 make benchsuite-all
 ```

@@ -1,15 +1,17 @@
 # Benchmarks: `gg --fd` vs `fd 10.5.2`
 
-Comparison of `gg --fd` (uncached work-stealing walker + opt-in `--cache` / `GGREP_CACHE=1` shared `mmap` index `v3`) against `fd 10.5.2` (Homebrew) across **15 workloads** and **4 concurrency levels** on the Linux kernel source tree (`BurntSushi/linux`, 79,353 files, 5,130 directories, 56 symlinks).
+Comparison of `gg --fd` (uncached work-stealing walker + a shared `mmap` index `v3`) against `fd 10.5.2` (Homebrew) across **15 workloads** and **4 concurrency levels** on the Linux kernel source tree (`BurntSushi/linux`, 79,353 files, 5,130 directories, 56 symlinks).
 
 ← Back to [Benchmarks Index](../benchmarks.md)
+
+Eligible directory searches use the [v3 cache](../cache.md) by default. The benchmark passes `--no-cache` and `--cache` explicitly so the two columns are independent of the configured default.
 
 ## Environment & Methodology
 
 - **Machine**: Mac Studio (`Mac17,15`), Apple M5 Ultra (30 cores), 96 GB, macOS 27.3 (`darwin/arm64`, APFS)
 - **Baseline**: `fd 10.5.2` (Rust, Homebrew bottle)
 - **Go Toolchain**: `go1.27.4 darwin/arm64` (`GOEXPERIMENT=simd`)
-- **Methodology**: Reproducible suite via `make bench-fd` ([`bench/bench_fd.py`](../../bench/bench_fd.py)) — 1 warmup + 7 timed runs (median in ms, warm page cache). Every workload produced **100% identical entry counts** across `fd 10.5.2`, `gg --fd`, and `gg --fd --cache` (including `.gitignore` hidden-file whitelists and all 56 symlinks).
+- **Methodology**: Reproducible suite via `make bench-fd` ([`bench/bench_fd.py`](../../bench/bench_fd.py)) — 1 warmup + 7 timed runs (median in ms, warm page cache). Entry counts agreed with `fd` for all 15 uncached and 14 cached workloads. The script skips the cached `-HI` case.
 
 ![gg --fd vs fd 10.5.2 Benchmarks](../assets/bench-fd-vs-fd.svg)
 
@@ -17,9 +19,9 @@ Comparison of `gg --fd` (uncached work-stealing walker + opt-in `--cache` / `GGR
 
 ## 1. Linux Kernel Tree (`BurntSushi/linux`, 15 Workloads, all cores)
 
-With `--cache` (or `GGREP_CACHE=1`), `gg --fd` reuses the exact same repo-external `mmap` index (`v3`, with `FlagSymlink`) as `gg --cache`, verifying all 5,130 directory `mtime`/`ctime`/`inode`s and `.gitignore` SHA-256 hashes in ~3–5 ms (skipping 79,353 per-file `lstat` calls) and beating `fd 10.5.2` by **1.78×–5.67×** across every single workload with 0% stale results.
+In the cached runs, `gg --fd` reuses the exact same repo-external `mmap` index (`v3`, with `FlagSymlink`) as `gg --cache`, verifying all 5,130 directory `mtime`/`ctime`/`inode`s and `.gitignore` SHA-256 hashes in ~3–5 ms (skipping 79,353 per-file `lstat` calls) and beating `fd 10.5.2` by **1.78×–5.67×** across the 14 default-scope workloads.
 
-| # | Workload | Entries | `fd 10.5.2` | `gg --fd` | `gg --fd --cache` | Speedup (uncached / cached) |
+| # | Workload | Entries | `fd 10.5.2` | `gg --fd --no-cache` | `gg --fd --cache` | Speedup (uncached / cached) |
 |---|---|---:|---:|---:|---:|---:|
 | 1 | All default entries (`.`) | 84,538 | 73.7 ms | 80.6 ms | **16.7 ms** | 0.91× / **4.40×** |
 | 2 | Single extension (`-e c -t f .`) | 32,302 | 72.7 ms | 82.0 ms | **14.6 ms** | 0.89× / **4.98×** |
@@ -41,7 +43,7 @@ With `--cache` (or `GGREP_CACHE=1`), `gg --fd` reuses the exact same repo-extern
 
 ## 2. Uncached Concurrency Scaling (`-j 1` / `-j 4` / `-j 8` / `-j 16`, default `.`)
 
-| Concurrency | `fd 10.5.2` | `gg --fd` (uncached) | Speedup (`fd / gg`) |
+| Concurrency | `fd 10.5.2` | `gg --fd --no-cache` | Speedup (`fd / gg`) |
 |---|---:|---:|---:|
 | `-j 1` (single core) | 181.3 ms | **148.0 ms** | **1.22×** |
 | `-j 4` | 117.9 ms | **95.4 ms** | **1.24×** |
@@ -49,7 +51,7 @@ With `--cache` (or `GGREP_CACHE=1`), `gg --fd` reuses the exact same repo-extern
 | `-j 16` | **81.2 ms** | 81.5 ms | **1.00×** |
 
 ### Analysis
-- **Shared `--cache` (`GGREP_CACHE=1`)**: `WalkCachedTree` validates all `IgnoreTable` SHA-256 hashes and all 5,130 `DirTable` entries in parallel (~3–5 ms), then streams `FileTable` (including `FlagSymlink`) and `DirTable` directly from `mmap` `SecPathBlob` (~2–4 ms) with zero `ReadDir` syscalls. Any directory or ignore edit transparently falls back to the live walker (0% stale).
+- **Shared index.** `WalkCachedTree` validates all `IgnoreTable` SHA-256 hashes and all 5,130 `DirTable` entries in parallel (~3–5 ms), then streams `FileTable` (including `FlagSymlink`) and `DirTable` directly from `mmap` `SecPathBlob` (~2–4 ms) with zero `ReadDir` syscalls. A failed directory or ignore check triggers a live walk. Size and time filters can still read individual file metadata.
 - **1–16 Core Uncached Scaling**: `gg --fd` beats `fd 10.5.2` at **-j 1 (1.22×)**, **-j 4 (1.24×)**, and **-j 8 (1.08×)**, and ties at **-j 16 (1.00×)**, driven by per-worker work-stealing deques, zero-alloc `.gitignore` matching (`Scope.MatchSplit`: `0 B/op, 0 allocs/op`), and `walker.DirSlab` (zero-alloc `syscall.Getdents` on Linux).
 - **Filtered & Pruned Searches (Uncached)**: `gg --fd` beats `fd 10.5.2` on `-t f -S +100k` (**1.82×**), `-d 3` (**1.51×**), and `-E drivers -E arch` (**1.03×**).
 

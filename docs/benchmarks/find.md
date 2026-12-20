@@ -1,15 +1,17 @@
 # Benchmarks: `gg --find` vs `/usr/bin/find`
 
-Comparison of `gg --find` (POSIX/GNU `find` compatibility mode with multi-worker parallel traversal, zero-stat `d_type` fast path, `walker.DirSlab`, and opt-in `--cache` / `GGREP_CACHE=1` shared `mmap` index `v3`) against macOS `/usr/bin/find` on the Linux kernel source tree (`BurntSushi/linux`, 79,353 files, 5,149 directories, 56 symlinks, 84,600 total entries).
+Comparison of `gg --find` (POSIX/GNU `find` compatibility mode with multi-worker parallel traversal, zero-stat `d_type` fast path, `walker.DirSlab`, and a shared `mmap` index `v3`) against macOS `/usr/bin/find` on the Linux kernel source tree (`BurntSushi/linux`, 79,353 files, 5,149 directories, 56 symlinks, 84,600 total entries).
 
 ← Back to [Benchmarks Index](../benchmarks.md)
+
+Eligible directory searches use the [v3 cache](../cache.md) by default. The benchmark passes `--no-cache` and `--cache` explicitly so the two columns are independent of the configured default.
 
 ## Environment & Methodology
 
 - **Machine**: Mac Studio (`Mac17,15`), Apple M5 Ultra (30 cores), 96 GB, macOS 27.3 (`darwin/arm64`, APFS)
 - **Baseline**: macOS system `/usr/bin/find`
 - **Go Toolchain**: `go1.27.4 darwin/arm64` (`GOEXPERIMENT=simd`)
-- **Methodology**: Reproducible suite via `make bench-find` ([`bench/bench_find.py`](../../bench/bench_find.py)) — 1 warmup + 7 timed runs (median in ms, warm page cache). All **7/7 workloads** produced **100% identical entry counts** across `/usr/bin/find`, `gg --find`, and `gg --find --cache` (including `.git/`, hidden files, and symlinks).
+- **Methodology**: Reproducible suite via `make bench-find` ([`bench/bench_find.py`](../../bench/bench_find.py)) — 1 warmup + 7 timed runs (median in ms, warm page cache). All **7/7 workloads** produced **100% identical entry counts** across `/usr/bin/find`, `gg --find --no-cache`, and `gg --find --cache` (including `.git/`, hidden files, and symlinks).
 
 ![gg --find vs /usr/bin/find Benchmarks](../assets/bench-find-vs-find.svg)
 
@@ -17,9 +19,9 @@ Comparison of `gg --find` (POSIX/GNU `find` compatibility mode with multi-worker
 
 ## Linux Kernel Tree (`BurntSushi/linux`, 84,600 entries)
 
-With `--cache` (or `GGREP_CACHE=1`), `gg --find` shares the exact same repo-external `mmap` index (`v3`, `Scope{Hidden: true, NoIgnore: true, IncludeGitDir: true}`) with `gg --grep --cache`, verifying directory `mtime`/`ctime`/`inode`s in ~3–5 ms (0% stale) and beating `/usr/bin/find` by **3.3×–23.0×**.
+In the cached runs, `gg --find` shares the exact same repo-external `mmap` index (`v3`, `Scope{Hidden: true, NoIgnore: true, IncludeGitDir: true}`) with `gg --grep --cache`, verifying directory `mtime`/`ctime`/`inode`s in ~3–5 ms and beating `/usr/bin/find` by **3.3×–23.0×**.
 
-| # | Workload | Entries | `/usr/bin/find` | `gg --find` | `gg --find --cache` | Speedup (uncached / cached) |
+| # | Workload | Entries | `/usr/bin/find` | `gg --find --no-cache` | `gg --find --cache` | Speedup (uncached / cached) |
 |---|---|---:|---:|---:|---:|---:|
 | 1 | All entries (no predicates) | 84,600 | 235.2 ms | 77.3 ms | **13.4 ms** | 3.0× / **17.6×** |
 | 2 | `-name '*.c' -type f` | 32,303 | 265.4 ms | 78.0 ms | **12.9 ms** | 3.4× / **20.5×** |
@@ -32,7 +34,7 @@ With `--cache` (or `GGREP_CACHE=1`), `gg --find` shares the exact same repo-exte
 ### Why `gg --find` Is Faster
 - **Parallel Directory Worker Pool + `walker.DirSlab`**: Automatically parallelizes traversal across cores whenever ordering-sensitive options (`-depth`, `-delete`, `-quit`, `-L`, sequential `-exec ... \;`) are not active, reading unsorted directory entries via `DirSlab` (raw `syscall.Getdents` on Linux).
 - **Zero-Stat `d_type` Fast Path**: Uses resolved `d_type` for `-type`, `-name`, `-path`, and `-regex` without issuing `lstat()` syscalls, lazily calling `Lstat` only when predicates require metadata (`-size`, `-mtime`/`-atime`/`-ctime`, `-perm`, `-uid`/`-gid`, `-ls`).
-- **Shared `--cache` (`GGREP_CACHE=1`)**: `WalkCachedTree` validates directory metadata in ~3–5 ms and evaluates the `find` expression directly against the `mmap` path table (falling back transparently to live traversal if any directory changed).
+- **Shared index.** `WalkCachedTree` validates directory metadata in ~3–5 ms and evaluates the `find` expression directly against the `mmap` path table (falling back transparently to live traversal if any directory changed).
 
 ## Running Locally
 

@@ -1,0 +1,130 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="714" viewBox="0 0 880 714" role="img" aria-labelledby="title desc">
+  <title id="title">Index file layout</title>
+  <desc id="desc">The v3 Linux index has a 384-byte header followed by nine aligned sections. Sections 0–3 store metadata, 4–6 store trigrams and postings, and 7–8 store Bloom filters.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif }
+    .title { font-size: 24px; font-weight: 700; letter-spacing: -0.4px }
+    .label { font-size: 13px; font-weight: 700; letter-spacing: 1.3px }
+    .body { font-size: 16px }
+    .strong { font-size: 16px; font-weight: 600 }
+    .number, .key, .byte { font-family: "SFMono-Regular", Menlo, Consolas, monospace; font-size: 16px }
+    .key { font-weight: 600 }
+    .byte { font-size: 15px }
+  </style>
+  <rect x="1" y="1" width="878" height="712" rx="12" fill="#ffffff" stroke="#dae3ec"/>
+  <text x="32" y="46" class="title" fill="#12243b" text-anchor="start">Index file layout</text>
+  <text x="848" y="45" class="number" fill="#50637a" text-anchor="end">v3  /  152,725,248 bytes</text>
+  <path d="M32 67H848" fill="none" stroke="#dae3ec" stroke-width="1"/>
+  <!-- Header shown at its own scale. Each cell is 32 bytes. -->
+  <text x="32" y="101" class="label" fill="#50637a" text-anchor="start">HEADER</text>
+  <text x="848" y="101" class="body" fill="#50637a" text-anchor="end">384 bytes  ·  little-endian</text>
+  <rect x="32" y="119" width="204" height="44" rx="4" fill="#12243b" stroke="none"/>
+  <text x="134" y="147" class="strong" fill="#ffffff" text-anchor="middle">Fixed fields</text>
+  <rect x="238" y="119" width="66" height="44" rx="3" fill="#e7edf4" stroke="none"/>
+  <text x="271" y="147" class="key" fill="#304966" text-anchor="middle">0</text>
+  <rect x="306" y="119" width="66" height="44" rx="3" fill="#e7edf4" stroke="none"/>
+  <text x="339" y="147" class="key" fill="#304966" text-anchor="middle">1</text>
+  <rect x="374" y="119" width="66" height="44" rx="3" fill="#e7edf4" stroke="none"/>
+  <text x="407" y="147" class="key" fill="#304966" text-anchor="middle">2</text>
+  <rect x="442" y="119" width="66" height="44" rx="3" fill="#e7edf4" stroke="none"/>
+  <text x="475" y="147" class="key" fill="#304966" text-anchor="middle">3</text>
+  <rect x="510" y="119" width="66" height="44" rx="3" fill="#e4eeff" stroke="none"/>
+  <text x="543" y="147" class="key" fill="#225bc4" text-anchor="middle">4</text>
+  <rect x="578" y="119" width="66" height="44" rx="3" fill="#e4eeff" stroke="none"/>
+  <text x="611" y="147" class="key" fill="#225bc4" text-anchor="middle">5</text>
+  <rect x="646" y="119" width="66" height="44" rx="3" fill="#e4eeff" stroke="none"/>
+  <text x="679" y="147" class="key" fill="#225bc4" text-anchor="middle">6</text>
+  <rect x="714" y="119" width="66" height="44" rx="3" fill="#dbf3ef" stroke="none"/>
+  <text x="747" y="147" class="key" fill="#08766f" text-anchor="middle">7</text>
+  <rect x="782" y="119" width="66" height="44" rx="3" fill="#dbf3ef" stroke="none"/>
+  <text x="815" y="147" class="key" fill="#08766f" text-anchor="middle">8</text>
+  <text x="134" y="187" class="body" fill="#50637a" text-anchor="middle">96 bytes</text>
+  <text x="542" y="187" class="body" fill="#50637a" text-anchor="middle">9 section descriptors × 32 bytes</text>
+  <!-- Column positions follow the on-disk section directory. -->
+  <text x="45" y="234" class="label" fill="#50637a" text-anchor="middle">ID</text>
+  <text x="86" y="234" class="label" fill="#50637a" text-anchor="start">SECTION</text>
+  <text x="428" y="234" class="label" fill="#50637a" text-anchor="end">OFFSET (B)</text>
+  <text x="616" y="234" class="label" fill="#50637a" text-anchor="end">LENGTH (B)</text>
+  <text x="845" y="234" class="label" fill="#50637a" text-anchor="end">RECORD SIZE</text>
+  <path d="M32 248H848" fill="none" stroke="#dae3ec" stroke-width="1"/>
+  <rect x="32" y="254" width="3" height="26" rx="0" fill="#304966" stroke="none"/>
+  <text x="52" y="273" class="byte" fill="#304966" text-anchor="middle">0</text>
+  <text x="86" y="273" class="key" fill="#304966" text-anchor="start">FileTable</text>
+  <text x="428" y="273" class="number" fill="#12243b" text-anchor="end">384</text>
+  <text x="616" y="273" class="number" fill="#12243b" text-anchor="end">4,446,904</text>
+  <text x="845" y="273" class="body" fill="#50637a" text-anchor="end">56 B</text>
+  <path d="M32 286H848" fill="none" stroke="#edf1f6" stroke-width="1"/>
+  <rect x="32" y="292" width="3" height="26" rx="0" fill="#304966" stroke="none"/>
+  <text x="52" y="311" class="byte" fill="#304966" text-anchor="middle">1</text>
+  <text x="86" y="311" class="key" fill="#304966" text-anchor="start">PathBlob</text>
+  <text x="428" y="311" class="number" fill="#12243b" text-anchor="end">4,447,288</text>
+  <text x="616" y="311" class="number" fill="#12243b" text-anchor="end">3,134,873</text>
+  <text x="845" y="311" class="body" fill="#50637a" text-anchor="end">Variable</text>
+  <path d="M32 324H848" fill="none" stroke="#edf1f6" stroke-width="1"/>
+  <rect x="32" y="330" width="3" height="26" rx="0" fill="#304966" stroke="none"/>
+  <text x="52" y="349" class="byte" fill="#304966" text-anchor="middle">2</text>
+  <text x="86" y="349" class="key" fill="#304966" text-anchor="start">DirTable</text>
+  <text x="428" y="349" class="number" fill="#12243b" text-anchor="end">7,582,168</text>
+  <text x="616" y="349" class="number" fill="#12243b" text-anchor="end">205,200</text>
+  <text x="845" y="349" class="body" fill="#50637a" text-anchor="end">40 B</text>
+  <path d="M32 362H848" fill="none" stroke="#edf1f6" stroke-width="1"/>
+  <rect x="32" y="368" width="3" height="26" rx="0" fill="#304966" stroke="none"/>
+  <text x="52" y="387" class="byte" fill="#304966" text-anchor="middle">3</text>
+  <text x="86" y="387" class="key" fill="#304966" text-anchor="start">IgnoreTable</text>
+  <text x="428" y="387" class="number" fill="#12243b" text-anchor="end">7,787,368</text>
+  <text x="616" y="387" class="number" fill="#12243b" text-anchor="end">16,752</text>
+  <text x="845" y="387" class="body" fill="#50637a" text-anchor="end">48 B + path data</text>
+  <path d="M32 400H848" fill="none" stroke="#dae3ec" stroke-width="1"/>
+  <rect x="32" y="406" width="3" height="26" rx="0" fill="#225bc4" stroke="none"/>
+  <text x="52" y="425" class="byte" fill="#225bc4" text-anchor="middle">4</text>
+  <text x="86" y="425" class="key" fill="#225bc4" text-anchor="start">PrefixJump</text>
+  <text x="428" y="425" class="number" fill="#12243b" text-anchor="end">7,804,120</text>
+  <text x="616" y="425" class="number" fill="#12243b" text-anchor="end">262,148</text>
+  <text x="845" y="425" class="body" fill="#50637a" text-anchor="end">4 B</text>
+  <path d="M32 438H848" fill="none" stroke="#edf1f6" stroke-width="1"/>
+  <rect x="32" y="444" width="3" height="26" rx="0" fill="#225bc4" stroke="none"/>
+  <text x="52" y="463" class="byte" fill="#225bc4" text-anchor="middle">5</text>
+  <text x="86" y="463" class="key" fill="#225bc4" text-anchor="start">TrigramDir</text>
+  <text x="428" y="463" class="number" fill="#12243b" text-anchor="end">8,066,272</text>
+  <text x="616" y="463" class="number" fill="#12243b" text-anchor="end">5,934,792</text>
+  <text x="845" y="463" class="body" fill="#50637a" text-anchor="end">24 B</text>
+  <path d="M32 476H848" fill="none" stroke="#edf1f6" stroke-width="1"/>
+  <rect x="32" y="477" width="816" height="37" rx="0" fill="#f1f6ff" stroke="none"/>
+  <rect x="32" y="482" width="3" height="26" rx="0" fill="#225bc4" stroke="none"/>
+  <text x="52" y="501" class="byte" fill="#225bc4" text-anchor="middle">6</text>
+  <text x="86" y="501" class="key" fill="#225bc4" text-anchor="start">PostingBlob</text>
+  <text x="428" y="501" class="number" fill="#12243b" text-anchor="end">14,001,064</text>
+  <text x="616" y="501" class="key" fill="#12243b" text-anchor="end">86,153,680</text>
+  <text x="845" y="501" class="body" fill="#50637a" text-anchor="end">Variable</text>
+  <path d="M32 514H848" fill="none" stroke="#dae3ec" stroke-width="1"/>
+  <rect x="32" y="520" width="3" height="26" rx="0" fill="#08766f" stroke="none"/>
+  <text x="52" y="539" class="byte" fill="#08766f" text-anchor="middle">7</text>
+  <text x="86" y="539" class="key" fill="#08766f" text-anchor="start">BloomDir</text>
+  <text x="428" y="539" class="number" fill="#12243b" text-anchor="end">100,154,744</text>
+  <text x="616" y="539" class="number" fill="#12243b" text-anchor="end">635,272</text>
+  <text x="845" y="539" class="body" fill="#50637a" text-anchor="end">8 B</text>
+  <path d="M32 552H848" fill="none" stroke="#edf1f6" stroke-width="1"/>
+  <rect x="32" y="553" width="816" height="37" rx="0" fill="#f0faf8" stroke="none"/>
+  <rect x="32" y="558" width="3" height="26" rx="0" fill="#08766f" stroke="none"/>
+  <text x="52" y="577" class="byte" fill="#08766f" text-anchor="middle">8</text>
+  <text x="86" y="577" class="key" fill="#08766f" text-anchor="start">BloomBlob</text>
+  <text x="428" y="577" class="number" fill="#12243b" text-anchor="end">100,790,016</text>
+  <text x="616" y="577" class="key" fill="#12243b" text-anchor="end">51,935,232</text>
+  <text x="845" y="577" class="body" fill="#50637a" text-anchor="end">Variable</text>
+  <path d="M32 590H848" fill="none" stroke="#dae3ec" stroke-width="1"/>
+  <!-- Contiguous regions at file scale, including alignment padding. -->
+  <text x="32" y="623" class="label" fill="#50637a" text-anchor="start">DISK USAGE</text>
+  <text x="848" y="623" class="body" fill="#50637a" text-anchor="end">8-byte alignment</text>
+  <rect x="32" y="640" width="42" height="12" rx="0" fill="#304966" stroke="none"/>
+  <rect x="32" y="674" width="10" height="10" rx="2" fill="#304966" stroke="none"/>
+  <text x="51" y="685" class="body" fill="#12243b" text-anchor="start">Header + metadata</text>
+  <text x="290" y="685" class="key" fill="#304966" text-anchor="end">5.1%</text>
+  <rect x="74" y="640" width="493" height="12" rx="0" fill="#225bc4" stroke="none"/>
+  <rect x="340" y="674" width="10" height="10" rx="2" fill="#225bc4" stroke="none"/>
+  <text x="359" y="685" class="body" fill="#12243b" text-anchor="start">Trigram index</text>
+  <text x="564" y="685" class="key" fill="#225bc4" text-anchor="end">60.5%</text>
+  <rect x="567" y="640" width="281" height="12" rx="0" fill="#08766f" stroke="none"/>
+  <rect x="629" y="674" width="10" height="10" rx="2" fill="#08766f" stroke="none"/>
+  <text x="648" y="685" class="body" fill="#12243b" text-anchor="start">Bloom filters</text>
+  <text x="846" y="685" class="key" fill="#08766f" text-anchor="end">34.4%</text>
+</svg>

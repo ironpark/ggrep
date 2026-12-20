@@ -1,328 +1,212 @@
-# File-Based `mmap` Incremental Trigram Index & Go `Index` API Design (v2)
+# Trigram index design (v3)
 
-> **Status**: Implemented (`internal/index`, `ggrep.OpenIndex` / `Index`, CLI `--cache`) — design revised after multi-agent engineering review by `fable` & `astra`, incorporating empirical measurements on `BurntSushi/linux`
+The index answers one question cheaply. **Which files could contain a match?** It records membership at file granularity. Positions, line boundaries, exact case and regex semantics are resolved when the matcher reads the live file.
 
-## 1. Motivation & Empirical Baseline
+For CLI flags, refresh modes and the nine disk sections, see the [cache guide](cache.md). This document follows one index from construction through a query and a concurrent rebuild.
 
-AI coding agents and interactive code-exploration tools issue dozens of consecutive searches against the same repository within seconds, editing only a handful of files between queries.
+[Build](#building-the-index) · [Postings](#finding-and-decoding-postings) · [Regex compiler](#compiling-a-regex) · [Query execution](#executing-the-query) · [Snapshots](#refresh-and-snapshots) · [Costs](#cost-model)
 
-Measured on `ggrep`'s Linux kernel corpus (`BurntSushi/linux`, 79,353 files, ~1.2 GB text, Apple M5 Ultra, macOS APFS, warm page cache):
+## Building the index
 
-| Measurement | Observed | Implication |
-|---|---:|---|
-| Full uncached `ggrep` search | ~720 ms | ~84 ms walk + ~620 ms VFS `open/read/close` + <15 ms SIMD match |
-| `lstat` all 79,353 files | **41 ms** (4 threads), 69–75 ms (8–16 threads) | macOS VFS lock contention makes ~4 stat workers optimal; sets the floor for `RefreshStrict` |
-| `lstat` all 5,128 dirs | **2–5 ms** | Fast enough to detect creates/deletes/renames cheaply |
-| `git status` on same tree | 370–430 ms | Too slow to use as a per-query dirty detector |
-| Index size (ASCII fold + delta-varint) | **124.8 MB** (247,249 unique trigrams, 114.8M postings) | ~10–15% of source text |
-| Single-thread trigram extraction | 3.2 s (413 MB/s) | Parallel build across cores completes in < 0.5 s |
-| Files > 2 MiB | 40 files (**290 MB** = 22% of text), max 7.4k unique trigrams | A 2 MiB size cap forces ~20 ms/query floor; rely on trigram-count cap instead |
-| Files > 30,000 unique trigrams | 0 files (max 22,507) | High-entropy / minified guard works without hurting normal huge C files |
-| Stop trigrams (`DocFreq > 50%`) | 277 trigrams, 12% of postings (~14 MB varint → **2.7 MB** bitset) | Hybrid bitset encoding makes stop-trigram omission unnecessary |
+The [builder](../internal/index/builder.go) waits for the exclusive writer lock on the stable `.idx.lock` sidecar. [Unix](../internal/index/lock_unix.go) uses `flock` and [Windows](../internal/index/lock_windows.go) uses `LockFileEx`. It walks the selected scope and sorts paths in slash order, including on Windows. A file's zero-based position in that table becomes its ID for this build. A rebuild can assign a different ID to the same path.
 
-### Realistic Latency Targets (By Mode)
+![Three workers scan separate file ranges, distribute pairs across 64 shards, and emit the sorted trigram directory and postings.](assets/index-build.svg)
 
-| Mode | Expected Latency (Linux 79k files) | Expected Latency (1k–5k files) | Freshness Guarantee |
-|---|---:|---:|---|
-| **`RefreshStrict`** (default) | ~45–70 ms (~10× faster than uncached) | ~3–15 ms | Checks filesystem metadata before every search (see Section 6 for racy-clean rules) |
-| **`RefreshManual`** (+ `Invalidate`) | **~2–10 ms** (candidate-bound) | **< 1–3 ms** | Zero stale results when all writers call `Invalidate` (or after `Refresh`) |
+### From bytes to unique keys
 
-> **Selectivity note**: File-level 3-gram intersection does not enforce adjacency; on `PM_RESUME`, 2,936 of 79,353 Linux files contain all 7 trigrams somewhere in the file (13 actual matches). Phase 1 still delivers large wins on typical queries and ~10× on Strict; Phase 2 explores block-level IDs / 4-grams for even tighter pruning on large files.
+Workers scan contiguous ranges of IDs and reuse their own buffers. Each worker checks the first 8 KiB for NUL, then reads eligible text and compares file metadata before and after the read. A conflicting size, modification time, change time, inode or byte count makes the file unsafe to prune. The builder retains the path with `FlagUnindexed` and `FlagRacyClean`.
 
----
-
-## 2. Core Design Invariants
-
-1. **Zero False Negatives (Correctness Over Speed)**: The index is strictly a **candidate file prefilter**. Every candidate file is verified on disk by `ggrep`'s exact SIMD / Lazy DFA / regex matcher. Results are guaranteed **multiset-equal** to an uncached search (parallel search order and elapsed stats summaries are inherently non-deterministic).
-2. **Zero-Parse `mmap` Open**: Opening an index validates only the fixed 320-byte header (`HeaderCRC32C`), leaving section pages demand-faulted by the OS (`O(1)` open on Unix).
-3. **Never Pollute the Repository**: Indexes live under `os.UserCacheDir()/ggrep/v1/<sha256(absRoot + scope)>.idx` (directory mode `0700`, file mode `0600`), unless overridden via `WithIndexPath`.
-4. **Memory-Safe Concurrent Lifetime**: An immutable snapshot (`mapping + overlay`) is pinned via refcount behind an `atomic.Pointer`. `Close()` and `Compact()` never `munmap` memory while any search holds a pin, and never return string slices aliasing `mmap` pages.
-5. **Raw-Byte Extraction**: Trigrams are extracted over raw contiguous file bytes (never split per line), preserving correctness for `-U` (multiline), `--crlf`, and `--null-data`.
-6. **Pure Stdlib Core**: Phase 1 uses Go standard library only (zero external runtime dependencies).
-
----
-
-## 3. Option & Mode Compatibility Matrix
-
-A default-scoped index (`.gitignore`/`.ignore`/`.rgignore`, hidden skipped, binary recorded with `FlagBinary`) is **not** a superset of every ripgrep query. Every `Option` and CLI mode falls into one of four explicit categories:
-
-| Category | Options / Modes | Behavior with Index |
-|---|---|---|
-| **1. Post-Filterable** | `-t`/`-T` (`WithTypes`, `WithTypesNot`), negative-only globs (`!pat`, `-G`), `-d` (`WithMaxDepth`), `SearchIn` subpaths inside root that are not ignored/hidden | Applied to candidate paths before disk verification, preserving directory-level pruning semantics and display path rules. |
-| **2. Superset-Safe** | `-A`/`-B`/`-C`, `-m`, `--max-bytes` (when `>= 8192` or `BinaryText`), `-o`, `-r`, `-c`, `-l`, `-q`, `--vimgrep`, `--trim`, `--json` (lines) | Full trigram pruning applies; matcher/printer handles formatting on verified candidates. |
-| **3. Prune-Bypass (Use Cached `FileTable`, Skip Trigram Pruning)** | `-v` (`WithInvertMatch`), `--files-without-match`, `--passthru`, `-c --include-zero`, `--stats` / `--json` summary exact total counts, patterns compiling to `qAll` | Iterates all live files in `FileTable` + dirty overlay without walking directories, verifying each on disk. |
-| **4. Index-Bypass / Scope-Mismatch** | Positive globs (`-g '*.log'`, `-g '.env'`, `--iglob`), explicit file or ignored/hidden directory args, `-L` (`WithFollowSymlinks`), `-z` (`WithSearchZip`), `--pre`, `WithFS`, or mismatched `Hidden`/`NoIgnore*`/`Unrestricted`/`ExtraIgnoreFiles`/`NoRequireGit` | CLI `--cache` transparently falls back to uncached walk; Go `Index` API returns `ErrIndexScopeMismatch` unless `WithScopeMismatchFallback()` is enabled. |
-
-### Binary, Zero-Byte, and `--max-bytes` Rules
-
-- **All in-scope files** — including binary files and 0-byte files — are recorded in `FileTable`:
-  - `FlagBinary`: NUL byte detected in first 8 KB (`binarySniff`). Contributes 0 postings. Always included as a candidate when `BinaryText` (`-a`), `BinaryAuto` (`--binary`, `-uuu`, or single explicit file), OR when `MaxBytes > 0 && MaxBytes < 8192` (since truncation precedes binary sniffing in `ggrep`).
-  - Keeping binary files in `FileTable` also guarantees that an **in-place binary → text overwrite** (which does not change parent directory `mtime`) is detected by `Refresh`.
-  - 0-byte files remain in `FileTable` so `--files-without-match` and `-c --include-zero` match uncached output.
-
----
-
-## 4. On-Disk Binary `mmap` Format (`v1`)
-
-All fields are encoded little-endian and read via `encoding/binary` (no `unsafe` struct casting; host endianness is validated via `EndianMagic`). Every section starts on an 8-byte boundary.
-
-### Header (320 bytes, offsets `[0..320)`)
-
-| Offset | Size | Field | Description |
-|---:|---:|---|---|
-| `0` | 8 | `Magic` | `"GGRPIDX\x00"` |
-| `8` | 4 | `Version` | `uint32(1)` |
-| `12` | 4 | `EndianMagic` | `uint32(0x01020304)` |
-| `16` | 4 | `Flags` | Bit 0: `FlagASCIIFold` |
-| `20` | 4 | `Reserved` | `0` |
-| `24` | 4 | `FileCount` | Number of entries in `FileTable` |
-| `28` | 4 | `DirCount` | Number of entries in `DirTable` |
-| `32` | 4 | `IgnoreCount` | Number of entries in `IgnoreTable` |
-| `36` | 4 | `TrigramCount` | Number of entries in `TrigramDir` |
-| `40` | 8 | `BuiltAtUnixNs` | Snapshot build start timestamp (UTC ns, for racy-clean rule) |
-| `48` | 32 | `RootScopeHash` | SHA-256 of `(formatVersion, ggrepVersion, absRoot, IndexScope)` |
-| `80` | 4 | `HeaderCRC32C` | CRC32C (Castagnoli) over bytes `[0..80)` and `[88..320)` |
-| `84` | 4 | `Pad` | `0` |
-| `88` | 4 | `SectionCount` | `uint32(7)` |
-| `92` | 4 | `Pad2` | `0` |
-| `96` | 224 | `Sections[7]` | 7 × `SectionDesc` (32 bytes each: `Type uint32`, `Flags uint32`, `Offset uint64`, `Length uint64`, `CRC32C uint32`, `Pad uint32`) |
-
-### Sections
-
-1. **Section 0 — `FileTable` (`FileCount × 56 bytes`)**:
-   - `[0..4)` `PathOff uint32`, `[4..8)` `PathLen uint32` (offset into `PathBlob`, raw Unix path bytes preserved)
-   - `[8..16)` `Size int64`
-   - `[16..24)` `MtimeNs int64`
-   - `[24..32)` `CtimeNs int64` (catches `cp -p` / `rsync -t` / `touch -r` mtime-preserving overwrites)
-   - `[32..40)` `Dev uint64`, `[40..48)` `Ino uint64` (`0` on Windows)
-   - `[48..52)` `Flags uint32`, `[52..56)` `Pad uint32`
-     - `bit 0`: `FlagBinary` (NUL in first 8 KB; 0 postings)
-     - `bit 1`: `FlagUnindexed` (`uniqueTrigrams > MaxTrigramsPerFile` or optional `MaxIndexFileSize`; 0 postings; always-candidate unless tombstoned)
-     - `bit 2`: `FlagSpecialFold` (file contains UTF-8 `U+212A` `K` or `U+017F` `ſ`; always-candidate for folded queries containing `k` or `s`)
-     - `bit 3`: `FlagRacyClean` (`MtimeNs >= BuiltAtUnixNs - fsGranularity` at build time; must re-verify until aged out)
-     - `bit 4`: `FlagDeleted` (tombstone bit for stable-ID compaction)
-2. **Section 1 — `PathBlob`**: Concatenated repo-relative path bytes for files, dirs, and ignore entries.
-3. **Section 2 — `DirTable` (`DirCount × 40 bytes`)**:
-   - `[0..4)` `PathOff uint32`, `[4..8)` `PathLen uint32`, `[8..16)` `MtimeNs int64`, `[16..24)` `CtimeNs int64`, `[24..32)` `Dev uint64`, `[32..40)` `Ino uint64`.
-   - Includes **empty directories** (via a directory callback hook added to `walker.WalkFast`).
-4. **Section 3 — `IgnoreTable` (`IgnoreCount × 48 bytes`)**:
-   - `[0..4)` `PathOff uint32`, `[4..8)` `PathLen uint32`, `[8..12)` `Kind uint32` (repo `.gitignore`/`.ignore`/`.rgignore`, `.git/info/exclude`, `.git` presence, global gitignore, `~/.gitconfig`, ancestor ignore, extra ignore), `[12..16)` `Present uint32` (`0` = absent at build time, `1` = present), `[16..48)` `ContentSHA256 [32]byte`.
-   - Tracks every ignore input individually (including absence) rather than collapsing via `max(mtime)`.
-5. **Section 4 — `PrefixJumpTable` (`65,537 × uint32` = 262,148 bytes, padded to 8B)**:
-   - For any 16-bit prefix `p = (b0<<8 | b1)`, `TrigramDir` range is `[PrefixJumpTable[p], PrefixJumpTable[p+1])`, with `PrefixJumpTable[65536] == TrigramCount`.
-6. **Section 5 — `TrigramDir` (`TrigramCount × 24 bytes`, sorted ascending by `Trigram`)**:
-   - `[0..4)` `Trigram uint32` (`b0<<16 | b1<<8 | b2`, ASCII `A–Z` folded to `a–z`)
-   - `[4..8)` `Flags uint32` (`0 = EncVarint`, `1 = EncBitset`)
-   - `[8..16)` `PostingOff uint64` (no 4 GiB cap)
-   - `[16..20)` `PostingLen uint32`
-   - `[20..24)` `DocFreq uint32`
-7. **Section 6 — `PostingBlob` (Hybrid Encoding)**:
-   - **Sparse (`DocFreq <= FileCount/8`)**: delta-varint encoded sorted `uint32` FileIDs (`EncVarint`).
-   - **Dense (`DocFreq > FileCount/8`)**: raw `ceil(FileCount/8)`-byte bitset (`EncBitset`, ~9.9 KB per dense list at 79k files).
-   - **Why hybrid beats stop-trigram omission**: Storing all 277 dense trigrams on Linux as bitsets costs only **2.7 MB** total, enables O(1)-per-ID bit testing when intersecting a rare varint list with a dense list, and completely eliminates stop-trigram sentinels and `stop → selective` compaction bugs.
-
-### Corruption Handling, Multi-Process Locking & Platform Safety
-
-- **O(1) Verified Open**: `Open` verifies `Magic`, `Version`, `EndianMagic`, `RootScopeHash`, `HeaderCRC32C`, and section bounds immediately. Per-section `CRC32C`s are verified on demand (`Verify()` or background check), and every varint/offset lookup performs strict bounds checks.
-- **Fault Safety**: Accessor goroutines use `runtime/debug.SetPanicOnFault(true)` to convert OS `SIGBUS`/`SIGSEGV` faults (e.g., externally truncated file) into `ErrIndexCorrupt`, triggering an automatic uncached fallback or rebuild.
-- **Multi-Process Serialization**: Writers acquire an exclusive lock on a stable sidecar `<index>.lock` (`flock` on Unix, `LockFileEx` on Windows). Concurrent cold CLI invocations that fail a non-blocking try-lock fall back to uncached search rather than stampeding N duplicate builds.
-- **Atomic Replace**: Writes go to `os.CreateTemp(cacheDir, ".ggrep-idx-*.tmp")` (never PID-only), `fsync(tmp)`, `rename`, `fsync(cacheDir)`. Stale `.tmp` files older than 1 hour are garbage-collected under the lock. Never truncate an existing mapped inode.
-- **Windows (`mmap_other.go`)**: Reads the file into a heap `[]byte` and closes the file handle immediately so atomic replacement is never blocked by an active Windows file mapping (documented as non-O(1) open on Windows).
-- **Global Cache Cap**: LRU eviction updates an explicit sidecar/mtime touch on open (never relying on `atime`) and enforces a configurable global cap (default 1 GiB) under a cache-dir lock.
-
-### Bounded-Memory Build Algorithm (`builder.go`)
-
-Accumulating 114.8M postings in a naive `map[uint32][]uint32` uses >500 MB RSS. Instead, the builder uses a **sharded two-pass / bucketed sort-and-merge** pipeline:
-
-1. Parallel workers walk files (via `walker.WalkFast` with added empty-dir and error callbacks), open each file, `fstat` the fd before and after reading (retrying or marking `FlagRacyClean` if unstable), and extract deduplicated per-file trigram IDs using a reusable per-worker hash set.
-2. Trigrams are partitioned by top bits into `S` shards (e.g., 64 shards), written as compact `(trigram, fileID)` runs (spilling to a temporary shard file if memory exceeds a configurable build budget, e.g. 128 MB).
-3. Each shard is sorted and encoded directly into `TrigramDir` + `PostingBlob` (`EncVarint` or `EncBitset`), keeping peak RSS tightly bounded.
-
----
-
-## 5. Regex AST to Trigram Query Compiler (`internal/index/query.go`)
-
-Rather than re-parsing patterns or duplicating `internal/matcher/ast.go`, `matcher.Compile` exposes its **already-normalized AST and fixed-string plan** (after smart-case resolution, `(?-u)`/`(?u)` preprocessing, `\w` expansion, and multi-pattern combining). `Engine` caches its compiled `*index.Query`.
-
-### Query Tree & Lowering Rules
-
-```go
-type queryOp uint8
-
-const (
-    qAll  queryOp = iota // cannot prune
-    qNone                // provably unsatisfiable (only for proven empty language; never skips overlay/unindexed)
-    qTri                 // ASCII-folded 3-byte trigram (tracks NeedsSpecialFoldKS if 'k'/'s' under Unicode fold)
-    qAnd                 // intersection
-    qOr                  // union
-)
-```
-
-- **Literals (`OpLiteral`)**:
-  - `len >= 3`: `qAnd` of all consecutive 3-byte trigrams (ASCII-folded).
-  - `len < 3`: `qAll`.
-  - **Unicode `FoldCase` safety**:
-    - Any folded trigram containing `'k'` or `'s'` sets `NeedsSpecialFoldKS = true`, ensuring files with `FlagSpecialFold` (`U+212A` / `U+017F`) are unioned into candidates.
-    - Patterns containing `U+FFFD` treat `U+FFFD` as a wildcard (Go's `regexp` matches `U+FFFD` against any invalid UTF-8 byte).
-    - Non-ASCII case-folded literals expand **per 3-byte trigram window** (typically ≤ 4 byte variants per window, handling differing UTF-8 rune lengths) rather than expanding the whole literal (`2^N` blowup). Exceeding budget weakens only that subtree to `qAll`.
-- **Concatenation (`OpConcat`)**: `qAnd` of children. Cross-child boundary trigrams are emitted **only** between directly adjacent guaranteed literals (never bridged across `?`, `*`, `{0,n}`, or wildcards such as `ab.*cd` or `abc?def`).
-- **Quantifiers**: `OpPlus` / `OpRepeat(min >= 1)` lower to child's required query; `OpQuest` / `OpStar` / `OpRepeat(min == 0)` lower to `qAll`.
-- **Alternation (`OpAlternate`) & CharClasses (`OpCharClass`)**: Small finite char classes expand up to a strict budget (default 16); budget overflow weakens only that subtree to `qAll` (never discarding a selective sibling inside an enclosing `qAnd`).
-- **Evaluation**:
-  - `qAnd` evaluates children in ascending `DocFreq` order (rarest first) and stops early once the candidate set drops to `<= 32` files.
-  - Intersecting a sparse `EncVarint` set against a dense `EncBitset` tests each candidate ID in O(1) without decoding the dense list.
-  - If a top-level `qOr` exceeds 40% of `FileCount`, short-circuit to `qAll` (preserving selective siblings when nested inside `qAnd`).
-
----
-
-## 6. Snapshot Pinning, Incremental Refresh & Compaction
-
-### Memory-Safe Snapshot Lifecycle
-
-```go
-type snapshot struct {
-    refs    atomic.Int64 // starts at 1 (held by Index); unmap runs when refs reaches 0
-    mapping *mmapFile    // nil if memory-only
-    base    *parsedIdx   // Header + section slice views into mapping
-    overlay *dirtyOverlay // immutable once published in a snapshot
-}
-```
-
-- `Index` stores `cur atomic.Pointer[snapshot]` and `closed atomic.Bool`.
-- Every read operation (`Search`, `Candidates`, `Files`) calls `snap, err := idx.pin()` (increments `refs` under `mu` or CAS loop; fails with `ErrIndexClosed` if closed) and `defer snap.release()`.
-- `Close()` sets `closed = true`, swaps `cur` to `nil`, releases the index's own reference, and returns **immediately without blocking** (preventing deadlocks if called inside a `SearchFunc` callback).
-- Every string returned to callers (`Match.Path`, `Candidates`, `Files`) is copied onto the Go heap — never aliasing `PathBlob`.
-- Locks are **never** held while invoking user callbacks (`SearchFunc`).
-
-### Hardened Incremental Refresh & Simple Dirty Overlay
-
-- **Dirty Overlay (v1)**:
-  - Stores `deletedIDs map[uint32]struct{}` (applied to BOTH indexed and `FlagUnindexed` entries!) and `dirtyPaths map[string]struct{}` (new or modified paths).
-  - **No in-memory trigram extraction in v1**: dirty files are treated as **always-candidates** (at 1% threshold = ~793 files on Linux, verification takes ~6 ms and uses ~100 KB RAM instead of ~91 MiB of in-memory posting maps!).
-  - `Effective Candidates = (BaseCandidates \ deletedIDs) ∪ (Unindexed \ deletedIDs) ∪ (SpecialFoldIfNeeded \ deletedIDs) ∪ (BinaryIfNeeded \ deletedIDs) ∪ dirtyPaths`.
-- **Change Detection (`Refresh`)**:
-  1. Check all `IgnoreTable` entries (hash comparison + absence checks). Any change invalidates the affected subtree (or full root for global/ancestor/`.git/info/exclude` changes), forcing a rewalk of that scope (including previously ignored directories not in `DirTable`).
-  2. Parallel `lstat` of `DirTable` (~4 workers on macOS, or `getattrlistbulk` optimization in Phase 1.5). Changed directories (or dirs with `FlagRacyClean`) are re-read to discover creates/deletes/renames.
-  3. Parallel `lstat` of `FileTable` (scoped to `subpaths` when called from `SearchIn`!) comparing `(Dev, Ino, Size, MtimeNs, CtimeNs)` plus `FlagRacyClean` entries.
-  4. `RefreshManual` still runs **one initial refresh on `OpenIndex`** when opening an existing `.idx` from disk, unless `WithTrustExistingOnOpen()` is explicitly set.
-- **Compaction (`Compact`)**:
-  - **Never runs inline during `Search`**. Triggered asynchronously in the background when `len(dirtyPaths) + len(deletedIDs)` exceeds `max(64, FileCount/100)`, or explicitly via `idx.Compact(ctx)`.
-  - Publishes only if the base generation matches; newer `Invalidate` events arriving during compaction are replayed onto the new snapshot before swap.
-  - Past ~15% dirty (e.g., `git checkout` across branches), performs a clean full rebuild rather than patching tombstones.
-
----
-
-## 7. Go Public `Index` API (`ggrep/index.go`)
-
-```go
-package ggrep
-
-var (
-	ErrIndexClosed        = errors.New("ggrep: index is closed")
-	ErrIndexCorrupt       = errors.New("ggrep: index file is corrupt")
-	ErrIndexScopeMismatch = errors.New("ggrep: query options widen scope beyond index")
-)
-
-type RefreshMode int
-
-const (
-	// RefreshStrict runs incremental metadata verification before each search (default).
-	RefreshStrict RefreshMode = iota
-	// RefreshManual relies on explicit Refresh() or Invalidate(paths...) calls.
-	RefreshManual
-)
-
-// IndexScope explicitly defines the repository traversal scope baked into an Index.
-type IndexScope struct {
-	Hidden               bool
-	NoIgnore             bool
-	NoIgnoreDot          bool
-	NoIgnoreVCS          bool
-	NoIgnoreParent       bool
-	NoIgnoreGlobal       bool
-	NoIgnoreExclude      bool
-	NoRequireGit         bool
-	IgnoreFileCaseInsens bool
-	ExtraIgnoreFiles     []string
-}
-
-type Index struct { ... }
-
-type IndexOption func(*indexOptions)
-
-func OpenIndex(ctx context.Context, root string, opts ...IndexOption) (*Index, error)
-
-func WithIndexPath(path string) IndexOption          // override UserCacheDir path
-func WithIndexScope(scope IndexScope) IndexOption    // explicit traversal scope
-func WithMaxTrigramsPerFile(n int) IndexOption       // default 30,000
-func WithMaxIndexFileSize(bytes int64) IndexOption   // default 0 (unlimited; rely on trigram cap)
-func WithRefreshMode(mode RefreshMode) IndexOption   // default RefreshStrict
-func WithScopeMismatchFallback() IndexOption         // auto-fallback to uncached search instead of ErrIndexScopeMismatch
-func WithIndexThreads(n int) IndexOption             // default: min(GOMAXPROCS, 4) for stat on darwin; min(GOMAXPROCS, 16) for build
-
-// Lifecycle & maintenance
-func (idx *Index) Refresh(ctx context.Context) (RefreshStats, error)
-func (idx *Index) Invalidate(paths ...string) error  // accepts repo-rel or abs paths, dirs, deleted paths, or ignore files
-func (idx *Index) Compact(ctx context.Context) error
-func (idx *Index) Verify(ctx context.Context) error  // verifies all section CRC32Cs
-func (idx *Index) Stats() IndexStats
-func (idx *Index) Close() error                      // non-blocking, idempotent
-
-// Search & inspection
-func (idx *Index) Search(ctx context.Context, pattern string, opts ...Option) ([]Match, error)
-func (idx *Index) SearchIn(ctx context.Context, pattern string, subpaths []string, opts ...Option) ([]Match, error)
-func (idx *Index) SearchFunc(ctx context.Context, pattern string, fn func(Match) bool, opts ...Option) error
-func (idx *Index) SearchEngine(ctx context.Context, eng *Engine, subpaths []string, fn func(Match) bool) error
-func (idx *Index) Candidates(ctx context.Context, pattern string, opts ...Option) (paths []string, pruned bool, err error)
-func (idx *Index) Files(ctx context.Context) iter.Seq[string]
-```
-
-> **Invalidate semantics**: Paths may be absolute or relative to `root`. Passing a directory invalidates its subtree; passing a deleted path tombstones its FileID; passing an ignore file (`.gitignore`, `.ignore`, `.rgignore`) triggers a scoped ignore refresh; new paths are checked against `IndexScope` before entering `dirtyPaths`.
-
----
-
-## 8. Planned CLI Integration
-
-Shared indexing logic lives in `internal/index` (used by both `package ggrep` and `internal/cli`, avoiding any `ggrep → internal/cli → ggrep` import cycle):
-
-| Flag / Env | Behavior |
-|---|---|
-| `--cache` / `GGREP_CACHE=1` | Enable persistent `mmap` trigram index when searching a single directory root (refuses to auto-index `$HOME` or `/` under `GGREP_CACHE=1` unless `--cache` is passed explicitly) |
-| `--no-cache` | Disable index (overrides `GGREP_CACHE=1`) |
-| `--cache-dir=PATH` | Override cache directory |
-| `--cache-rebuild` | Force full index rebuild |
-| `--debug --cache` | Print index telemetry (candidate count, dirty count, refresh ms, fallback reason if bypassed) |
-
-On cold first run, the CLI builds the index and searches in a single pass (or builds in parallel while streaming matches) so first-query latency does not double.
-
----
-
-## 9. Package Layout & Verification Plan
+The rolling window continues across line breaks. For each byte, a 256-entry table folds ASCII uppercase letters to lowercase. A rolling register keeps the last three bytes. For example, `Cache` yields `cac`, `ach` and `che`. A case-sensitive search still uses these folded keys because any exact match also contains their folded forms.
 
 ```text
-internal/index/
-  format.go           # 320B header, 56B FileEntry, 40B DirEntry, 48B IgnoreEntry, 24B TrigramEntry, CRC32C
-  posting.go          # Hybrid EncVarint (delta-varint) + EncBitset encoder/decoder & O(sparse) intersection
-  builder.go          # Sharded bounded-RSS parallel trigram extraction, fstat stability check, atomic replace
-  lock_unix.go        # flock sidecar writer lock
-  lock_windows.go     # LockFileEx sidecar writer lock
-  mmap_unix.go        # Zero-copy mmap / munmap + SetPanicOnFault guard
-  mmap_other.go       # Heap read-and-close fallback (Windows)
-  query.go            # Shared matcher AST -> trigram boolean query compiler & evaluator
-  index.go            # Snapshot/refcount lifecycle, Refresh, Invalidate, Compact, Candidates
-  index_test.go       # Binary round-trip, corruption/truncation, concurrent writers, mprotect(PROT_NONE) Close race test
-  index_homun_test.go # homun differential PBT: candidate containment + exact multiset parity vs uncached Search
-index.go              # Public ggrep.OpenIndex / Index / IndexScope API
+key = ((key << 8) | fold[byte]) & 0xFFFFFF
+shard = key >> 18
 ```
 
-### Mandatory Verification Matrix (`index_homun_test.go` + `index_test.go`)
+Only complete three-byte windows enter the index. A worker uses a flat hash set with linear probing to emit one `(key, fileID)` pair per distinct key per file. A generation counter marks occupied slots. Advancing the counter resets the set between files without clearing the arrays, except on wraparound.
 
-- **Candidate containment** tested separately from **exact match multiset parity** against uncached `ggrep.Search`.
-- Edge-case corpus: `U+212A` (`K`), `U+017F` (`ſ`), `U+FFFD` + invalid UTF-8 bytes, positive & negative globs, `-a`/`--binary`, `--max-bytes 3` on `key\x00abc`, `-U`/`--crlf`/`--null-data`, 0-byte files, `FlagUnindexed` files + tombstones, subpaths, ignore-file edits/creations/deletions, same-size same-mtime edits (via injectable stat), truncated & bit-flipped `.idx` files, concurrent writers, re-entrant `Invalidate`/`Close` from inside `SearchFunc`, and a debug `mprotect(PROT_NONE)` stress test verifying zero use-after-unmap faults.
+If a file exceeds the default limit of 30,000 unique trigrams, the worker discards its entire list and marks the file unindexed. Keeping just the first 30,000 keys could incorrectly eliminate a match late in the file. The Go options `WithMaxTrigramsPerFile` and `WithMaxIndexFileSize` control these limits.
 
----
+### From pairs to a published file
 
-## 10. Future Extensions (Phase 2+)
+The high six bits select one of 64 shards. Workers batch pairs locally before appending under a per-shard lock. Each shard sorts independently by key and then file ID. The shards span disjoint key ranges, so reading them in shard order produces a globally sorted stream without a merge heap.
 
-- **Phase 2 — Block-Level Trigrams & Packed Content Arena (`pack.bin`)**: Partition large files into 64 KB blocks for sharper trigram selectivity (addressing `PM_RESUME`'s 2,936-file false positives), and optionally pack clean text into a single `mmap` arena so literal-free regexes (`\w{5}\s+...`, `\p{Greek}`) run at single-file SIMD/Lazy DFA speeds (~30–40 ms across the Linux kernel).
-- **Phase 3 — OS File Watcher (`FSEvents` / `inotify`) & Local Daemon / MCP Server**: Push-based `RefreshWatch` eliminating even the 41 ms `lstat` floor for long-lived agent harnesses and CLI daemon sessions.
+The builder groups each run of equal keys into a **posting list**, the sorted IDs of files containing that key. It emits the directory and encoded lists, then releases each shard. Peak memory still grows with the number of distinct file–trigram pairs. The shard count limits sorting concurrency, and the per-file limit bounds one file's contribution.
+
+The builder writes a temporary file with a 384-byte header, eight-byte-aligned sections and CRC32C checksums. It syncs and closes the file before publishing it. Unix replaces the path by rename. [Windows](../internal/index/mmap_windows.go) installs a unique generation and switches a `.head` pointer. Existing readers keep their original mapping. See the [disk layout and verification rules](cache.md#disk-format).
+
+### Opening a mapping
+
+The reader validates the header and section bounds, then scans the flag field of each file record to collect unindexed, binary and special-fold IDs. Path lookup uses the sorted file table directly. Opening the index avoids allocating a path map, but the flag scan still scales with file count.
+
+[Unix](../internal/index/mmap_unix.go) uses `debug.SetPanicOnFault` to surface faults during guarded reads as `ErrIndexCorrupt`. [Windows](../internal/index/mmap_windows.go) maps immutable generations with `MapViewOfFile` and runs the read callback directly. If opening an existing index fails, `OpenIndex` attempts a rebuild. If the CLI cannot open or query the index, it can fall back to a live search. Use `idx.Verify(ctx)` for a full section checksum pass.
+
+## Finding and decoding postings
+
+For `cac` (`0x636163`), [lookupTrigram](../internal/index/format.go) takes prefix `0x6361` and searches the half-open range `[jump[0x6361], jump[0x6362])`. The extra entry in the 65,537-element table supplies the end of the final range. Only the third byte varies in a range, leaving at most 256 keys for binary search.
+
+Each 24-byte directory record stores the key, encoding, byte offset, encoded length and document frequency (`df`). The evaluator can order intersections by `df` before touching any posting bytes.
+
+![With 16 file IDs, sparse IDs 1 and 13 encode as hexadecimal 01 0C, while dense IDs 0, 2, 5, 9 and 15 set bits in bytes 25 82.](assets/index-postings.svg)
+
+[The encoder](../internal/index/posting.go) picks a representation for each trigram independently. Let `N` be the number of file table records.
+
+| Condition | Representation | Intersection with the current candidates |
+| --- | --- | --- |
+| `8 × df ≤ N` | Unsigned varints for the first ID and subsequent gaps | Decode successive gaps while advancing through sorted candidate IDs. Stop when either side runs out. |
+| `8 × df > N` | A bitset of `ceil(N / 8)` bytes | Check byte `id >> 3` with mask `1 << (id & 7)` for each candidate. Keep passing IDs in place. |
+
+In the sparse example the second byte is `0C` because the gap is 12. In the dense example the first byte sets bits 0, 2 and 5. The cutoff approximates the point where one byte per ID costs as much as the bitset. Larger gaps can take more bytes, so the rule trades exact size optimization for a cheap decision.
+
+### From a trigram to a path
+
+The rarest trigram in [`acpi_suspend_lowlevel`](#a-measured-query) is `owl`. In the [Linux index](cache.md#disk-format), the prefix `ow` narrows the directory search to 75 keys in the range `[156263, 156338)`. Binary search finds `owl` at entry 156,313.
+
+![The first posting for owl gives file ID 8. Its file record points to seven bytes in PathBlob that spell CREDITS.](assets/index-lookup.svg)
+
+### Reading the offsets
+
+The numbered circles identify sections in the [file layout](cache.md#disk-format). The right column gives absolute byte positions from the start of the file. To resolve a reference within a section, add its relative offset to the section start.
+
+| Target | Section start | Relative offset | Absolute byte |
+| --- | ---: | ---: | ---: |
+| First posting for `owl` | 14,001,064 | 65,446,876 | **79,447,940** |
+| File record 8 | 384 | 8 × 56 = 448 | **832** |
+| First byte of `CREDITS` | 4,447,288 | 99 | **4,447,387** |
+
+The first varint (`0x08`) gives file ID 8. The second (`0x06`) adds a gap of six, yielding ID 14. Each ID points to a file that contains the folded trigram `owl`. The remaining filters can still discard that file before the matcher reads it.
+
+### Storage on the Linux tree
+
+The [measured v3 index](cache.md#benchmarks) contains 115,002,399 distinct file–trigram pairs. The directory records give the following breakdown, excluding directory overhead.
+
+| Encoding | Trigrams | File IDs represented | Posting bytes |
+| --- | ---: | ---: | ---: |
+| Delta varints | 244,363 | 51,147,023 | 57,166,840 |
+| Bitsets | 2,920 | 63,855,376 | 28,986,840 |
+
+Just **1.2% of the keys account for 55.5% of the pairs**. Those common keys would need at least one byte per ID with varints. Their bitsets use about 29 MB instead of at least 63.9 MB. The separate Bloom data occupies another 51,935,232 bytes.
+
+## Compiling a regex
+
+[CompileMatcherQuery](../internal/index/query.go) starts from the matcher's simplified syntax tree or fixed-string plan. It extracts **necessary conditions**. On a stable, up-to-date tree, every eligible matching file must survive candidate selection. Extra candidates cost live reads. An incorrectly excluded file cannot be recovered by the matcher.
+
+![The regex foo.*(bar|baz) becomes foo AND (bar OR baz). Both foo123baz and bar123foo pass the file filter, but only the first matches.](assets/index-query.svg)
+
+In this example, `.*` can consume zero or more characters. The compiler cannot require a trigram spanning that gap. The suffix can also appear in the simplified syntax tree as `ba[rz]`. Expanding the small class recovers the same two alternatives.
+
+| Pattern or node | File condition | Reason |
+| --- | --- | --- |
+| `cache` | `cac AND ach AND che` | All overlapping windows are required. |
+| `foo.*bar` | `foo AND bar` | Both runs occur somewhere in the file. |
+| `foo(bar)?` | `foo` | The optional run may be absent. |
+| `(foo)+` | `foo` | At least one occurrence is required. |
+| `foo\|x` | `ALL` | The single-byte alternative can match without any trigram. |
+| `foo.*(bar\|x)` | `foo` | The broad alternative leaves the outer requirement intact. |
+| Impossible syntax node | `NONE` | No file can satisfy it. |
+
+`ALL` means the filter has no useful restriction. Under AND, an `ALL` child can be dropped. Under OR, one `ALL` child makes the whole union unrestricted. `NONE` has the opposite effect. The compiler flattens nested operators and retains useful siblings when a branch becomes too broad.
+
+### Bounding expansion
+
+- **Adjacent literals and small classes.** The compiler allows up to 16 combinations in a contiguous group. When extending a group would exceed the bound, it flushes that group and starts another. Zero-width assertions consume no bytes. Optional or variable gaps break adjacency.
+- **Unicode case folding.** The compiler expands short rune windows independently, up to 16 folded variants per window. It skips a window if expansion would exceed the limit. U+FFFD can match invalid UTF-8, so it breaks guaranteed byte runs.
+- **ASCII special cases.** Unicode case-insensitive matches for `k` and `s` can involve `K` and `ſ`. The query carries a flag to reinclude files marked `FlagSpecialFold`. The four-byte filter also skips affected windows for ASCII runs under Unicode case folding.
+
+## Executing the query
+
+The [evaluator](../internal/index/query.go) returns file IDs and a flag indicating whether a restrictive plan was used. A restrictive plan can still return every file. The [CLI example](cache.md#reading-the-debug-counters) shows why `pruned=true` alone cannot measure selectivity.
+
+### AND starts with the shortest list
+
+1. Resolve direct trigram children and sort their descriptors by ascending `df`. A missing required key immediately empties the indexed part of the result.
+2. Decode the shortest list. Intersect subsequent lists in place, testing bitsets directly and streaming varints.
+3. Stop on an empty result. After at least two direct lists, the evaluator can stop intersecting when **32 or fewer IDs** remain. It also skips remaining compound children when an existing result has at most 32 IDs.
+4. Apply any required four-byte tests to the survivors with Bloom filters.
+
+Skipping a required intersection leaves a superset. This saves posting reads at the cost of possibly opening more files. The same shortcut would be unsafe for a union because an unread branch might add new files.
+
+### OR abandons broad unions
+
+OR merges sorted child results and removes duplicates. If any child returns an unrestricted result, the union becomes unrestricted. The same happens when the accumulated union **exceeds** `floor(0.40 × N)`. If that cutoff is below 64, the implementation uses `N` instead. With 100 records, the cutoff is therefore 100. With 1,000 records it is 400.
+
+An unrestricted union inside AND leaves other required conditions usable. An unrestricted root makes the resolver consider every eligible base file.
+
+### Bloom filters test longer byte sequences
+
+A file containing `cac ach che` can pass all trigram tests for `cache`. A four-byte test for `cach` or `ache` can still reject it. The small file in the [worked example](cache.md#worked-example) goes straight to the matcher because only indexed files of at least 32 KiB receive a filter.
+
+The [Bloom builder](../internal/index/bloom.go) targets `floor(fileBytes / 16)` bytes, rounds up to a power of two and clamps the result to 1–64 KiB. A 64 KiB file gets a 4 KiB filter. Each folded four-byte key `g` sets two bits using 32-bit arithmetic.
+
+```text
+mask = 8 × filterBytes − 1
+bit1 = (g × 0x9E3779B1) & mask
+bit2 = ((g XOR (g >> 16)) × 0x85EBCA6B) & mask
+```
+
+One clear bit rules out that required sequence. Two set bits may come from other keys. The filter also loses ordering between sequences. A missing filter always lets the file through. The compiler collects required sequences conservatively from mandatory literal runs, and the evaluator probes them on the AND path.
+
+### A measured query
+
+![On the v3 Linux tree, 79,409 records narrow to 2,155 files with owl, 29 after intersections, 17 after Bloom probes, and 8 matching files with 14 matching lines.](assets/index-candidates.svg)
+
+For `acpi_suspend_lowlevel`, the following trace comes from the [v3 benchmark corpus](cache.md#benchmarks). The row shows how many IDs remain after each direct posting is applied.
+
+| Trigram | `owl` | `wle` | `cpi` | `acp` | `usp` | `pi_` | `sus` | `i_s` | `d_l` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| IDs left | 2,155 | 1,509 | 124 | 99 | 51 | 47 | 47 | 36 | 29 |
+
+The ninth list crosses the early-stop threshold. Testing the 18 required four-byte sequences eliminates another 12 files. No dirty or unindexed paths were added in this run. The live matcher finds 14 matching lines across eight files. The CLI reports the final 17 candidates. The intermediate counts come from tracing `evaluateQuery`.
+
+## Refresh and snapshots
+
+[Candidate resolution](../internal/index/index.go) combines the query result with paths that need separate treatment. For a restrictive query, the following pseudocode describes the set operations.
+
+```text
+ids   = indexed hits ∪ unindexed IDs
+ids   = ids ∪ applicable binary and special-fold IDs
+ids   = ids − masked IDs − deleted records − symlink records
+paths = unique(paths for eligible IDs ∪ dirty paths)
+return sorted(paths within the requested subpaths)
+```
+
+The distinction between IDs and paths matters. Editing `util.go` masks its old ID and adds its current path. Subtracting deleted paths after the union would accidentally discard the replacement. [The change example](cache.md#invalidation) covers additions, edits and removals.
+
+### Pinning a generation
+
+![Reader 1 holds mapping A through an edit and a rebuild. Reader 2 shares A with a new overlay. Reader 3 uses B. A is released after both earlier readers finish.](assets/index-snapshots.svg)
+
+The index holds a mutex while pinning or swapping its current snapshot. Each snapshot references an immutable overlay and a separately reference-counted mapping. An overlay update clones the two maps and shares the base. A reader releases its snapshot when it finishes accessing mapped data.
+
+Content queries return owned path strings. [WalkCachedTree](../internal/index/tree.go) can instead expose a path backed by the mapping for the duration of its callback. A caller that retains it must copy it. A pin protects the index memory. Files on disk can still change between validation and a read.
+
+### Refresh, rebuild and compaction
+
+Strict content refresh checks ignore inputs, directories and file metadata. It rewalks changed subtrees to discover additions, masks removed IDs and rechecks dirty paths. An ignore change can alter the scope of entire subtrees and triggers a rebuild. Cached tree walks use a cheaper directory and ignore check and fall back to a live walk on uncertainty.
+
+Compaction can start when `dirtyPaths + deletedIDs > max(64, floor(N / 100))`, counting entries in both maps. It rebuilds from the live tree, loads the new mapping, then replays recorded `Invalidate` calls against the new generation. Replaying paths avoids carrying IDs across builds. A CLI process may exit before background work finishes.
+
+## Cost model
+
+Let `N` be file records, `D` directories, `B` bytes scanned, `P` distinct file–trigram pairs, `K` current candidate IDs and `U` overlay entries. Costs below count operations and exclude filesystem latency.
+
+| Stage | Cost and trade-off |
+| --- | --- |
+| Build | Expected `O(B)` extraction with hash deduplication, plus path sorting and `O(Σ Pᵢ log Pᵢ)` sorting across shards. Pairs alone take `O(P)` memory, in addition to buffers and encoded sections. |
+| Open | Map the file and scan `O(N)` flags to collect exceptional IDs. Full section verification reads the entire index separately. |
+| Strict refresh | An unchanged full tree requires `O(N + D)` metadata checks plus ignore input reads. Tree validation skips the `N` file checks. |
+| Intersect one more list | `O(K)` bit tests for a bitset or `O(K + df)` worst-case work for a varint list. |
+| Bloom probes | At most two bit probes per required four-byte key per surviving filtered file. |
+| Return paths | Deduplicate and sort the final `C` paths in `O(C log C)` comparisons. The matcher still reads candidate content. |
+| Manual invalidation | Copy `O(U)` overlay entries per batch. Existing file lookup takes `O(log N)` path comparisons plus scope checks. Deletions and directories can scan all `N` records for descendants. |
+
+A long distinctive literal can reduce live reads dramatically. An unselective query still pays for refresh and path handling. Compare [cached and uncached runs](cache.md#benchmarks) before choosing a mode for a workload.
+
+## Verification
+
+The [index tests](../internal/index/index_test.go) exercise corruption recovery, Unicode handling, Bloom pruning and concurrent close/compaction. The [public API tests](../index_homun_test.go) exercise state changes and concurrent operations. Run these from the repository root.
+
+```sh
+GOEXPERIMENT=simd go test . ./internal/index ./internal/cli
+GOEXPERIMENT=simd go test ./internal/index -run '^$' -bench 'Posting|Bloom|Candidates' -benchmem
+```

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="304" viewBox="0 0 880 304" role="img" aria-labelledby="title desc">
+  <title id="title">From a regex to file sets</title>
+  <desc id="desc">foo followed by any gap and either bar or baz requires foo and at least one of bar or baz. The file index loses order and distance.</desc>
+  <style>text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif } .mono { font-family: "SFMono-Regular", Menlo, Consolas, monospace }</style>
+  <rect x="1" y="1" width="878" height="302" rx="16" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="24" y="36" text-anchor="start" font-size="20" fill="#0f203b" font-weight="700">From a regex to file sets</text>
+  <rect x="23" y="59" width="246" height="203" rx="10" fill="#fff" stroke="#cbd5e1"/>
+  <text x="146" y="91" text-anchor="middle" font-size="14" fill="#1d4ed8" font-weight="700">REGEX</text>
+  <text x="146" y="151" text-anchor="middle" font-size="20" fill="#0f203b" font-weight="700" class="mono">foo.*(bar|baz)</text>
+  <text x="146" y="194" text-anchor="middle" font-size="16" fill="#475569">Order matters</text>
+  <text x="146" y="218" text-anchor="middle" font-size="16" fill="#475569">The gap can be empty</text>
+  <path d="M279 159h27m-6-6 6 6-6 6" stroke="#475569" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+  <rect x="316" y="59" width="250" height="203" rx="10" fill="#fff" stroke="#cbd5e1"/>
+  <text x="441" y="91" text-anchor="middle" font-size="14" fill="#1d4ed8" font-weight="700">FILE FILTER</text>
+  <path d="M441 130V144H380V158M441 144H493V158M493 188V199H443V213M493 199H532V213" stroke="#475569" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+  <rect x="411" y="104" width="60" height="30" rx="7" fill="#0f203b" stroke="#0f203b"/>
+  <text x="441" y="125" text-anchor="middle" font-size="16" fill="#fff" font-weight="700" class="mono">AND</text>
+  <rect x="350" y="158" width="60" height="30" rx="7" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="380" y="179" text-anchor="middle" font-size="16" fill="#1d4ed8" font-weight="700" class="mono">foo</text>
+  <rect x="463" y="158" width="60" height="30" rx="7" fill="#0f203b" stroke="#0f203b"/>
+  <text x="493" y="179" text-anchor="middle" font-size="16" fill="#fff" font-weight="700" class="mono">OR</text>
+  <rect x="413" y="213" width="60" height="30" rx="7" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="443" y="234" text-anchor="middle" font-size="16" fill="#1d4ed8" font-weight="700" class="mono">bar</text>
+  <rect x="502" y="213" width="60" height="30" rx="7" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="532" y="234" text-anchor="middle" font-size="16" fill="#1d4ed8" font-weight="700" class="mono">baz</text>
+  <path d="M576 159h27m-6-6 6 6-6 6" stroke="#475569" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+  <rect x="613" y="59" width="244" height="203" rx="10" fill="#fff" stroke="#cbd5e1"/>
+  <text x="735" y="91" text-anchor="middle" font-size="14" fill="#047857" font-weight="700">LIVE MATCHER</text>
+  <text x="735" y="131" text-anchor="middle" font-size="18" fill="#0f203b" font-weight="700" class="mono">foo123baz</text>
+  <text x="735" y="155" text-anchor="middle" font-size="16" fill="#047857" font-weight="700">Match</text>
+  <text x="735" y="205" text-anchor="middle" font-size="18" fill="#0f203b" font-weight="700" class="mono">bar123foo</text>
+  <text x="735" y="229" text-anchor="middle" font-size="16" fill="#475569" font-weight="700">Rejected</text>
+  <path d="M635 174h201" stroke="#cbd5e1" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+  <text x="440" y="288" text-anchor="middle" font-size="16" fill="#475569">Both files pass the filter. Only one has the required order.</text>
+</svg>

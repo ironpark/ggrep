@@ -22,7 +22,7 @@
 - **Persistenter `mmap`-Trigramm-Index**: In der CLI standardmäßig aktiviert (deaktivierbar über `--no-cache` / `GGREP_CACHE=0`) sowie per `ggrep.OpenIndex`-Go-API mit inkrementellem `RefreshStrict` / `RefreshManual` (`Invalidate`) für schnelle wiederholte Suchen und KI-Agenten.
 - **Go-Bibliothek, `io/fs.FS` & Standard-`regexp`-Drop-in**: Importierbares `package ggrep` (`Engine`, `SearchFS`, `OpenIndex`) sowie `github.com/ironpark/ggrep/regexp` als 1-Zeilen-Drop-in-Ersatz für Go's Standardpaket `regexp`.
 
-Siehe [docs/architecture.md](architecture.md) für die Engine-Architektur, [docs/trigram-index-design.md](trigram-index-design.md) für das Design des `mmap`-Trigramm-Index und [docs/benchmarks.md](benchmarks.md) für alle Benchmark-Ergebnisse.
+[Architektur](architecture.md) · [Cache und Invalidierung](cache.md) · [Aufbau und Algorithmen des v3-Index](trigram-index-design.md) · [Benchmarks](benchmarks.md)
 
 ## Installation
 
@@ -222,7 +222,7 @@ matches, err = eng.Search(ctx)
 ### Persistenter `mmap`-Trigramm-Index (für wiederholte Suchen / KI-Agenten)
 
 ```go
-// Externen mmap-Trigramm-Index öffnen oder erstellen (gespeichert in UserCacheDir/ggrep/v1)
+// v3-Index im konfigurierten Cache-Verzeichnis öffnen oder erstellen
 idx, err := ggrep.OpenIndex(ctx, repoRoot,
 	ggrep.WithRefreshMode(ggrep.RefreshStrict), // oder RefreshManual + idx.Invalidate(paths...)
 )
@@ -272,7 +272,7 @@ gg -g "*.rs" -g "!**/target/**" "fn main"
 # Persistenter mmap-Trigramm-Index (standardmäßig aktiv, ~/.cache/ggrep/v1 unter macOS/Linux)
 gg "PM_RESUME" ./linux
 gg --cache-rebuild "PM_RESUME" ./linux
-gg --cache-clear
+# gg --cache-clear   # Cache für alle Suchwurzeln im Cache-Verzeichnis löschen
 gg --no-cache "init_task_struct" ./linux   # oder GGREP_CACHE=0
 
 # Kontextzeilen, Trefferanzahl, JSON Lines, Ersetzung, Strategie-Debugging
@@ -287,25 +287,27 @@ gg --debug "func [A-Za-z_]+\("
 `gg` bietet integrierte Kompatibilitätsmodi auf Basis derselben SIMD/DFA-Engine und desselben parallelen Walkers — nutzbar über ein führendes Modus-Flag oder automatisch via `argv[0]` bei Verlinkung als `grep`/`egrep`/`fgrep`, `find` oder `fd`:
 
 ```bash
-# POSIX/GNU-grep-Modus (Standard: stdin, rekursiv mit -r ohne .gitignore, BRE->ERE, --cache / GGREP_CACHE=1)
+# POSIX/GNU-grep-Modus (Standard: stdin, rekursiv mit -r ohne .gitignore, BRE->ERE)
 gg --grep -rn --include="*.go" --exclude-dir=vendor "func " ./src
-gg --grep --cache -rni "PM_RESUME" ./linux
+gg --grep -rni "PM_RESUME" ./linux
 echo "foo+bar" | gg --grep "foo+bar"
 
-# POSIX/GNU-find-Modus (Ausdrücke, -name/-type/-maxdepth/-size/-mtime/-prune/-exec/-delete, --cache / GGREP_CACHE=1)
+# POSIX/GNU-find-Modus (Ausdrücke, -name/-type/-maxdepth/-size/-mtime/-prune/-exec/-delete)
 gg --find . \( -name .git -o -name vendor \) -prune -o -type f -name "*.go" -print
-gg --find --cache ./linux -name "*.c" -type f
+gg --find ./linux -name "*.c" -type f
 gg --find ./src -type f -size +10k -exec wc -l {} +
 
-# Moderner fd-Modus (Smart-Case-Regex, beachtet .gitignore, überspringt versteckte Dateien, -x/-X-Platzhalter, --cache / GGREP_CACHE=1)
+# Moderner fd-Modus (Smart-Case-Regex, beachtet .gitignore, überspringt versteckte Dateien, -x/-X-Platzhalter)
 gg --fd "handler" -e go -t f -d 3
-gg --fd --cache -e c -t f . ./linux
+gg --fd -e c -t f . ./linux
 gg --fd -e md "" . -x echo "{/.}" "{/}"
 ```
 
 ### Konfigurationsdatei
 
-`gg` liest optional eine INI/TOML-lite-Konfigurationsdatei unter `~/.config/ggrep/config` (macOS/Linux, bzw. `$XDG_CONFIG_HOME/ggrep/config`) oder `%APPDATA%\ggrep\config` (Windows; überschreibbar per `GGREP_CONFIG_PATH`). Vorrang: `CLI-Flags > Umgebungsvariablen > Konfigurationsdatei > Standard`. `--no-config` ignoriert sowohl diese Datei als auch `RIPGREP_CONFIG_PATH`:
+`gg` liest optional eine INI/TOML-lite-Konfigurationsdatei unter `~/.config/ggrep/config` (macOS/Linux, bzw. `$XDG_CONFIG_HOME/ggrep/config`) oder `%APPDATA%\ggrep\config` (Windows; überschreibbar per `GGREP_CONFIG_PATH`). Vorrang: `CLI-Flags > Umgebungsvariablen > Konfigurationsdatei > Standard`.
+
+Im ripgrep-Modus überspringt `--no-config` die Einstellungen aus `[rg]`, `RIPGREP_CONFIG_PATH` und `[cache].enabled`. Der Index kann weiterhin `dir` und `max_size` lesen. Mit `--no-cache` lässt sich der Cache abschalten.
 
 ```ini
 [cache]

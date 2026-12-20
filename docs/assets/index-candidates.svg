@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="264" viewBox="0 0 880 264" role="img" aria-labelledby="title desc">
+  <title id="title">Where the candidates go</title>
+  <desc id="desc">The v3 Linux index has 79,409 file records. The rarest trigram occurs in 2,155 files. Nine postings leave 29 candidates, Bloom leaves 17, and eight files match.</desc>
+  <style>text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif } .mono { font-family: "SFMono-Regular", Menlo, Consolas, monospace }</style>
+  <rect x="1" y="1" width="878" height="262" rx="16" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="24" y="36" text-anchor="start" font-size="20" fill="#0f203b" font-weight="700">Where the candidates go</text>
+  <text x="852" y="36" text-anchor="end" font-size="17" fill="#1d4ed8" font-weight="700" class="mono">acpi_suspend_lowlevel</text>
+  <rect x="20" y="62" width="152" height="138" rx="10" fill="#fff" stroke="#cbd5e1"/>
+  <text x="96" y="92" text-anchor="middle" font-size="16" fill="#475569" font-weight="700">Base records</text>
+  <text x="96" y="140" text-anchor="middle" font-size="32" fill="#0f203b" font-weight="700">79,409</text>
+  <text x="96" y="176" text-anchor="middle" font-size="16" fill="#475569">All file IDs</text>
+  <path d="M178 122l7 7-7 7" stroke="#475569" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+  <rect x="192" y="62" width="152" height="138" rx="10" fill="#fff" stroke="#cbd5e1"/>
+  <text x="268" y="92" text-anchor="middle" font-size="16" fill="#475569" font-weight="700">Rarest gram</text>
+  <text x="268" y="140" text-anchor="middle" font-size="32" fill="#1d4ed8" font-weight="700">2,155</text>
+  <text x="268" y="176" text-anchor="middle" font-size="16" fill="#475569">owl</text>
+  <path d="M350 122l7 7-7 7" stroke="#475569" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+  <rect x="364" y="62" width="152" height="138" rx="10" fill="#fff" stroke="#cbd5e1"/>
+  <text x="440" y="92" text-anchor="middle" font-size="16" fill="#475569" font-weight="700">Intersection</text>
+  <text x="440" y="140" text-anchor="middle" font-size="32" fill="#1d4ed8" font-weight="700">29</text>
+  <text x="440" y="176" text-anchor="middle" font-size="16" fill="#475569">9 lists read</text>
+  <path d="M522 122l7 7-7 7" stroke="#475569" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+  <rect x="536" y="62" width="152" height="138" rx="10" fill="#fff" stroke="#cbd5e1"/>
+  <text x="612" y="92" text-anchor="middle" font-size="16" fill="#475569" font-weight="700">Bloom filter</text>
+  <text x="612" y="140" text-anchor="middle" font-size="32" fill="#047857" font-weight="700">17</text>
+  <text x="612" y="176" text-anchor="middle" font-size="16" fill="#475569">18 four-grams</text>
+  <path d="M694 122l7 7-7 7" stroke="#475569" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+  <rect x="708" y="62" width="152" height="138" rx="10" fill="#fff" stroke="#cbd5e1"/>
+  <text x="784" y="92" text-anchor="middle" font-size="16" fill="#475569" font-weight="700">Live matches</text>
+  <text x="784" y="140" text-anchor="middle" font-size="32" fill="#047857" font-weight="700">8</text>
+  <text x="784" y="176" text-anchor="middle" font-size="16" fill="#475569">14 lines</text>
+  <text x="440" y="236" text-anchor="middle" font-size="16" fill="#475569">The intersection stops at 29 files. The remaining 10 trigram lists can be skipped.</text>
+</svg>

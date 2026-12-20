@@ -70,13 +70,16 @@ While `ripgrep` parallelizes **across** files (one thread per file), it searches
 - **`io/fs.FS` Support**: All traversal, ignore, glob, and type-filtering logic also operates over arbitrary `io/fs.FS` trees (`embed.FS`, `fstest.MapFS`, `zip.Reader`, `os.DirFS`).
 - **Zero-Alloc Character Encoding Transcoding (`internal/searcher/encoding.go`)**: Supports `-E`/`--encoding` (`auto` with automatic UTF-16LE/BE BOM detection, `none`, `utf-8`, `utf-16`, `utf-16le`, `utf-16be`, `latin1`/`iso-8859-1`, and `windows-1252`/`cp1252`). On plain UTF-8 inputs under `auto`, the check inspects 2 bytes with zero allocations.
 
-## 5. Persistent `mmap` Trigram & 4-Gram Bloom Index (`internal/index`)
+## 5. Persistent index v3 (`internal/index`)
 
-See [docs/trigram-index-design.md](trigram-index-design.md) for the full specification. Key runtime properties:
-- **Zero-Pollute External Storage (`v2`)**: Stored under `os.UserCacheDir()/ggrep/v1` with `0700`/`0600` permissions, sidecar writer locking, and atomic generation pointers (supporting read-only `mmap` on Unix and `MapViewOfFile` on Windows).
-- **Hybrid Postings + 4-Gram Bloom**: Sparse trigram lists use delta-varint encoding; dense lists (`DocFreq > N/8`) switch to raw bitsets for O(1) intersection; large files (≥ 32 KB) also store a compact 4-gram Bloom filter to cut false positives on high-frequency trigrams.
-- **Refcounted Snapshot Lifecycle**: Concurrent `Search`/`Compact`/`Close` operate on immutable refcounted base + dirty-overlay snapshots, deferring `munmap` until the last reader releases its lease.
-- **Batched Incremental Refresh**: `RefreshStrict` verifies file/directory metadata (including `ctime`, racy-clean guard, and ignore-file content hashes; using batched per-directory `ReadDir` on Windows NTFS), while `RefreshManual` + `Invalidate(paths...)` enables sub-millisecond in-process queries.
+Eligible directory searches use the cache by default. The CLI selects an index by root and traversal scope. See the [cache guide](cache.md) for scope sharing, bypass rules and configuration.
+
+![Content queries check files and run the matcher on candidates. Tree queries validate directories before using cached paths.](assets/cache-overview.svg)
+
+- **Build.** The [builder](trigram-index-design.md#building-the-index) deduplicates folded trigrams per file and sorts pairs across 64 shards. The index stores paths, metadata, postings and optional four-byte Bloom filters.
+- **Search.** The [query compiler](trigram-index-design.md#compiling-a-regex) derives necessary conditions from a regex or fixed strings. Sparse postings use delta varints. For dense postings a bit lookup costs constant time per candidate, so intersecting `K` candidates takes `O(K)` time.
+- **Refresh.** Strict content searches check ignore inputs and metadata before resolving candidates. Cached tree walks validate directories and ignore inputs, falling back to a live walk when necessary. In manual mode the application reports edits or requests a refresh.
+- **Publication.** [Reference-counted snapshots](trigram-index-design.md#refresh-and-snapshots) let active readers retain an older mapping while new queries use an updated overlay or rebuilt index.
 
 ## 6. CLI, Multi-Call Modes, Output Formatting & Verification (`internal/cli`, `internal/printer`)
 
