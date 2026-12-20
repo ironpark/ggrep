@@ -1101,3 +1101,120 @@ func TestExtendedFindFdGrepAndEncodingParity(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigurableDefaultMode(t *testing.T) {
+	dir := makeModeFixture(t)
+	cfgDir := t.TempDir()
+	cfgPath := filepath.Join(cfgDir, "config")
+	t.Setenv("GGREP_CONFIG_PATH", cfgPath)
+	t.Setenv("GGREP_MODE", "")
+
+	// 1. Config file sets default mode to grep (BRE: '+' is literal).
+	if err := os.WriteFile(cfgPath, []byte("mode = \"grep\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.RunWithProgram("/usr/local/bin/gg", []string{"foo+bar"}, strings.NewReader("foo+bar\nfoooobar\n"), &out, &errBuf)
+		if code != 0 || out.String() != "foo+bar\n" {
+			t.Fatalf("config mode=grep BRE: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+
+	// 2. --no-config ignores config file mode and falls back to ripgrep (ERE: '+' is quantifier).
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.RunWithProgram("gg", []string{"--no-config", "foo+bar"}, strings.NewReader("foo+bar\nfoooobar\n"), &out, &errBuf)
+		if code != 0 || out.String() != "foooobar\n" {
+			t.Fatalf("--no-config fallback to rg: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+
+	// 3. Explicit --rg overrides config mode=grep (and GGREP_MODE=grep).
+	t.Setenv("GGREP_MODE", "grep")
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.RunWithProgram("gg", []string{"--rg", "foo+bar"}, strings.NewReader("foo+bar\nfoooobar\n"), &out, &errBuf)
+		if code != 0 || out.String() != "foooobar\n" {
+			t.Fatalf("explicit --rg override: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+
+	// 4. Symlink argv[0]="rg" always stays in ripgrep mode even when GGREP_MODE=grep.
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.RunWithProgram("/opt/homebrew/bin/rg", []string{"foo+bar"}, strings.NewReader("foo+bar\nfoooobar\n"), &out, &errBuf)
+		if code != 0 || out.String() != "foooobar\n" {
+			t.Fatalf("argv[0]=rg ignores GGREP_MODE: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+
+	// 5. GGREP_MODE overrides config file for egrep, fgrep, find, fd.
+	t.Setenv("GGREP_MODE", "egrep")
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"foo+bar"}, strings.NewReader("foo+bar\nfoooobar\n"), &out, &errBuf)
+		if code != 0 || out.String() != "foooobar\n" {
+			t.Fatalf("GGREP_MODE=egrep: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+
+	t.Setenv("GGREP_MODE", "fgrep")
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"a.*b"}, strings.NewReader("a.*b\naxxxb\n"), &out, &errBuf)
+		if code != 0 || out.String() != "a.*b\n" {
+			t.Fatalf("GGREP_MODE=fgrep: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+
+	t.Setenv("GGREP_MODE", "find")
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{dir, "-name", "alpha.go"}, nil, &out, &errBuf)
+		if code != 0 || !strings.Contains(out.String(), "alpha.go") {
+			t.Fatalf("GGREP_MODE=find: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+
+	t.Setenv("GGREP_MODE", "fd")
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"-e", "md", "", dir}, nil, &out, &errBuf)
+		if code != 0 || !strings.Contains(out.String(), "leaf.md") {
+			t.Fatalf("GGREP_MODE=fd: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+
+	// 6. Explicit --egrep and --fgrep leading flags override GGREP_MODE=fd.
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--egrep", "foo+bar"}, strings.NewReader("foo+bar\nfoooobar\n"), &out, &errBuf)
+		if code != 0 || out.String() != "foooobar\n" {
+			t.Fatalf("explicit --egrep: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+		out.Reset()
+		errBuf.Reset()
+		code = cli.Run([]string{"--fgrep", "a.*b"}, strings.NewReader("a.*b\naxxxb\n"), &out, &errBuf)
+		if code != 0 || out.String() != "a.*b\n" {
+			t.Fatalf("explicit --fgrep: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+
+	// 7. gg management commands (--cache-clear, --link-status) keep working even when GGREP_MODE=grep.
+	t.Setenv("GGREP_MODE", "grep")
+	{
+		cacheDir := t.TempDir()
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--cache-dir", cacheDir, "--cache-clear"}, nil, &out, &errBuf)
+		if code != 0 || !strings.Contains(out.String(), "cleared 0 cache file(s)") {
+			t.Fatalf("management --cache-clear under GGREP_MODE=grep: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+		out.Reset()
+		errBuf.Reset()
+		code = cli.Run([]string{"--link-status=" + t.TempDir()}, nil, &out, &errBuf)
+		if code != 0 || !strings.Contains(out.String(), "rg") {
+			t.Fatalf("management --link-status under GGREP_MODE=grep: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+}

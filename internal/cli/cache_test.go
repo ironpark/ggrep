@@ -14,11 +14,14 @@ func TestMain(m *testing.M) {
 	if err == nil {
 		prevCache := os.Getenv("GGREP_CACHE_DIR")
 		prevCfg := os.Getenv("GGREP_CONFIG_PATH")
+		prevMode := os.Getenv("GGREP_MODE")
 		_ = os.Setenv("GGREP_CACHE_DIR", dir)
 		_ = os.Setenv("GGREP_CONFIG_PATH", filepath.Join(dir, "nonexistent-config"))
+		_ = os.Setenv("GGREP_MODE", "")
 		code := m.Run()
 		_ = os.Setenv("GGREP_CACHE_DIR", prevCache)
 		_ = os.Setenv("GGREP_CONFIG_PATH", prevCfg)
+		_ = os.Setenv("GGREP_MODE", prevMode)
 		_ = os.RemoveAll(dir)
 		os.Exit(code)
 	}

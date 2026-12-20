@@ -116,3 +116,66 @@ func TestDefaultConfigPath(t *testing.T) {
 		t.Fatalf("DefaultConfigPath() with XDG = (%q, %v), want (%q, nil)", gotXDG, err, wantXDG)
 	}
 }
+
+func TestParseConfigModeAndResolve(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{"top-level mode", "mode = \"grep\"\n", "grep"},
+		{"top-level default_mode", "default_mode = fd\n", "fd"},
+		{"default section", "[default]\nmode = \"find\"\n", "find"},
+		{"general section alias", "[general]\ndefault-mode = \"fdfind\"\n", "fd"},
+		{"ripgrep alias", "mode = ripgrep\n", "rg"},
+		{"gg alias", "mode = gg\n", "rg"},
+		{"egrep", "mode = egrep\n", "egrep"},
+		{"fgrep", "mode = fgrep\n", "fgrep"},
+		{"invalid ignored", "mode = unknown_tool\n", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := ParseConfig(strings.NewReader(tc.src))
+			if err != nil {
+				t.Fatalf("ParseConfig failed: %v", err)
+			}
+			if cfg.Mode != tc.want {
+				t.Fatalf("cfg.Mode = %q, want %q", cfg.Mode, tc.want)
+			}
+		})
+	}
+
+	cfgDir := t.TempDir()
+	cfgPath := filepath.Join(cfgDir, "config")
+	if err := os.WriteFile(cfgPath, []byte("mode = \"grep\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv(EnvConfigPath, filepath.Join(cfgDir, "missing"))
+	t.Setenv(EnvMode, "")
+	if got := ResolveDefaultMode(false); got != "rg" {
+		t.Fatalf("ResolveDefaultMode(missing config) = %q, want rg", got)
+	}
+
+	t.Setenv(EnvConfigPath, cfgPath)
+	if got := ResolveDefaultMode(false); got != "grep" {
+		t.Fatalf("ResolveDefaultMode(from config) = %q, want grep", got)
+	}
+	if got := ResolveDefaultMode(true); got != "rg" {
+		t.Fatalf("ResolveDefaultMode(noConfig=true) = %q, want rg", got)
+	}
+
+	t.Setenv(EnvMode, "find")
+	if got := ResolveDefaultMode(false); got != "find" {
+		t.Fatalf("ResolveDefaultMode(GGREP_MODE=find) = %q, want find", got)
+	}
+	if got := ResolveDefaultMode(true); got != "find" {
+		t.Fatalf("ResolveDefaultMode(GGREP_MODE=find, noConfig=true) = %q, want find", got)
+	}
+
+	// Invalid GGREP_MODE falls back to config file.
+	t.Setenv(EnvMode, "not-a-mode")
+	if got := ResolveDefaultMode(false); got != "grep" {
+		t.Fatalf("ResolveDefaultMode(invalid env) = %q, want grep", got)
+	}
+}

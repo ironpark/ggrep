@@ -12,6 +12,9 @@ import (
 // EnvConfigPath overrides the default ggrep configuration file location.
 const EnvConfigPath = "GGREP_CONFIG_PATH"
 
+// EnvMode overrides the default CLI mode ("rg", "grep", "egrep", "fgrep", "find", "fd").
+const EnvMode = "GGREP_MODE"
+
 // CacheConfig holds settings from the [cache] section of the ggrep config file.
 type CacheConfig struct {
 	Enabled *bool
@@ -21,8 +24,45 @@ type CacheConfig struct {
 
 // Config represents the parsed ggrep configuration file.
 type Config struct {
+	Mode   string // default CLI mode ("rg", "grep", "egrep", "fgrep", "find", "fd"); empty = unset
 	Cache  CacheConfig
 	RGArgs []string // flags derived from the [rg] section
+}
+
+// NormalizeMode canonicalizes a CLI mode name.
+// Supported canonical names: "rg", "grep", "egrep", "fgrep", "find", "fd".
+// Aliases: "ripgrep"/"gg" -> "rg", "fdfind" -> "fd".
+func NormalizeMode(s string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "rg", "ripgrep", "gg":
+		return "rg", true
+	case "grep":
+		return "grep", true
+	case "egrep":
+		return "egrep", true
+	case "fgrep":
+		return "fgrep", true
+	case "find":
+		return "find", true
+	case "fd", "fdfind":
+		return "fd", true
+	default:
+		return "", false
+	}
+}
+
+// ResolveDefaultMode returns the effective default CLI mode using precedence:
+// GGREP_MODE env var > config file mode (unless noConfig is true) > "rg".
+func ResolveDefaultMode(noConfig bool) string {
+	if mode, ok := NormalizeMode(os.Getenv(EnvMode)); ok {
+		return mode
+	}
+	if !noConfig {
+		if cfg := LoadConfig(); cfg.Mode != "" {
+			return cfg.Mode
+		}
+	}
+	return "rg"
 }
 
 // DefaultConfigPath returns GGREP_CONFIG_PATH when set, or otherwise:
@@ -68,6 +108,7 @@ func LoadConfig() Config {
 
 // ParseConfig parses ggrep's lightweight INI/TOML-lite configuration format.
 // Supported sections:
+//   - top-level / [default] / [general]: mode / default_mode ("rg", "grep", "egrep", "fgrep", "find", "fd")
 //   - [cache]: enabled (bool), dir (path, expands ~/), max_size (ParseCacheSize syntax)
 //   - [rg]: key = true | "value" | ["v1", "v2"] converted to CLI flags
 //
@@ -97,6 +138,13 @@ func ParseConfig(r io.Reader) (Config, error) {
 		}
 
 		switch section {
+		case "", "default", "general":
+			switch strings.ToLower(key) {
+			case "mode", "default_mode", "default-mode":
+				if m, ok := NormalizeMode(unquoteConfigVal(val)); ok {
+					cfg.Mode = m
+				}
+			}
 		case "cache":
 			switch strings.ToLower(key) {
 			case "enabled":

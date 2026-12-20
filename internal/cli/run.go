@@ -36,19 +36,13 @@ func resolvedVersion() string {
 
 // Run executes gg with the given arguments and streams, returning a ripgrep-compatible exit code:
 // 0 = match found (or info command succeeded), 1 = no match found, 2 = error.
-// If argv[0] is --grep, --find, or --fd, Run dispatches into the corresponding compatibility mode.
+// Leading --rg, --grep, --egrep, --fgrep, --find, or --fd selects the mode explicitly;
+// otherwise the default mode is resolved from GGREP_MODE, config file, or ripgrep ("rg").
 func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	if len(argv) > 0 {
-		switch argv[0] {
-		case "--grep":
-			return runGrep(argv[1:], stdin, stdout, stderr)
-		case "--find":
-			return runFind(argv[1:], stdin, stdout, stderr)
-		case "--fd":
-			return runFd(argv[1:], stdin, stdout, stderr)
-		}
+	if code, handled := dispatchLeadingModeFlag(argv, stdin, stdout, stderr); handled {
+		return code
 	}
-	return runRipgrep(argv, stdin, stdout, stderr)
+	return dispatchDefault(argv, stdin, stdout, stderr)
 }
 
 func runRipgrep(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -551,9 +545,11 @@ USAGE:
   gg [OPTIONS] -e PATTERN ... [PATH ...]
   gg [OPTIONS] -f PATTERNFILE ... [PATH ...]
   gg [OPTIONS] --files [PATH ...]
-  gg --grep [GREP_OPTIONS] PATTERN [PATH ...]   (POSIX/GNU grep mode)
+  gg --rg [RG_OPTIONS] PATTERN [PATH ...]       (explicit ripgrep mode)
+  gg --grep [GREP_OPTIONS] PATTERN [PATH ...]   (POSIX/GNU grep mode; also --egrep, --fgrep)
   gg --find [PATH ...] [FIND_EXPRESSION]        (POSIX/GNU find mode)
   gg --fd [FD_OPTIONS] [PATTERN] [PATH ...]     (modern fd mode)
+  (Default mode: rg; override with GGREP_MODE or mode = "..." in ~/.config/ggrep/config)
 
 SEARCH OPTIONS:
   -e, --regexp=PATTERN       A pattern to search for (repeatable)
