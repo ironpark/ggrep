@@ -3,6 +3,10 @@
   <img src="docs/assets/header-e52bf66.svg" alt="ggrep — Go fast. Grep faster.">
 </picture>
 
+<p align="center">
+  <strong>English</strong> · <a href="docs/README.ko.md">한국어</a> · <a href="docs/README.ja.md">日本語</a> · <a href="docs/README.de.md">Deutsch</a>
+</p>
+
 **ggrep** (`gg`) is a fast, SIMD-accelerated drop-in replacement for [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`), built with **Go 1.27+ `GOEXPERIMENT=simd`** (`simd` & `simd/archsimd`).
 
 [![ggrep Benchmarks Highlights](docs/assets/bench-summary.svg)](docs/benchmarks.md)
@@ -57,21 +61,69 @@ Installs `gg.exe` to `%LOCALAPPDATA%\Programs\gg\bin` and adds it to your User `
 $env:GG_VERSION = "v0.7.0"; $env:GG_INSTALL_DIR = "$env:USERPROFILE\bin"; irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | iex
 ```
 
-### Use as Drop-In `rg` Replacement
+<details>
+<summary><strong>Build from Source / <code>go install</code> (Go 1.27+)</strong></summary>
 
-Link `rg` to `gg` (symlink on macOS/Linux, admin-free hardlink/copy on Windows). Never overwrites an unrelated `rg` binary unless `--force-rg` is passed, and `--unlink-rg` only removes links pointing to `gg`:
+- Builds out-of-the-box with standard `go build` / `go get` (pure-Go fallback).
+- Pass **`GOEXPERIMENT=simd`** to unlock hardware **ARM64 NEON** / **AMD64 AVX2** SIMD acceleration.
+
+```bash
+# Install into $GOPATH/bin
+GOEXPERIMENT=simd go install github.com/ironpark/ggrep/cmd/gg@latest
+
+# Or build locally from a clone
+make build
+# or: GOEXPERIMENT=simd go build -ldflags="-s -w" -o gg ./cmd/gg
+```
+
+</details>
+
+### Use as Drop-In Replacement (`rg`, `grep`, `find`, `fd`)
+
+`gg` supports multi-call `argv[0]` dispatch (`rg`, `grep`, `egrep`, `fgrep`, `find`, `fd`) as well as explicit mode flags (`gg --grep`, `gg --find`, `gg --fd`).
+
+#### Option 1: Built-In Link Manager (Symlink / Windows Hardlink)
+
+Create links in `gg`'s directory (or any custom directory via `--link-dir=DIR` / `--link-*=DIR`). Links never overwrite an unrelated binary unless `--force-link` (`--force-rg`) is passed, and `--unlink*` only removes links pointing to `gg`:
 
 ```sh
-# Link rg -> gg (default: same directory as gg; or pass --link-rg=/usr/local/bin)
-gg --link-rg
+# Link individual tools or a comma-separated list
+gg --link-rg                      # rg -> gg
+gg --link-fd                      # fd -> gg
+gg --link-grep                    # grep -> gg
+gg --link-find                    # find -> gg
+gg --link=rg,fd,grep,find         # custom subset (also supports egrep, fgrep)
+gg --link-all                     # rg, grep, egrep, fgrep, find, fd -> gg
 
-# Or link automatically during installation
+# Target a specific directory in PATH (e.g. ~/.local/bin or /usr/local/bin)
+gg --link-all --link-dir=~/.local/bin
+
+# Inspect active PATH resolution & link status
+gg --link-status
+
+# Safely revert links created by gg
+gg --unlink-all                   # or: gg --unlink=grep,find / gg --unlink-rg
+
+# Or link rg automatically during installation
 curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.sh | GG_LINK_RG=1 sh
 # Windows PowerShell:
 # $env:GG_LINK_RG = "1"; irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | iex
+```
 
-# Safely revert later
-gg --unlink-rg
+#### Option 2: Interactive Shell Aliases (Recommended for `grep` / `find`)
+
+If you want faster interactive commands without affecting system scripts or build tools that rely on `/usr/bin/grep` or `/usr/bin/find`, add aliases to `~/.zshrc` or `~/.bashrc`:
+
+```sh
+alias rg='gg'
+alias grep='gg --grep'
+alias egrep='gg --grep -E'
+alias fgrep='gg --grep -F'
+alias find='gg --find'
+alias fd='gg --fd'
+
+# Optional: share the persistent mmap index cache across all 4 modes
+export GGREP_CACHE=1
 ```
 
 ### Manual Download & Shell Completions
@@ -84,20 +136,6 @@ gg --generate complete-bash > ~/.local/share/bash-completion/completions/gg
 gg --generate complete-fish > ~/.config/fish/completions/gg.fish
 gg --generate complete-powershell > gg.ps1      # PowerShell
 gg --generate complete-nushell > gg.nu          # Nushell
-```
-
-### Build from Source / `go install` (Go 1.27+)
-
-- Builds out-of-the-box with standard `go build` / `go get` (pure-Go fallback).
-- Pass **`GOEXPERIMENT=simd`** to unlock hardware **ARM64 NEON** / **AMD64 AVX2** SIMD acceleration.
-
-```bash
-# Install into $GOPATH/bin
-GOEXPERIMENT=simd go install github.com/ironpark/ggrep/cmd/gg@latest
-
-# Or build locally from a clone
-make build
-# or: GOEXPERIMENT=simd go build -ldflags="-s -w" -o gg ./cmd/gg
 ```
 
 ## Using as a Go Library

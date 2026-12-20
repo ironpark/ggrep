@@ -122,13 +122,16 @@ type Options struct {
 	ShowVer      bool
 	ShowPCRE2Ver bool
 
-	// Index cache
+	// Index cache & multi-call drop-in linking
 	UseCache     *bool
 	CacheDir     string
 	CacheRebuild bool
 	CacheClear   bool
 	LinkRg       bool
 	UnlinkRg     bool
+	LinkTools    []string
+	UnlinkTools  []string
+	LinkStatus   bool
 	LinkRgDir    string
 	ForceRg      bool
 
@@ -213,6 +216,7 @@ func ParseArgs(argv []string) (Options, error) {
 			}
 			if name == "link-rg" {
 				opts.LinkRg = true
+				opts.LinkTools = append(opts.LinkTools, "rg")
 				if hasEq {
 					opts.LinkRgDir = val
 				}
@@ -220,9 +224,72 @@ func ParseArgs(argv []string) (Options, error) {
 			}
 			if name == "unlink-rg" {
 				opts.UnlinkRg = true
+				opts.UnlinkTools = append(opts.UnlinkTools, "rg")
 				if hasEq {
 					opts.LinkRgDir = val
 				}
+				continue
+			}
+			switch name {
+			case "link-grep", "link-find", "link-fd", "link-all":
+				tool := strings.TrimPrefix(name, "link-")
+				parsed, perr := parseLinkTools(tool)
+				if perr != nil {
+					return opts, perr
+				}
+				opts.LinkTools = append(opts.LinkTools, parsed...)
+				if hasEq {
+					opts.LinkRgDir = val
+				}
+				continue
+			case "unlink-grep", "unlink-find", "unlink-fd", "unlink-all":
+				tool := strings.TrimPrefix(name, "unlink-")
+				parsed, perr := parseLinkTools(tool)
+				if perr != nil {
+					return opts, perr
+				}
+				opts.UnlinkTools = append(opts.UnlinkTools, parsed...)
+				if hasEq {
+					opts.LinkRgDir = val
+				}
+				continue
+			case "link":
+				v, verr := nextVal()
+				if verr != nil {
+					return opts, verr
+				}
+				parsed, perr := parseLinkTools(v)
+				if perr != nil {
+					return opts, perr
+				}
+				opts.LinkTools = append(opts.LinkTools, parsed...)
+				continue
+			case "unlink":
+				v, verr := nextVal()
+				if verr != nil {
+					return opts, verr
+				}
+				parsed, perr := parseLinkTools(v)
+				if perr != nil {
+					return opts, perr
+				}
+				opts.UnlinkTools = append(opts.UnlinkTools, parsed...)
+				continue
+			case "link-dir":
+				v, verr := nextVal()
+				if verr != nil {
+					return opts, verr
+				}
+				opts.LinkRgDir = v
+				continue
+			case "link-status":
+				opts.LinkStatus = true
+				if hasEq {
+					opts.LinkRgDir = val
+				}
+				continue
+			case "force-link":
+				opts.ForceRg = true
 				continue
 			}
 			if err := applyLongFlag(&opts, name, nextVal); err != nil {
@@ -279,7 +346,7 @@ func ParseArgs(argv []string) (Options, error) {
 	}
 
 	// Split positionals into PATTERN and PATHs
-	if opts.ShowHelp || opts.ShowVer || opts.ShowPCRE2Ver || opts.TypeList || opts.Generate != "" || opts.CacheClear || opts.LinkRg || opts.UnlinkRg {
+	if opts.ShowHelp || opts.ShowVer || opts.ShowPCRE2Ver || opts.TypeList || opts.Generate != "" || opts.CacheClear || opts.LinkRg || opts.UnlinkRg || len(opts.LinkTools) > 0 || len(opts.UnlinkTools) > 0 || opts.LinkStatus {
 		return opts, nil
 	}
 	if opts.Files {

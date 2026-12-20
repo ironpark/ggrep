@@ -8,14 +8,54 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
-func rgBinaryName() string {
+// allLinkTools lists every tool name gg can drop-in replace via argv[0] dispatch.
+var allLinkTools = []string{"rg", "grep", "egrep", "fgrep", "find", "fd"}
+
+func toolBinaryName(tool string) string {
 	if runtime.GOOS == "windows" {
-		return "rg.exe"
+		return tool + ".exe"
 	}
-	return "rg"
+	return tool
+}
+
+func rgBinaryName() string {
+	return toolBinaryName("rg")
+}
+
+// parseLinkTools parses a comma-separated list of tool names (or "all").
+func parseLinkTools(spec string) ([]string, error) {
+	if strings.TrimSpace(spec) == "" {
+		return nil, fmt.Errorf("empty tool list (valid: rg, grep, egrep, fgrep, find, fd, all)")
+	}
+	var out []string
+	for raw := range strings.SplitSeq(spec, ",") {
+		name := strings.ToLower(strings.TrimSpace(raw))
+		if name == "" {
+			continue
+		}
+		if name == "all" {
+			for _, t := range allLinkTools {
+				if !slices.Contains(out, t) {
+					out = append(out, t)
+				}
+			}
+			continue
+		}
+		if !slices.Contains(allLinkTools, name) {
+			return nil, fmt.Errorf("unsupported link target %q (valid: rg, grep, egrep, fgrep, find, fd, all)", raw)
+		}
+		if !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("empty tool list (valid: rg, grep, egrep, fgrep, find, fd, all)")
+	}
+	return out, nil
 }
 
 // resolveSelfExecutable returns the resolved real path of the currently running gg binary.
@@ -30,12 +70,12 @@ func resolveSelfExecutable() (string, error) {
 	return filepath.Abs(exe)
 }
 
-func linkRg(ggExe, targetDir string, force bool, stdout io.Writer) error {
+func resolveLinkTargetDir(ggExe, targetDir string) (string, string, error) {
 	if ggExe == "" {
 		var err error
 		ggExe, err = resolveSelfExecutable()
 		if err != nil {
-			return err
+			return "", "", err
 		}
 	}
 	ggDir := filepath.Dir(ggExe)
@@ -44,113 +84,170 @@ func linkRg(ggExe, targetDir string, force bool, stdout io.Writer) error {
 	} else {
 		absDir, err := filepath.Abs(targetDir)
 		if err != nil {
-			return err
+			return "", "", err
 		}
 		targetDir = absDir
 	}
+	return ggExe, targetDir, nil
+}
 
-	rgName := rgBinaryName()
-	rgPath := filepath.Join(targetDir, rgName)
+func linkRg(ggExe, targetDir string, force bool, stdout io.Writer) error {
+	return linkTools(ggExe, []string{"rg"}, targetDir, force, stdout)
+}
 
-	if samePathString(rgPath, ggExe) {
-		return fmt.Errorf("refusing to link %s onto itself", rgPath)
+func unlinkRg(ggExe, targetDir string, stdout io.Writer) error {
+	return unlinkTools(ggExe, []string{"rg"}, targetDir, stdout)
+}
+
+func dedupeTools(tools []string) []string {
+	out := make([]string, 0, len(tools))
+	for _, t := range tools {
+		if !slices.Contains(out, t) {
+			out = append(out, t)
+		}
 	}
+	return out
+}
+
+func linkTools(ggExe string, tools []string, targetDir string, force bool, stdout io.Writer) error {
+	tools = dedupeTools(tools)
+	ggExe, targetDir, err := resolveLinkTargetDir(ggExe, targetDir)
+	if err != nil {
+		return err
+	}
+	ggDir := filepath.Dir(ggExe)
 
 	if err := os.MkdirAll(targetDir, 0o755); err != nil {
 		return fmt.Errorf("create directory %s: %w", targetDir, err)
 	}
 
-	if _, err := os.Lstat(rgPath); err == nil {
-		if !isLinkedToGG(rgPath, ggExe) && !force {
-			return fmt.Errorf("%s already exists and is not linked to gg (re-run with --force-rg to replace)", rgPath)
-		}
-		if err := os.Remove(rgPath); err != nil {
-			return fmt.Errorf("remove existing %s: %w", rgPath, err)
-		}
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("stat %s: %w", rgPath, err)
-	}
+	var pathNotes []string
+	for _, tool := range tools {
+		binName := toolBinaryName(tool)
+		dstPath := filepath.Join(targetDir, binName)
 
-	if runtime.GOOS == "windows" {
-		if err := os.Link(ggExe, rgPath); err == nil {
-			fmt.Fprintf(stdout, "linked %s -> %s (hardlink)\n", rgPath, ggExe)
-		} else {
-			if cerr := copyExecutable(ggExe, rgPath); cerr != nil {
-				return fmt.Errorf("link/copy %s -> %s: %w", ggExe, rgPath, cerr)
+		if samePathString(dstPath, ggExe) {
+			return fmt.Errorf("refusing to link %s onto itself", dstPath)
+		}
+
+		if _, err := os.Lstat(dstPath); err == nil {
+			if !isLinkedToGG(dstPath, ggExe) && !force {
+				forceHint := "--force-link"
+				if tool == "rg" {
+					forceHint = "--force-rg or --force-link"
+				}
+				return fmt.Errorf("%s already exists and is not linked to gg (re-run with %s to replace)", dstPath, forceHint)
 			}
-			fmt.Fprintf(stdout, "copied %s -> %s\n", ggExe, rgPath)
+			if err := os.Remove(dstPath); err != nil {
+				return fmt.Errorf("remove existing %s: %w", dstPath, err)
+			}
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("stat %s: %w", dstPath, err)
 		}
-	} else {
-		linkTarget := ggExe
-		if samePathString(targetDir, ggDir) {
-			linkTarget = filepath.Base(ggExe)
-		}
-		if err := os.Symlink(linkTarget, rgPath); err != nil {
-			return fmt.Errorf("symlink %s -> %s: %w", rgPath, linkTarget, err)
-		}
-		fmt.Fprintf(stdout, "linked %s -> %s\n", rgPath, linkTarget)
-	}
 
-	if active, err := exec.LookPath(rgName); err != nil {
-		fmt.Fprintf(stdout, "\nNOTE: %s is not in your PATH.\n", targetDir)
 		if runtime.GOOS == "windows" {
-			fmt.Fprintf(stdout, "      Add %s to your User PATH to run 'rg'.\n", targetDir)
-		} else {
-			fmt.Fprintf(stdout, "      Add it to your shell profile: export PATH=%q\n", targetDir+":$PATH")
-		}
-	} else {
-		activeAbs, _ := filepath.Abs(active)
-		if !samePathString(activeAbs, rgPath) {
-			fmt.Fprintf(stdout, "\nNOTE: PATH currently resolves '%s' to %s before %s.\n", rgName, activeAbs, rgPath)
-			if runtime.GOOS == "windows" {
-				fmt.Fprintf(stdout, "      Move %s earlier in your User PATH so 'rg' invokes gg.\n", targetDir)
+			if err := os.Link(ggExe, dstPath); err == nil {
+				fmt.Fprintf(stdout, "linked %s -> %s (hardlink)\n", dstPath, ggExe)
 			} else {
-				fmt.Fprintf(stdout, "      Put %s earlier in PATH so 'rg' invokes gg: export PATH=%q\n", targetDir, targetDir+":$PATH")
+				if cerr := copyExecutable(ggExe, dstPath); cerr != nil {
+					return fmt.Errorf("link/copy %s -> %s: %w", ggExe, dstPath, cerr)
+				}
+				fmt.Fprintf(stdout, "copied %s -> %s\n", dstPath, ggExe)
+			}
+		} else {
+			linkTarget := ggExe
+			if samePathString(targetDir, ggDir) {
+				linkTarget = filepath.Base(ggExe)
+			}
+			if err := os.Symlink(linkTarget, dstPath); err != nil {
+				return fmt.Errorf("symlink %s -> %s: %w", dstPath, linkTarget, err)
+			}
+			fmt.Fprintf(stdout, "linked %s -> %s\n", dstPath, linkTarget)
+		}
+
+		if active, err := exec.LookPath(binName); err != nil {
+			pathNotes = append(pathNotes, fmt.Sprintf("  - '%s': %s is not in PATH", binName, targetDir))
+		} else {
+			activeAbs, _ := filepath.Abs(active)
+			if !samePathString(activeAbs, dstPath) {
+				pathNotes = append(pathNotes, fmt.Sprintf("  - '%s': PATH currently resolves to %s before %s", binName, activeAbs, dstPath))
 			}
 		}
 	}
 
+	if len(pathNotes) > 0 {
+		fmt.Fprintln(stdout, "\nNOTE:")
+		for _, note := range pathNotes {
+			fmt.Fprintln(stdout, note)
+		}
+		if runtime.GOOS == "windows" {
+			fmt.Fprintf(stdout, "  Put %s earlier in your User PATH so linked commands invoke gg.\n", targetDir)
+		} else {
+			fmt.Fprintf(stdout, "  Put %s earlier in PATH: export PATH=%q\n", targetDir, targetDir+":$PATH")
+		}
+	}
 	return nil
 }
 
-func unlinkRg(ggExe, targetDir string, stdout io.Writer) error {
-	if ggExe == "" {
-		var err error
-		ggExe, err = resolveSelfExecutable()
-		if err != nil {
-			return err
-		}
-	}
-	if targetDir == "" {
-		targetDir = filepath.Dir(ggExe)
-	} else {
-		absDir, err := filepath.Abs(targetDir)
-		if err != nil {
-			return err
-		}
-		targetDir = absDir
+func unlinkTools(ggExe string, tools []string, targetDir string, stdout io.Writer) error {
+	tools = dedupeTools(tools)
+	ggExe, targetDir, err := resolveLinkTargetDir(ggExe, targetDir)
+	if err != nil {
+		return err
 	}
 
-	rgPath := filepath.Join(targetDir, rgBinaryName())
-	if samePathString(rgPath, ggExe) {
-		return fmt.Errorf("refusing to remove %s: it is the active gg executable itself", rgPath)
-	}
-
-	if _, err := os.Lstat(rgPath); err != nil {
-		if os.IsNotExist(err) {
-			fmt.Fprintf(stdout, "nothing to unlink: %s does not exist\n", rgPath)
-			return nil
+	for _, tool := range tools {
+		dstPath := filepath.Join(targetDir, toolBinaryName(tool))
+		if samePathString(dstPath, ggExe) {
+			return fmt.Errorf("refusing to remove %s: it is the active gg executable itself", dstPath)
 		}
-		return fmt.Errorf("stat %s: %w", rgPath, err)
+		if _, err := os.Lstat(dstPath); err != nil {
+			if os.IsNotExist(err) {
+				fmt.Fprintf(stdout, "nothing to unlink: %s does not exist\n", dstPath)
+				continue
+			}
+			return fmt.Errorf("stat %s: %w", dstPath, err)
+		}
+		if !isLinkedToGG(dstPath, ggExe) {
+			return fmt.Errorf("refusing to remove %s: it is not linked to gg", dstPath)
+		}
+		if err := os.Remove(dstPath); err != nil {
+			return fmt.Errorf("remove %s: %w", dstPath, err)
+		}
+		fmt.Fprintf(stdout, "removed %s\n", dstPath)
 	}
+	return nil
+}
 
-	if !isLinkedToGG(rgPath, ggExe) {
-		return fmt.Errorf("refusing to remove %s: it is not linked to gg", rgPath)
+func linkStatus(ggExe, targetDir string, stdout io.Writer) error {
+	ggExe, targetDir, err := resolveLinkTargetDir(ggExe, targetDir)
+	if err != nil {
+		return err
 	}
-	if err := os.Remove(rgPath); err != nil {
-		return fmt.Errorf("remove %s: %w", rgPath, err)
+	fmt.Fprintf(stdout, "gg executable: %s\n", ggExe)
+	fmt.Fprintf(stdout, "link directory: %s\n\n", targetDir)
+	fmt.Fprintf(stdout, "%-8s %-14s %s\n", "TOOL", "STATUS", "ACTIVE IN PATH")
+	for _, tool := range allLinkTools {
+		binName := toolBinaryName(tool)
+		dstPath := filepath.Join(targetDir, binName)
+		status := "not linked"
+		if _, serr := os.Lstat(dstPath); serr == nil {
+			if isLinkedToGG(dstPath, ggExe) {
+				status = "linked -> gg"
+			} else {
+				status = "other binary"
+			}
+		}
+		active := "(not in PATH)"
+		if p, perr := exec.LookPath(binName); perr == nil {
+			if absP, aerr := filepath.Abs(p); aerr == nil {
+				active = absP
+			} else {
+				active = p
+			}
+		}
+		fmt.Fprintf(stdout, "%-8s %-14s %s\n", tool, status, active)
 	}
-	fmt.Fprintf(stdout, "removed %s\n", rgPath)
 	return nil
 }
 

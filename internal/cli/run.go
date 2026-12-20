@@ -86,19 +86,40 @@ func runRipgrep(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "cleared %d cache file(s) (%d bytes) from %s\n", removed, freed, dir)
 		return 0
 	}
-	if opts.LinkRg && opts.UnlinkRg {
-		fmt.Fprintln(stderr, "gg: cannot combine --link-rg and --unlink-rg")
+	if len(opts.LinkTools) > 0 && len(opts.UnlinkTools) > 0 {
+		fmt.Fprintln(stderr, "gg: cannot combine --link* and --unlink*")
 		return 2
 	}
-	if opts.LinkRg {
-		if err := linkRg("", opts.LinkRgDir, opts.ForceRg, stdout); err != nil {
+	if len(opts.LinkTools) > 0 {
+		if err := linkTools("", opts.LinkTools, opts.LinkRgDir, opts.ForceRg, stdout); err != nil {
 			fmt.Fprintf(stderr, "gg: %v\n", err)
 			return 2
 		}
+		if opts.LinkStatus {
+			fmt.Fprintln(stdout)
+			if err := linkStatus("", opts.LinkRgDir, stdout); err != nil {
+				fmt.Fprintf(stderr, "gg: %v\n", err)
+				return 2
+			}
+		}
 		return 0
 	}
-	if opts.UnlinkRg {
-		if err := unlinkRg("", opts.LinkRgDir, stdout); err != nil {
+	if len(opts.UnlinkTools) > 0 {
+		if err := unlinkTools("", opts.UnlinkTools, opts.LinkRgDir, stdout); err != nil {
+			fmt.Fprintf(stderr, "gg: %v\n", err)
+			return 2
+		}
+		if opts.LinkStatus {
+			fmt.Fprintln(stdout)
+			if err := linkStatus("", opts.LinkRgDir, stdout); err != nil {
+				fmt.Fprintf(stderr, "gg: %v\n", err)
+				return 2
+			}
+		}
+		return 0
+	}
+	if opts.LinkStatus {
+		if err := linkStatus("", opts.LinkRgDir, stdout); err != nil {
 			fmt.Fprintf(stderr, "gg: %v\n", err)
 			return 2
 		}
@@ -615,8 +636,15 @@ OUTPUT MODES:
       --cache-rebuild        Force full index rebuild
       --cache-clear          Delete ggrep index cache files from cache directory
       --link-rg[=DIR]        Symlink (or hardlink on Windows) rg -> gg in DIR (default: gg dir)
-      --unlink-rg[=DIR]      Safely remove an rg link created by --link-rg
-      --force-rg             Allow --link-rg to overwrite an existing non-gg rg binary
+      --link-grep[=DIR]      Link grep -> gg in DIR
+      --link-find[=DIR]      Link find -> gg in DIR
+      --link-fd[=DIR]        Link fd -> gg in DIR
+      --link-all[=DIR]       Link rg, grep, egrep, fgrep, find, fd -> gg in DIR
+      --link=TOOLS           Link comma-separated tools (rg,grep,egrep,fgrep,find,fd,all)
+      --unlink=TOOLS         Safely remove links created by gg (or --unlink-rg/-grep/-find/-fd/-all)
+      --link-dir=DIR         Target directory for --link / --unlink / --link-status
+      --link-status[=DIR]    Show link status and active PATH resolution for all tools
+      --force-link           Allow --link* to overwrite existing non-gg binaries (alias: --force-rg)
       --generate=KIND        Generate man page or shell completions
       --pcre2-version        Print PCRE2 availability
   -V, --version              Show version and SIMD backend

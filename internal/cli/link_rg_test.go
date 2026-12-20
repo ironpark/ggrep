@@ -137,3 +137,128 @@ func TestLinkRgCrossDirAndSelfGuard(t *testing.T) {
 		t.Fatalf("expected self-unlink refusal, got: %v", err)
 	}
 }
+
+func TestMultiToolLinkUnlinkAndStatus(t *testing.T) {
+	dir := t.TempDir()
+	ggName := "gg"
+	if runtime.GOOS == "windows" {
+		ggName = "gg.exe"
+	}
+	ggExe := filepath.Join(dir, ggName)
+	if err := os.WriteFile(ggExe, []byte("fake-gg-multi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Link all tools (with duplicate entries to verify deduplication)
+	var out bytes.Buffer
+	if err := linkTools(ggExe, append([]string{"rg", "fd"}, allLinkTools...), dir, false, &out); err != nil {
+		t.Fatalf("linkTools(all) failed: %v", err)
+	}
+	for _, tool := range allLinkTools {
+		p := filepath.Join(dir, toolBinaryName(tool))
+		if !isLinkedToGG(p, ggExe) {
+			t.Fatalf("expected %s to be linked to %s", p, ggExe)
+		}
+	}
+
+	// 2. Status reports every tool as linked -> gg
+	out.Reset()
+	if err := linkStatus(ggExe, dir, &out); err != nil {
+		t.Fatalf("linkStatus failed: %v", err)
+	}
+	statusStr := out.String()
+	for _, tool := range allLinkTools {
+		if !strings.Contains(statusStr, tool) || !strings.Contains(statusStr, "linked -> gg") {
+			t.Fatalf("unexpected linkStatus output:\n%s", statusStr)
+		}
+	}
+
+	// 3. Unlink subset (grep, find) while leaving others intact
+	out.Reset()
+	if err := unlinkTools(ggExe, []string{"grep", "find"}, dir, &out); err != nil {
+		t.Fatalf("unlinkTools(grep,find) failed: %v", err)
+	}
+	for _, removed := range []string{"grep", "find"} {
+		if _, err := os.Lstat(filepath.Join(dir, toolBinaryName(removed))); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be removed, err=%v", removed, err)
+		}
+	}
+	for _, kept := range []string{"rg", "egrep", "fgrep", "fd"} {
+		if !isLinkedToGG(filepath.Join(dir, toolBinaryName(kept)), ggExe) {
+			t.Fatalf("expected %s to remain linked", kept)
+		}
+	}
+
+	// 4. Refuse to overwrite an unrelated fd binary unless force=true
+	fdPath := filepath.Join(dir, toolBinaryName("fd"))
+	if err := os.Remove(fdPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fdPath, []byte("real-fd-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := linkTools(ggExe, []string{"fd"}, dir, false, &out); err == nil || !strings.Contains(err.Error(), "--force-link") {
+		t.Fatalf("expected conflict error mentioning --force-link, got: %v", err)
+	}
+	// Status reports "other binary" for fd
+	out.Reset()
+	if err := linkStatus(ggExe, dir, &out); err != nil {
+		t.Fatalf("linkStatus failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "other binary") {
+		t.Fatalf("expected 'other binary' in status:\n%s", out.String())
+	}
+
+	// 5. Force-link replaces fd, then unlink-all cleans up everything
+	if err := linkTools(ggExe, []string{"fd"}, dir, true, &out); err != nil {
+		t.Fatalf("force linkTools(fd) failed: %v", err)
+	}
+	if err := unlinkTools(ggExe, allLinkTools, dir, &out); err != nil {
+		t.Fatalf("unlinkTools(all) failed: %v", err)
+	}
+	for _, tool := range allLinkTools {
+		if _, err := os.Lstat(filepath.Join(dir, toolBinaryName(tool))); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be removed after unlink-all, err=%v", tool, err)
+		}
+	}
+}
+
+func TestMultiToolLinkFlagsParse(t *testing.T) {
+	opts, err := ParseArgs([]string{"--link-grep", "--link-find", "--link-fd=/tmp/bin", "--force-link"})
+	if err != nil {
+		t.Fatalf("ParseArgs failed: %v", err)
+	}
+	if len(opts.LinkTools) != 3 || opts.LinkTools[0] != "grep" || opts.LinkTools[1] != "find" || opts.LinkTools[2] != "fd" {
+		t.Fatalf("unexpected LinkTools: %v", opts.LinkTools)
+	}
+	if opts.LinkRgDir != "/tmp/bin" || !opts.ForceRg {
+		t.Fatalf("unexpected LinkRgDir=%q ForceRg=%v", opts.LinkRgDir, opts.ForceRg)
+	}
+
+	opts, err = ParseArgs([]string{"--link=rg,fd,grep", "--link-dir", "/tmp/mybin"})
+	if err != nil {
+		t.Fatalf("ParseArgs(--link=...) failed: %v", err)
+	}
+	if len(opts.LinkTools) != 3 || opts.LinkRgDir != "/tmp/mybin" {
+		t.Fatalf("unexpected opts: %+v", opts)
+	}
+
+	opts, err = ParseArgs([]string{"--link-all"})
+	if err != nil || len(opts.LinkTools) != len(allLinkTools) {
+		t.Fatalf("ParseArgs(--link-all) = %v, err=%v", opts.LinkTools, err)
+	}
+
+	opts, err = ParseArgs([]string{"--unlink=rg,fd", "--link-status=/tmp/mybin"})
+	if err != nil || len(opts.UnlinkTools) != 2 || !opts.LinkStatus || opts.LinkRgDir != "/tmp/mybin" {
+		t.Fatalf("ParseArgs(--unlink=..., --link-status) = %+v, err=%v", opts, err)
+	}
+
+	if _, err := ParseArgs([]string{"--link=unknown"}); err == nil {
+		t.Fatal("expected error for unsupported link target")
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := Run([]string{"--link-fd", "--unlink-grep"}, nil, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 when combining --link* and --unlink*, got %d", code)
+	}
+}
