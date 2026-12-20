@@ -198,6 +198,7 @@ func TestDefaultCacheDirDarwin(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("darwin-only default cache path")
 	}
+	t.Setenv(EnvConfigPath, filepath.Join(t.TempDir(), "nonexistent-config"))
 	t.Setenv(EnvCacheDir, "")
 	t.Setenv("XDG_CACHE_HOME", "")
 

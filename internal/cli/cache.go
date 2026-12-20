@@ -17,12 +17,27 @@ import (
 	"github.com/ironpark/ggrep/internal/types"
 )
 
-func cacheEnabled(opts Options) (enabled bool, explicit bool) {
-	if opts.UseCache != nil {
-		return *opts.UseCache, true
+func resolveCacheEnabled(flag *bool, noConfig bool) (enabled bool, explicit bool) {
+	if flag != nil {
+		return *flag, true
 	}
-	v := strings.TrimSpace(os.Getenv("GGREP_CACHE"))
-	return v == "1" || strings.EqualFold(v, "true"), false
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("GGREP_CACHE"))) {
+	case "0", "false", "no", "off":
+		return false, false
+	case "1", "true", "yes", "on":
+		return true, false
+	}
+	if !noConfig {
+		if cfg := index.LoadConfig(); cfg.Cache.Enabled != nil {
+			return *cfg.Cache.Enabled, false
+		}
+	}
+	// Enabled by default; explicit stays false so root/$HOME auto-index guards apply.
+	return true, false
+}
+
+func cacheEnabled(opts Options) (enabled bool, explicit bool) {
+	return resolveCacheEnabled(opts.UseCache, opts.NoConfig)
 }
 
 func canUseCLICache(opts Options, fsPaths []string, explicit bool) (rootArg string, reason string, ok bool) {

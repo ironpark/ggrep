@@ -6,6 +6,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/ironpark/ggrep/internal/index"
 )
 
 // Options holds all parsed ripgrep-compatible CLI flags and positional arguments.
@@ -168,6 +170,9 @@ func ParseArgs(argv []string) (Options, error) {
 
 	var allArgs []string
 	if !noConfig {
+		if cfg := index.LoadConfig(); len(cfg.RGArgs) > 0 {
+			allArgs = append(allArgs, cfg.RGArgs...)
+		}
 		if cfgPath := os.Getenv("RIPGREP_CONFIG_PATH"); cfgPath != "" {
 			if cfgArgs, err := readConfigFile(cfgPath); err == nil {
 				allArgs = append(allArgs, cfgArgs...)

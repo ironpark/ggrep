@@ -15,11 +15,7 @@ import (
 )
 
 func grepCacheEnabled(opts grepOptions) (enabled bool, explicit bool) {
-	if opts.UseCache != nil {
-		return *opts.UseCache, true
-	}
-	v := strings.TrimSpace(os.Getenv("GGREP_CACHE"))
-	return v == "1" || strings.EqualFold(v, "true"), false
+	return resolveCacheEnabled(opts.UseCache, false)
 }
 
 func canUseGrepCache(opts grepOptions, filePaths []string, explicit bool) (rootArg string, absRoot string, ok bool) {

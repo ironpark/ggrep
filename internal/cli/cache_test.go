@@ -9,6 +9,22 @@ import (
 	"testing"
 )
 
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "ggrep-cli-test-cache-*")
+	if err == nil {
+		prevCache := os.Getenv("GGREP_CACHE_DIR")
+		prevCfg := os.Getenv("GGREP_CONFIG_PATH")
+		_ = os.Setenv("GGREP_CACHE_DIR", dir)
+		_ = os.Setenv("GGREP_CONFIG_PATH", filepath.Join(dir, "nonexistent-config"))
+		code := m.Run()
+		_ = os.Setenv("GGREP_CACHE_DIR", prevCache)
+		_ = os.Setenv("GGREP_CONFIG_PATH", prevCfg)
+		_ = os.RemoveAll(dir)
+		os.Exit(code)
+	}
+	os.Exit(m.Run())
+}
+
 func TestCanUseCLICacheRootGuard(t *testing.T) {
 	dir := t.TempDir()
 	root := filepath.Dir(dir)
@@ -58,7 +74,7 @@ func TestCacheExplicitDotPathPrefixAndContextSepParity(t *testing.T) {
 
 	// 1. Explicit "." must produce identical "./docs/..." (or ".\docs\..." on Windows) prefix with and without --cache.
 	var rawOut, rawErr, cacheOut, cacheErr bytes.Buffer
-	if code := Run([]string{"--sort", "path", "-n", "needleA", "."}, nil, &rawOut, &rawErr); code != 0 {
+	if code := Run([]string{"--no-cache", "--sort", "path", "-n", "needleA", "."}, nil, &rawOut, &rawErr); code != 0 {
 		t.Fatalf("uncached run failed: code=%d err=%s", code, rawErr.String())
 	}
 	if code := Run([]string{"--cache", "--cache-dir", cacheDir, "--sort", "path", "-n", "needleA", "."}, nil, &cacheOut, &cacheErr); code != 0 {
@@ -75,7 +91,7 @@ func TestCacheExplicitDotPathPrefixAndContextSepParity(t *testing.T) {
 	// 2. Implicit "." (no path arg) must omit the leading "./" in both modes.
 	rawOut.Reset()
 	cacheOut.Reset()
-	if code := Run([]string{"--sort", "path", "-n", "needleA"}, nil, &rawOut, &rawErr); code != 0 {
+	if code := Run([]string{"--no-cache", "--sort", "path", "-n", "needleA"}, nil, &rawOut, &rawErr); code != 0 {
 		t.Fatalf("implicit uncached run failed: code=%d", code)
 	}
 	if code := Run([]string{"--cache", "--cache-dir", cacheDir, "--sort", "path", "-n", "needleA"}, nil, &cacheOut, &cacheErr); code != 0 {
@@ -88,7 +104,7 @@ func TestCacheExplicitDotPathPrefixAndContextSepParity(t *testing.T) {
 	// 3. Inter-file "--" context separator in non-heading mode with -C 1 across two files.
 	rawOut.Reset()
 	cacheOut.Reset()
-	if code := Run([]string{"--no-heading", "--sort", "path", "-C", "1", "-n", "needle", "."}, nil, &rawOut, &rawErr); code != 0 {
+	if code := Run([]string{"--no-cache", "--no-heading", "--sort", "path", "-C", "1", "-n", "needle", "."}, nil, &rawOut, &rawErr); code != 0 {
 		t.Fatalf("-C 1 uncached run failed: code=%d err=%s", code, rawErr.String())
 	}
 	if code := Run([]string{"--cache", "--cache-dir", cacheDir, "--no-heading", "--sort", "path", "-C", "1", "-n", "needle", "."}, nil, &cacheOut, &cacheErr); code != 0 {
@@ -124,5 +140,79 @@ func TestCacheEnvDirAndClear(t *testing.T) {
 	}
 	if dir != envCache || removed == 0 {
 		t.Fatalf("clearCache() = (removed=%d, dir=%q), want removed>0 dir=%q", removed, dir, envCache)
+	}
+}
+
+func TestResolveCacheEnabledDefaultAndOverrides(t *testing.T) {
+	t.Setenv("GGREP_CACHE", "")
+	if enabled, explicit := resolveCacheEnabled(nil, false); !enabled || explicit {
+		t.Fatalf("default resolveCacheEnabled(nil, false) = (%v, %v), want (true, false)", enabled, explicit)
+	}
+	for _, offVal := range []string{"0", "false", "FALSE", "no", "off"} {
+		t.Setenv("GGREP_CACHE", offVal)
+		if enabled, explicit := resolveCacheEnabled(nil, false); enabled || explicit {
+			t.Fatalf("GGREP_CACHE=%q resolveCacheEnabled(nil, false) = (%v, %v), want (false, false)", offVal, enabled, explicit)
+		}
+	}
+	for _, onVal := range []string{"1", "true", "TRUE", "yes", "on"} {
+		t.Setenv("GGREP_CACHE", onVal)
+		if enabled, explicit := resolveCacheEnabled(nil, false); !enabled || explicit {
+			t.Fatalf("GGREP_CACHE=%q resolveCacheEnabled(nil, false) = (%v, %v), want (true, false)", onVal, enabled, explicit)
+		}
+	}
+	t.Setenv("GGREP_CACHE", "0")
+	on := true
+	if enabled, explicit := resolveCacheEnabled(&on, false); !enabled || !explicit {
+		t.Fatalf("explicit --cache should override GGREP_CACHE=0, got (%v, %v)", enabled, explicit)
+	}
+	t.Setenv("GGREP_CACHE", "1")
+	off := false
+	if enabled, explicit := resolveCacheEnabled(&off, false); enabled || !explicit {
+		t.Fatalf("explicit --no-cache should override GGREP_CACHE=1, got (%v, %v)", enabled, explicit)
+	}
+}
+
+func TestConfigFileIntegration(t *testing.T) {
+	cfgDir := t.TempDir()
+	cfgPath := filepath.Join(cfgDir, "config")
+	cfgCacheDir := filepath.Join(t.TempDir(), "cfg-cache")
+	content := "[cache]\nenabled = false\ndir = \"" + filepath.ToSlash(cfgCacheDir) + "\"\n\n[rg]\nsmart-case = true\n"
+	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("GGREP_CONFIG_PATH", cfgPath)
+	t.Setenv("GGREP_CACHE", "")
+	t.Setenv("GGREP_CACHE_DIR", "")
+
+	// [cache].enabled = false applies when env & flag are unset.
+	if enabled, explicit := resolveCacheEnabled(nil, false); enabled || explicit {
+		t.Fatalf("expected config enabled=false, got (%v, %v)", enabled, explicit)
+	}
+	// --no-config ignores [cache].enabled = false.
+	if enabled, explicit := resolveCacheEnabled(nil, true); !enabled || explicit {
+		t.Fatalf("expected --no-config to fall back to default true, got (%v, %v)", enabled, explicit)
+	}
+	// GGREP_CACHE=1 overrides config enabled=false.
+	t.Setenv("GGREP_CACHE", "1")
+	if enabled, explicit := resolveCacheEnabled(nil, false); !enabled || explicit {
+		t.Fatalf("expected GGREP_CACHE=1 to override config, got (%v, %v)", enabled, explicit)
+	}
+
+	// [rg].smart-case = true applies via ParseArgs unless --no-config is set.
+	opts, err := ParseArgs([]string{"needle"})
+	if err != nil {
+		t.Fatalf("ParseArgs failed: %v", err)
+	}
+	if !opts.SmartCase {
+		t.Fatalf("expected [rg] smart-case=true from config file")
+	}
+
+	optsNoCfg, err := ParseArgs([]string{"--no-config", "needle"})
+	if err != nil {
+		t.Fatalf("ParseArgs(--no-config) failed: %v", err)
+	}
+	if optsNoCfg.SmartCase {
+		t.Fatalf("expected --no-config to ignore [rg] smart-case=true")
 	}
 }

@@ -15,11 +15,7 @@ import (
 )
 
 func fdCacheEnabled(opts fdOptions) (enabled bool, explicit bool) {
-	if opts.UseCache != nil {
-		return *opts.UseCache, true
-	}
-	v := strings.TrimSpace(os.Getenv("GGREP_CACHE"))
-	return v == "1" || strings.EqualFold(v, "true"), false
+	return resolveCacheEnabled(opts.UseCache, false)
 }
 
 func canUseFdCache(opts fdOptions, explicit bool) (diskRoot, absRoot, display string, ok bool) {

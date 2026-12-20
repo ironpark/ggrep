@@ -79,6 +79,9 @@ func resolveMaxCacheBytes(maxBytes int64) int64 {
 			return parsed
 		}
 	}
+	if cfg := LoadConfig(); cfg.Cache.MaxSize != 0 {
+		return cfg.Cache.MaxSize
+	}
 	return DefaultMaxCacheBytes
 }
 

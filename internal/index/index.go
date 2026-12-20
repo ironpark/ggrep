@@ -230,14 +230,17 @@ type Index struct {
 	pendingInval []string
 }
 
-// DefaultCacheDir returns GGREP_CACHE_DIR when set, or otherwise the default
-// repository-external cache directory:
+// DefaultCacheDir returns GGREP_CACHE_DIR when set, then [cache].dir from the
+// ggrep config file, or otherwise the default repository-external cache directory:
 //   - macOS: $XDG_CACHE_HOME/ggrep/v1 or ~/.cache/ggrep/v1
 //   - Linux: $XDG_CACHE_HOME/ggrep/v1 or ~/.cache/ggrep/v1
 //   - Windows: %LOCALAPPDATA%\ggrep\v1
 func DefaultCacheDir() (string, error) {
 	if dir := strings.TrimSpace(os.Getenv(EnvCacheDir)); dir != "" {
-		return dir, nil
+		return expandHome(dir), nil
+	}
+	if cfg := LoadConfig(); cfg.Cache.Dir != "" {
+		return cfg.Cache.Dir, nil
 	}
 	if runtime.GOOS == "darwin" {
 		if xdg := strings.TrimSpace(os.Getenv("XDG_CACHE_HOME")); xdg != "" {
