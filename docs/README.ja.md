@@ -46,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install
 
 ```sh
 # バージョン固定やインストール先の変更
-curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.sh | GG_VERSION=v0.9.0 GG_INSTALL_DIR=/usr/local/bin sh
+curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.sh | GG_VERSION=v0.9.1 GG_INSTALL_DIR=/usr/local/bin sh
 ```
 
 ### Windows（PowerShell — x64 & ARM64）
@@ -58,7 +58,7 @@ irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | 
 `%LOCALAPPDATA%\Programs\gg\bin` に `gg.exe` をインストールし、ユーザー `PATH` に追加します。環境変数でカスタマイズ可能です:
 
 ```powershell
-$env:GG_VERSION = "v0.9.0"; $env:GG_INSTALL_DIR = "$env:USERPROFILE\bin"; irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | iex
+$env:GG_VERSION = "v0.9.1"; $env:GG_INSTALL_DIR = "$env:USERPROFILE\bin"; irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | iex
 ```
 
 <details>
