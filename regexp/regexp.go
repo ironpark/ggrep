@@ -601,6 +601,25 @@ func (re *Regexp) Match(b []byte) bool {
 		}
 		return re.stdRE.Match(b)
 	case stratPrefilter:
+		if !re.plan.canMatchNewline && !re.plan.hasAnyAnchor {
+			pos := 0
+			for pos <= len(b) {
+				rel := re.findPrefilter(b[pos:])
+				if rel < 0 {
+					return false
+				}
+				hit := pos + rel
+				ls, le := lineBounds(b, hit)
+				if re.stdRE.Match(b[ls:le]) {
+					return true
+				}
+				if le >= len(b) {
+					return false
+				}
+				pos = le + 1
+			}
+			return false
+		}
 		s, _ := re.findIndexAt(b, 0)
 		return s >= 0
 	default:

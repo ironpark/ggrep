@@ -3,7 +3,6 @@ package printer
 import (
 	"bytes"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -378,158 +377,217 @@ func (c *Config) WriteCountLine(buf *bytes.Buffer, path string, count int) {
 	buf.WriteByte('\n')
 }
 
-// --- Ripgrep-compatible JSON Lines formatting ---
+// --- Ripgrep-compatible zero-alloc JSON Lines formatting ---
 
-type jsonArbitraryData struct {
-	Text  *string `json:"text,omitempty"`
-	Bytes *string `json:"bytes,omitempty"`
-}
+const hexDigits = "0123456789abcdef"
 
-func makeJSONData(b []byte) jsonArbitraryData {
-	if utf8.Valid(b) {
-		s := string(b)
-		return jsonArbitraryData{Text: &s}
+// appendJSONString appends a valid UTF-8 byte slice as a JSON-escaped quoted string.
+func appendJSONString(buf *bytes.Buffer, b []byte) {
+	buf.WriteByte('"')
+	start := 0
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if c >= 0x20 && c != '"' && c != '\\' && c != '<' && c != '>' && c != '&' {
+			continue
+		}
+		if i > start {
+			buf.Write(b[start:i])
+		}
+		switch c {
+		case '"':
+			buf.WriteString(`\"`)
+		case '\\':
+			buf.WriteString(`\\`)
+		case '\b':
+			buf.WriteString(`\b`)
+		case '\f':
+			buf.WriteString(`\f`)
+		case '\n':
+			buf.WriteString(`\n`)
+		case '\r':
+			buf.WriteString(`\r`)
+		case '\t':
+			buf.WriteString(`\t`)
+		default:
+			var esc [6]byte
+			esc[0] = '\\'
+			esc[1] = 'u'
+			esc[2] = '0'
+			esc[3] = '0'
+			esc[4] = hexDigits[c>>4]
+			esc[5] = hexDigits[c&0x0f]
+			buf.Write(esc[:])
+		}
+		start = i + 1
 	}
-	enc := base64.StdEncoding.EncodeToString(b)
-	return jsonArbitraryData{Bytes: &enc}
+	if start < len(b) {
+		buf.Write(b[start:])
+	}
+	buf.WriteByte('"')
 }
 
-type jsonSubmatch struct {
-	Match jsonArbitraryData `json:"match"`
-	Start int               `json:"start"`
-	End   int               `json:"end"`
+// appendJSONStringS appends a valid UTF-8 string as a JSON-escaped quoted string.
+func appendJSONStringS(buf *bytes.Buffer, s string) {
+	buf.WriteByte('"')
+	start := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x20 && c != '"' && c != '\\' && c != '<' && c != '>' && c != '&' {
+			continue
+		}
+		if i > start {
+			buf.WriteString(s[start:i])
+		}
+		switch c {
+		case '"':
+			buf.WriteString(`\"`)
+		case '\\':
+			buf.WriteString(`\\`)
+		case '\b':
+			buf.WriteString(`\b`)
+		case '\f':
+			buf.WriteString(`\f`)
+		case '\n':
+			buf.WriteString(`\n`)
+		case '\r':
+			buf.WriteString(`\r`)
+		case '\t':
+			buf.WriteString(`\t`)
+		default:
+			var esc [6]byte
+			esc[0] = '\\'
+			esc[1] = 'u'
+			esc[2] = '0'
+			esc[3] = '0'
+			esc[4] = hexDigits[c>>4]
+			esc[5] = hexDigits[c&0x0f]
+			buf.Write(esc[:])
+		}
+		start = i + 1
+	}
+	if start < len(s) {
+		buf.WriteString(s[start:])
+	}
+	buf.WriteByte('"')
 }
 
-type jsonBeginMsg struct {
-	Type string `json:"type"`
-	Data struct {
-		Path jsonArbitraryData `json:"path"`
-	} `json:"data"`
+func appendJSONArbitrary(buf *bytes.Buffer, b []byte) {
+	if utf8.Valid(b) {
+		buf.WriteString(`{"text":`)
+		appendJSONString(buf, b)
+		buf.WriteByte('}')
+		return
+	}
+	buf.WriteString(`{"bytes":"`)
+	encLen := base64.StdEncoding.EncodedLen(len(b))
+	var stack [256]byte
+	var dst []byte
+	if encLen <= len(stack) {
+		dst = stack[:encLen]
+	} else {
+		dst = make([]byte, encLen)
+	}
+	base64.StdEncoding.Encode(dst, b)
+	buf.Write(dst)
+	buf.WriteString(`"}`)
 }
 
-type jsonMatchMsg struct {
-	Type string `json:"type"`
-	Data struct {
-		Path           jsonArbitraryData `json:"path"`
-		Lines          jsonArbitraryData `json:"lines"`
-		LineNumber     int               `json:"line_number"`
-		AbsoluteOffset int64             `json:"absolute_offset"`
-		Submatches     []jsonSubmatch    `json:"submatches"`
-	} `json:"data"`
+func appendJSONArbitraryS(buf *bytes.Buffer, s string) {
+	if utf8.ValidString(s) {
+		buf.WriteString(`{"text":`)
+		appendJSONStringS(buf, s)
+		buf.WriteByte('}')
+		return
+	}
+	appendJSONArbitrary(buf, []byte(s))
 }
 
-type jsonDuration struct {
-	Secs  int64  `json:"secs"`
-	Nanos int64  `json:"nanos"`
-	Human string `json:"human"`
-}
-
-func makeJSONDuration(d time.Duration) jsonDuration {
+func appendJSONDuration(buf *bytes.Buffer, d time.Duration) {
 	secs := int64(d / time.Second)
 	nanos := int64(d % time.Second)
-	return jsonDuration{
-		Secs:  secs,
-		Nanos: nanos,
-		Human: fmt.Sprintf("%.6fs", d.Seconds()),
-	}
+	buf.WriteString(`{"secs":`)
+	appendInt64(buf, secs)
+	buf.WriteString(`,"nanos":`)
+	appendInt64(buf, nanos)
+	buf.WriteString(`,"human":"`)
+	var tmp [32]byte
+	buf.Write(strconv.AppendFloat(tmp[:0], d.Seconds(), 'f', 6, 64))
+	buf.WriteString(`s"}`)
 }
 
-type jsonStats struct {
-	Elapsed           jsonDuration `json:"elapsed"`
-	Searches          int64        `json:"searches"`
-	SearchesWithMatch int64        `json:"searches_with_match"`
-	BytesSearched     int64        `json:"bytes_searched"`
-	BytesPrinted      int64        `json:"bytes_printed"`
-	MatchedLines      int64        `json:"matched_lines"`
-	Matches           int64        `json:"matches"`
-}
-
-type jsonEndMsg struct {
-	Type string `json:"type"`
-	Data struct {
-		Path         jsonArbitraryData `json:"path"`
-		BinaryOffset *int64            `json:"binary_offset"`
-		Stats        jsonStats         `json:"stats"`
-	} `json:"data"`
-}
-
-type jsonSummaryMsg struct {
-	Type string `json:"type"`
-	Data struct {
-		ElapsedTotal jsonDuration `json:"elapsed_total"`
-		Stats        jsonStats    `json:"stats"`
-	} `json:"data"`
+func appendJSONStats(buf *bytes.Buffer, elapsed time.Duration, searches, searchesWithMatch, bytesSearched, bytesPrinted, matchedLines, matches int64) {
+	buf.WriteString(`{"elapsed":`)
+	appendJSONDuration(buf, elapsed)
+	buf.WriteString(`,"searches":`)
+	appendInt64(buf, searches)
+	buf.WriteString(`,"searches_with_match":`)
+	appendInt64(buf, searchesWithMatch)
+	buf.WriteString(`,"bytes_searched":`)
+	appendInt64(buf, bytesSearched)
+	buf.WriteString(`,"bytes_printed":`)
+	appendInt64(buf, bytesPrinted)
+	buf.WriteString(`,"matched_lines":`)
+	appendInt64(buf, matchedLines)
+	buf.WriteString(`,"matches":`)
+	appendInt64(buf, matches)
+	buf.WriteByte('}')
 }
 
 // WriteJSONBegin writes the ripgrep JSON "begin" event.
 func WriteJSONBegin(buf *bytes.Buffer, path string) {
-	var msg jsonBeginMsg
-	msg.Type = "begin"
-	msg.Data.Path = makeJSONData([]byte(path))
-	b, _ := json.Marshal(msg)
-	buf.Write(b)
-	buf.WriteByte('\n')
+	buf.WriteString(`{"type":"begin","data":{"path":`)
+	appendJSONArbitraryS(buf, path)
+	buf.WriteString("}}\n")
 }
 
 // WriteJSONLine writes a ripgrep JSON "match" or "context" event.
 func WriteJSONLine(buf *bytes.Buffer, kind string, path string, lineWithNL []byte, lineNum int, absOffset int64, spans [][2]int) {
-	var msg jsonMatchMsg
-	msg.Type = kind
-	msg.Data.Path = makeJSONData([]byte(path))
-	msg.Data.Lines = makeJSONData(lineWithNL)
-	msg.Data.LineNumber = lineNum
-	msg.Data.AbsoluteOffset = absOffset
-	msg.Data.Submatches = make([]jsonSubmatch, 0, len(spans))
+	buf.WriteString(`{"type":`)
+	appendJSONStringS(buf, kind)
+	buf.WriteString(`,"data":{"path":`)
+	appendJSONArbitraryS(buf, path)
+	buf.WriteString(`,"lines":`)
+	appendJSONArbitrary(buf, lineWithNL)
+	buf.WriteString(`,"line_number":`)
+	appendInt(buf, lineNum)
+	buf.WriteString(`,"absolute_offset":`)
+	appendInt64(buf, absOffset)
+	buf.WriteString(`,"submatches":[`)
+	first := true
 	for _, sp := range spans {
 		if sp[0] >= 0 && sp[1] <= len(lineWithNL) && sp[0] <= sp[1] {
-			msg.Data.Submatches = append(msg.Data.Submatches, jsonSubmatch{
-				Match: makeJSONData(lineWithNL[sp[0]:sp[1]]),
-				Start: sp[0],
-				End:   sp[1],
-			})
+			if !first {
+				buf.WriteByte(',')
+			}
+			first = false
+			buf.WriteString(`{"match":`)
+			appendJSONArbitrary(buf, lineWithNL[sp[0]:sp[1]])
+			buf.WriteString(`,"start":`)
+			appendInt(buf, sp[0])
+			buf.WriteString(`,"end":`)
+			appendInt(buf, sp[1])
+			buf.WriteByte('}')
 		}
 	}
-	b, _ := json.Marshal(msg)
-	buf.Write(b)
-	buf.WriteByte('\n')
+	buf.WriteString("]}}\n")
 }
 
 // WriteJSONEnd writes the ripgrep JSON "end" event.
 func WriteJSONEnd(buf *bytes.Buffer, path string, elapsed time.Duration, bytesSearched, bytesPrinted, matchedLines, matches int64) {
-	var msg jsonEndMsg
-	msg.Type = "end"
-	msg.Data.Path = makeJSONData([]byte(path))
-	msg.Data.Stats = jsonStats{
-		Elapsed:           makeJSONDuration(elapsed),
-		Searches:          1,
-		SearchesWithMatch: 1,
-		BytesSearched:     bytesSearched,
-		BytesPrinted:      bytesPrinted,
-		MatchedLines:      matchedLines,
-		Matches:           matches,
-	}
-	b, _ := json.Marshal(msg)
-	buf.Write(b)
-	buf.WriteByte('\n')
+	buf.WriteString(`{"type":"end","data":{"path":`)
+	appendJSONArbitraryS(buf, path)
+	buf.WriteString(`,"binary_offset":null,"stats":`)
+	appendJSONStats(buf, elapsed, 1, 1, bytesSearched, bytesPrinted, matchedLines, matches)
+	buf.WriteString("}}\n")
 }
 
 // WriteJSONSummary writes the ripgrep JSON "summary" event.
 func WriteJSONSummary(buf *bytes.Buffer, elapsed time.Duration, searches, searchesWithMatch, bytesSearched, bytesPrinted, matchedLines, matches int64) {
-	var msg jsonSummaryMsg
-	msg.Type = "summary"
-	msg.Data.ElapsedTotal = makeJSONDuration(elapsed)
-	msg.Data.Stats = jsonStats{
-		Elapsed:           makeJSONDuration(elapsed),
-		Searches:          searches,
-		SearchesWithMatch: searchesWithMatch,
-		BytesSearched:     bytesSearched,
-		BytesPrinted:      bytesPrinted,
-		MatchedLines:      matchedLines,
-		Matches:           matches,
-	}
-	b, _ := json.Marshal(msg)
-	buf.Write(b)
-	buf.WriteByte('\n')
+	buf.WriteString(`{"type":"summary","data":{"elapsed_total":`)
+	appendJSONDuration(buf, elapsed)
+	buf.WriteString(`,"stats":`)
+	appendJSONStats(buf, elapsed, searches, searchesWithMatch, bytesSearched, bytesPrinted, matchedLines, matches)
+	buf.WriteString("}}\n")
 }
 
 func appendInt(buf *bytes.Buffer, n int) {

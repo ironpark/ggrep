@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unsafe"
 )
 
 // GlobMatch matches str against a gitignore/ripgrep glob pattern supporting
@@ -26,38 +27,61 @@ func globMatchSegments(pat, s string) bool {
 	if !strings.Contains(pat, "**") {
 		return matchSingleSegment(pat, s, false)
 	}
-	pParts := strings.Split(pat, "/")
-	sParts := strings.Split(s, "/")
-	return matchPathParts(pParts, sParts)
+	return matchPathSegments(pat, s)
 }
 
-func matchPathParts(pParts, sParts []string) bool {
+// nextPathSeg returns the next '/'-delimited segment starting at off, plus the offset
+// after the trailing '/' (or len(s)+1 when the final segment has been consumed).
+func nextPathSeg(s string, off int) (seg string, next int) {
+	if off > len(s) {
+		return "", off
+	}
+	rem := s[off:]
+	if i := strings.IndexByte(rem, '/'); i >= 0 {
+		return rem[:i], off + i + 1
+	}
+	return rem, len(s) + 1
+}
+
+func matchPathSegments(pat, s string) bool {
 	pi, si := 0, 0
 	starPI, starSI := -1, -1
-	for si < len(sParts) {
-		if pi < len(pParts) && pParts[pi] == "**" {
-			starPI = pi
-			starSI = si
-			pi++
-			continue
-		}
-		if pi < len(pParts) && matchSingleSegment(pParts[pi], sParts[si], true) {
-			pi++
-			si++
-			continue
+	pEnd, sEnd := len(pat)+1, len(s)+1
+
+	for si < sEnd {
+		if pi < pEnd {
+			pSeg, pNext := nextPathSeg(pat, pi)
+			if pSeg == "**" {
+				starPI = pNext
+				starSI = si
+				pi = pNext
+				continue
+			}
+			sSeg, sNext := nextPathSeg(s, si)
+			if matchSingleSegment(pSeg, sSeg, true) {
+				pi = pNext
+				si = sNext
+				continue
+			}
 		}
 		if starPI >= 0 {
-			starSI++
+			_, sNext := nextPathSeg(s, starSI)
+			starSI = sNext
 			si = starSI
-			pi = starPI + 1
+			pi = starPI
 			continue
 		}
 		return false
 	}
-	for pi < len(pParts) && pParts[pi] == "**" {
-		pi++
+
+	for pi < pEnd {
+		pSeg, pNext := nextPathSeg(pat, pi)
+		if pSeg != "**" {
+			return false
+		}
+		pi = pNext
 	}
-	return pi == len(pParts)
+	return true
 }
 
 // matchSingleSegment matches a pattern without "**" against s.
@@ -499,14 +523,22 @@ func (cur *Scope) matchCompiled(fullPath, dirPath, baseName string, isDir, split
 	if len(cur.slowRules) > 0 {
 		relComputed := false
 		rel := ""
+		var relBuf [256]byte
 		for i := len(cur.slowRules) - 1; i >= 0; i-- {
 			sr := &cur.slowRules[i]
 			if sr.idx <= bestIdx {
 				break
 			}
+			if sr.rule.DirOnly && !isDir {
+				continue
+			}
 			if sr.rule.Anchored && !relComputed {
 				if split {
-					rel = computeRelSplit(cur.BaseDir, dirPath, baseName)
+					var n int
+					rel, n = computeRelSplitInto(cur.BaseDir, dirPath, baseName, relBuf[:])
+					if n > 0 {
+						rel = unsafe.String(&relBuf[0], n)
+					}
 				} else {
 					rel = computeRel(cur.BaseDir, fullPath)
 				}
@@ -529,27 +561,43 @@ func (cur *Scope) matchCompiled(fullPath, dirPath, baseName string, isDir, split
 	return NoMatch
 }
 
-func computeRelSplit(baseDir, dirPath, baseName string) string {
+// computeRelSplitInto builds the baseDir-relative path for (dirPath, baseName).
+// When it formats into buf, it returns ("", n) so the caller can construct a non-escaping
+// stack view via unsafe.String(&buf[0], n) with zero heap allocations.
+func computeRelSplitInto(baseDir, dirPath, baseName string, buf []byte) (string, int) {
+	joinInto := func(prefix, name string) (string, int) {
+		n := len(prefix) + 1 + len(name)
+		if n <= len(buf) {
+			copy(buf, prefix)
+			buf[len(prefix)] = '/'
+			copy(buf[len(prefix)+1:], name)
+			return "", n
+		}
+		return prefix + "/" + name, 0
+	}
 	if baseDir == "" || baseDir == "." {
 		if dirPath == "" || dirPath == "." {
-			return baseName
+			return baseName, 0
 		}
 		d := strings.TrimPrefix(dirPath, "./")
 		if d == "" || d == "." {
-			return baseName
+			return baseName, 0
 		}
-		return d + "/" + baseName
+		return joinInto(d, baseName)
 	}
 	if dirPath == baseDir {
-		return baseName
+		return baseName, 0
 	}
 	if strings.HasPrefix(dirPath, baseDir) {
 		rest := dirPath[len(baseDir):]
 		if len(rest) > 0 && (rest[0] == '/' || rest[0] == filepath.Separator) {
-			return rest[1:] + "/" + baseName
+			if len(rest) == 1 {
+				return baseName, 0
+			}
+			return joinInto(rest[1:], baseName)
 		}
 	}
-	return computeRel(baseDir, dirPath+"/"+baseName)
+	return computeRel(baseDir, dirPath+"/"+baseName), 0
 }
 
 func computeRel(baseDir, fullPath string) string {

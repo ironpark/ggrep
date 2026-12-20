@@ -97,26 +97,53 @@ func decodeEncoding(data []byte, enc Encoding) ([]byte, bool) {
 
 func decodeUTF16(data []byte, littleEndian bool) []byte {
 	nUnits := len(data) / 2
-	u16 := make([]uint16, nUnits)
-	if littleEndian {
-		for i := range nUnits {
-			u16[i] = binary.LittleEndian.Uint16(data[2*i:])
+	// Single-pass UTF-16 -> UTF-8 decode: avoids intermediate []uint16 and []rune allocations.
+	// Worst-case UTF-8 expansion is 1.5x of UTF-16 byte length (BMP 3-byte runes from 2-byte units).
+	out := make([]byte, 0, nUnits*2)
+	for i := 0; i < nUnits; i++ {
+		var u uint16
+		if littleEndian {
+			u = binary.LittleEndian.Uint16(data[2*i:])
+		} else {
+			u = binary.BigEndian.Uint16(data[2*i:])
 		}
-	} else {
-		for i := range nUnits {
-			u16[i] = binary.BigEndian.Uint16(data[2*i:])
+		if u < 0x80 {
+			out = append(out, byte(u))
+			continue
 		}
-	}
-	runes := utf16.Decode(u16)
-	out := make([]byte, 0, len(runes)+len(runes)/4)
-	for _, r := range runes {
-		out = utf8.AppendRune(out, r)
+		if u >= 0xD800 && u <= 0xDBFF && i+1 < nUnits {
+			var u2 uint16
+			if littleEndian {
+				u2 = binary.LittleEndian.Uint16(data[2*(i+1):])
+			} else {
+				u2 = binary.BigEndian.Uint16(data[2*(i+1):])
+			}
+			if u2 >= 0xDC00 && u2 <= 0xDFFF {
+				out = utf8.AppendRune(out, utf16.DecodeRune(rune(u), rune(u2)))
+				i++
+				continue
+			}
+			out = utf8.AppendRune(out, utf8.RuneError)
+			continue
+		}
+		if u >= 0xD800 && u <= 0xDFFF {
+			out = utf8.AppendRune(out, utf8.RuneError)
+			continue
+		}
+		out = utf8.AppendRune(out, rune(u))
 	}
 	return out
 }
 
 func decodeLatin1(data []byte) []byte {
-	out := make([]byte, 0, len(data)+len(data)/8)
+	// Worst-case expansion is 2x; count high bytes once for exact single-alloc sizing.
+	extra := 0
+	for _, b := range data {
+		if b >= 0x80 {
+			extra++
+		}
+	}
+	out := make([]byte, 0, len(data)+extra)
 	for _, b := range data {
 		if b < 0x80 {
 			out = append(out, b)
@@ -136,7 +163,17 @@ var cp1252Extra = [32]rune{
 }
 
 func decodeWindows1252(data []byte) []byte {
-	out := make([]byte, 0, len(data)+len(data)/8)
+	extra := 0
+	for _, b := range data {
+		if b >= 0x80 {
+			if b < 0xA0 {
+				extra += 2 // CP1252 0x80..0x9F may encode up to 3 UTF-8 bytes (e.g. € = 3B)
+			} else {
+				extra++
+			}
+		}
+	}
+	out := make([]byte, 0, len(data)+extra)
 	for _, b := range data {
 		if b < 0x80 {
 			out = append(out, b)

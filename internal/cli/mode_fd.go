@@ -677,7 +677,16 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 		}
 		if opts.Glob {
 			p := pat
+			if p == "*" {
+				return nil, nil
+			}
 			return func(s string) bool { return fnmatchGlob(p, s, pci) }, nil
+		}
+		if pat == "" || pat == "." || pat == ".*" {
+			if pat == "." {
+				return func(s string) bool { return len(s) > 0 && (len(s) > 1 || s[0] != '\n') }, nil
+			}
+			return nil, nil
 		}
 		p := pat
 		if pci {
@@ -697,7 +706,9 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "gg --fd: invalid pattern %q: %v\n", opts.Pattern, err)
 			return 1
 		}
-		matchers = append(matchers, fn)
+		if fn != nil {
+			matchers = append(matchers, fn)
+		}
 	}
 	for _, ap := range opts.AndPatterns {
 		fn, err := buildPatternMatcher(ap)
@@ -705,15 +716,25 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "gg --fd: invalid --and pattern %q: %v\n", ap, err)
 			return 1
 		}
-		matchers = append(matchers, fn)
-	}
-	matchFn := func(s string) bool {
-		for _, fn := range matchers {
-			if !fn(s) {
-				return false
-			}
+		if fn != nil {
+			matchers = append(matchers, fn)
 		}
-		return true
+	}
+	var matchFn func(string) bool
+	switch len(matchers) {
+	case 0:
+		matchFn = nil
+	case 1:
+		matchFn = matchers[0]
+	default:
+		matchFn = func(s string) bool {
+			for _, fn := range matchers {
+				if !fn(s) {
+					return false
+				}
+			}
+			return true
+		}
 	}
 
 	var excludeFilter *ignore.CLIGlobFilter
@@ -751,7 +772,8 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 	var jobMu sync.Mutex
 	var queue []fdDirJob
 	cond := sync.NewCond(&jobMu)
-	var pending atomic.Int64
+	inFlight := 0
+	waiters := 0
 	var stop atomic.Bool
 	var matchCount atomic.Int64
 	var hadError atomic.Bool
@@ -879,9 +901,51 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 		outMu.Unlock()
 	}
 
+	fastPrint := opts.MaxResults == 0 && !opts.Quiet && len(opts.ExecCmd) == 0 && len(opts.ExecBatchCmd) == 0
+	typeNeedsInfo := opts.Types != nil && (opts.Types['x'] || opts.Types['e'])
 	needInfo := opts.ListDetails || opts.Owner != nil || len(opts.Sizes) > 0 ||
 		!opts.ChangedWithin.IsZero() || !opts.ChangedBefore.IsZero() ||
-		(opts.Types != nil && (opts.Types['x'] || opts.Types['e']))
+		typeNeedsInfo
+	needChildDiskAlways := opts.AbsolutePath || needInfo || opts.Follow
+	pathSep := string(filepath.Separator)
+
+	writeFormatted := func(dst *strings.Builder, diskPath, displayPath string, mode fs.FileMode, fi os.FileInfo) {
+		outPath := displayPath
+		if opts.AbsolutePath {
+			outPath = diskPath
+		}
+		if opts.Format != "" {
+			dst.WriteString(expandFdPlaceholders([]string{opts.Format}, outPath)[0])
+		} else if opts.ListDetails && fi != nil {
+			es := extractExtStat(fi)
+			uname := lookupUserName(es.UID)
+			gname := lookupGroupName(es.GID)
+			mt := fi.ModTime().Format("Jan _2 15:04")
+			fmt.Fprintf(dst, "%s %3d %-8s %-8s %8d %s %s",
+				fi.Mode().String(), es.Nlink, uname, gname, fi.Size(), mt, outPath)
+			if fi.Mode()&fs.ModeSymlink != 0 {
+				if target, err := os.Readlink(diskPath); err == nil {
+					dst.WriteString(" -> ")
+					dst.WriteString(target)
+				}
+			}
+		} else if useColor && mode.IsDir() {
+			dst.WriteString("\x1b[1;34m")
+			dst.WriteString(outPath)
+			dst.WriteString("\x1b[0m")
+		} else if useColor && mode&fs.ModeSymlink != 0 {
+			dst.WriteString("\x1b[36m")
+			dst.WriteString(outPath)
+			dst.WriteString("\x1b[0m")
+		} else {
+			dst.WriteString(outPath)
+		}
+		if opts.Print0 {
+			dst.WriteByte(0)
+		} else {
+			dst.WriteByte('\n')
+		}
+	}
 
 	var globalScope *ignore.Scope
 	if !opts.NoIgnore && !opts.NoIgnoreVCS {
@@ -928,7 +992,11 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 				visitedDirs.Store(realRoot, struct{}{})
 			}
 		}
-		rootDev, hasRootDev := walker.DeviceID(absRoot, fi)
+		var rootDev uint64
+		var hasRootDev bool
+		if opts.OneFS {
+			rootDev, hasRootDev = walker.DeviceID(absRoot, fi)
+		}
 		rootScope := globalScope
 		inGit := false
 		if !opts.NoIgnore {
@@ -953,15 +1021,6 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 			rootDev:     rootDev,
 			hasRootDev:  hasRootDev,
 		})
-		pending.Add(1)
-	}
-
-	enqueue := func(j fdDirJob) {
-		pending.Add(1)
-		jobMu.Lock()
-		queue = append(queue, j)
-		jobMu.Unlock()
-		cond.Signal()
 	}
 
 	var wg sync.WaitGroup
@@ -969,81 +1028,145 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			var localQ []fdDirJob
+			var localOut strings.Builder
+			localOut.Grow(32 * 1024)
+			flushLocal := func() {
+				if localOut.Len() > 0 {
+					outMu.Lock()
+					_, _ = bw.WriteString(localOut.String())
+					outMu.Unlock()
+					localOut.Reset()
+				}
+			}
+			defer flushLocal()
+
+			pushChild := func(j fdDirJob) {
+				if len(localQ) > 0 {
+					jobMu.Lock()
+					if waiters > 0 || len(queue) == 0 {
+						queue = append(queue, j)
+						jobMu.Unlock()
+						cond.Signal()
+						return
+					}
+					jobMu.Unlock()
+				}
+				localQ = append(localQ, j)
+			}
+
 			for {
 				jobMu.Lock()
-				for len(queue) == 0 && pending.Load() > 0 && !stop.Load() {
+				waiters++
+				for len(queue) == 0 && inFlight > 0 && !stop.Load() {
 					cond.Wait()
 				}
-				if stop.Load() || (len(queue) == 0 && pending.Load() == 0) {
+				waiters--
+				if stop.Load() || (len(queue) == 0 && inFlight == 0) {
+					cond.Broadcast()
 					jobMu.Unlock()
 					return
 				}
-				job := queue[len(queue)-1]
+				localQ = append(localQ, queue[len(queue)-1])
 				queue = queue[:len(queue)-1]
+				inFlight++
 				jobMu.Unlock()
 
-				processFdDir := func() {
-					defer func() {
-						if pending.Add(-1) == 0 {
-							cond.Broadcast()
-						}
-					}()
-					if stop.Load() {
-						return
+				for len(localQ) > 0 && !stop.Load() {
+					job := localQ[len(localQ)-1]
+					localQ = localQ[:len(localQ)-1]
+
+					f, err := os.Open(job.diskPath)
+					if err != nil {
+						fmt.Fprintf(stderr, "gg --fd: %s: %v\n", job.diskPath, err)
+						hadError.Store(true)
+						continue
+					}
+					entries, err := f.ReadDir(-1)
+					_ = f.Close()
+					if err != nil {
+						fmt.Fprintf(stderr, "gg --fd: %s: %v\n", job.diskPath, err)
+						hadError.Store(true)
+						continue
+					}
+
+					diskPrefix := job.diskPath
+					if !strings.HasSuffix(diskPrefix, pathSep) && !strings.HasSuffix(diskPrefix, "/") {
+						diskPrefix += pathSep
+					}
+					dispPrefix := ""
+					if job.displayPath != "" {
+						dispPrefix = job.displayPath + pathSep
 					}
 
 					scope := job.scope
 					inGit := job.inGitRepo
 					if !opts.NoIgnore {
-						if !opts.NoIgnoreVCS && !inGit {
-							if _, err := os.Lstat(filepath.Join(job.diskPath, ".git")); err == nil {
-								inGit = true
+						// Detect ignore files from ReadDir entries without extra ENOENT syscalls.
+						var hasGitignore, hasIgnore, hasFdignore bool
+						for _, de := range entries {
+							n := de.Name()
+							if len(n) == 0 || n[0] != '.' {
+								continue
+							}
+							switch n {
+							case ".git":
+								if !opts.NoIgnoreVCS {
+									inGit = true
+								}
+							case ".gitignore":
+								hasGitignore = true
+							case ".ignore":
+								hasIgnore = true
+							case ".fdignore":
+								hasFdignore = true
 							}
 						}
-						var dirRules []ignore.Rule
-						if !opts.NoIgnoreVCS && inGit {
-							if r, err := ignore.ParseFile(filepath.Join(job.diskPath, ".gitignore"), false); err == nil {
-								dirRules = append(dirRules, r...)
+						if (hasGitignore && !opts.NoIgnoreVCS && inGit) || hasIgnore || hasFdignore {
+							var dirRules []ignore.Rule
+							if hasGitignore && !opts.NoIgnoreVCS && inGit {
+								if r, rerr := ignore.ParseFile(diskPrefix+".gitignore", false); rerr == nil {
+									dirRules = append(dirRules, r...)
+								}
+							}
+							if hasIgnore {
+								if r, rerr := ignore.ParseFile(diskPrefix+".ignore", false); rerr == nil {
+									dirRules = append(dirRules, r...)
+								}
+							}
+							if hasFdignore {
+								if r, rerr := ignore.ParseFile(diskPrefix+".fdignore", false); rerr == nil {
+									dirRules = append(dirRules, r...)
+								}
+							}
+							if len(dirRules) > 0 {
+								scope = ignore.NewScope(scope, job.diskPath, dirRules)
 							}
 						}
-						for _, igName := range []string{".ignore", ".fdignore"} {
-							if r, err := ignore.ParseFile(filepath.Join(job.diskPath, igName), false); err == nil {
-								dirRules = append(dirRules, r...)
-							}
-						}
-						if len(dirRules) > 0 {
-							scope = ignore.NewScope(scope, job.diskPath, dirRules)
-						}
-					}
-
-					entries, err := os.ReadDir(job.diskPath)
-					if err != nil {
-						fmt.Fprintf(stderr, "gg --fd: %s: %v\n", job.diskPath, err)
-						hadError.Store(true)
-						return
 					}
 
 					nextDepth := job.depth + 1
 					for _, de := range entries {
 						if stop.Load() {
-							return
+							break
 						}
 						name := de.Name()
-						if !opts.Hidden && strings.HasPrefix(name, ".") {
+						if len(name) == 0 {
 							continue
 						}
-
-						childDisk := filepath.Join(job.diskPath, name)
-						childDisplay := name
-						if job.displayPath != "" {
-							childDisplay = job.displayPath + string(filepath.Separator) + name
+						isDot := name[0] == '.'
+						if !opts.Hidden && isDot && (scope == nil || name == ".git") {
+							continue
 						}
 
 						dType := de.Type()
 						isLink := dType&fs.ModeSymlink != 0
 						isDir := dType.IsDir()
+
+						var childDisk string
 						var fi os.FileInfo
 						if opts.Follow && isLink {
+							childDisk = diskPrefix + name
 							if sfi, serr := os.Stat(childDisk); serr == nil {
 								fi = sfi
 								isDir = sfi.IsDir()
@@ -1051,16 +1174,29 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 							}
 						}
 
+						// Apply .gitignore / .ignore / .fdignore once (also handles hidden whitelists like !.gitignore).
+						if scope != nil {
+							igRes := scope.MatchSplit(job.diskPath, name, isDir)
+							if igRes == ignore.Ignored {
+								continue
+							}
+							if !opts.Hidden && isDot && igRes != ignore.Whitelisted {
+								continue
+							}
+						} else if !opts.Hidden && isDot {
+							continue
+						}
+
+						var childDisplay string
+						if dispPrefix == "" {
+							childDisplay = name
+						} else {
+							childDisplay = dispPrefix + name
+						}
+
 						// Apply --exclude
 						if excludeFilter != nil {
 							if excludeFilter.Match(filepath.ToSlash(childDisplay), name, isDir) == ignore.Ignored {
-								continue
-							}
-						}
-
-						// Apply .gitignore / .ignore / .fdignore
-						if scope != nil {
-							if scope.MatchSplit(job.diskPath, name, isDir) == ignore.Ignored {
 								continue
 							}
 						}
@@ -1073,18 +1209,26 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 								if isDir {
 									ok = false
 								} else {
-									ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(name), "."))
-									matchedExt := false
-									for _, want := range opts.Extensions {
-										if ext == want {
-											matchedExt = true
-											break
+									dot := strings.LastIndexByte(name, '.')
+									if dot < 0 || dot == len(name)-1 {
+										ok = false
+									} else {
+										ext := name[dot+1:]
+										matchedExt := false
+										for _, want := range opts.Extensions {
+											if strings.EqualFold(ext, want) {
+												matchedExt = true
+												break
+											}
 										}
+										ok = matchedExt
 									}
-									ok = matchedExt
 								}
 							}
-							if ok {
+							if ok && opts.Types != nil && !typeNeedsInfo {
+								ok = matchFdType("", name, dType, nil, opts.Types)
+							}
+							if ok && matchFn != nil {
 								target := name
 								if opts.FullPath {
 									target = filepath.ToSlash(childDisplay)
@@ -1092,13 +1236,19 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 								ok = matchFn(target)
 							}
 							if ok && needInfo && fi == nil {
+								if childDisk == "" {
+									childDisk = diskPrefix + name
+								}
 								if opts.Follow && isLink {
 									fi, _ = os.Stat(childDisk)
 								} else {
 									fi, _ = de.Info()
 								}
 							}
-							if ok && opts.Types != nil {
+							if ok && typeNeedsInfo {
+								if childDisk == "" {
+									childDisk = diskPrefix + name
+								}
 								ok = matchFdType(childDisk, name, dType, fi, opts.Types)
 							}
 							if ok && opts.Owner != nil {
@@ -1129,12 +1279,25 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 							}
 							if ok {
 								matchedEntry = true
-								emitMatch(childDisk, childDisplay, dType, fi)
+								if needChildDiskAlways && childDisk == "" {
+									childDisk = diskPrefix + name
+								}
+								if fastPrint {
+									writeFormatted(&localOut, childDisk, childDisplay, dType, fi)
+								} else {
+									if childDisk == "" {
+										childDisk = diskPrefix + name
+									}
+									emitMatch(childDisk, childDisplay, dType, fi)
+								}
 							}
 						}
 
 						// Recurse into directories unless --prune matched this directory.
 						if isDir && !(opts.Prune && matchedEntry) && (opts.MaxDepth == 0 || nextDepth < opts.MaxDepth) {
+							if childDisk == "" {
+								childDisk = diskPrefix + name
+							}
 							okDescend := true
 							if opts.Follow {
 								if realDir, rerr := filepath.EvalSymlinks(childDisk); rerr == nil {
@@ -1152,7 +1315,7 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 								}
 							}
 							if okDescend {
-								enqueue(fdDirJob{
+								pushChild(fdDirJob{
 									diskPath:    childDisk,
 									displayPath: childDisplay,
 									depth:       nextDepth,
@@ -1164,8 +1327,19 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 							}
 						}
 					}
+
+					if localOut.Len() >= 24*1024 {
+						flushLocal()
+					}
 				}
-				processFdDir()
+
+				flushLocal()
+				jobMu.Lock()
+				inFlight--
+				if inFlight == 0 && len(queue) == 0 {
+					cond.Broadcast()
+				}
+				jobMu.Unlock()
 			}
 		}()
 	}
