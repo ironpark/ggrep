@@ -231,7 +231,7 @@ func (s *Searcher) searchFilePlatform(w *workerState, diskPath, displayPath stri
 	if ft != syscall.FILE_TYPE_DISK {
 		f := os.NewFile(uintptr(h), diskPath)
 		defer f.Close()
-		return s.SearchReader(f, displayPath)
+		return s.searchReaderWithWorker(w, f, displayPath)
 	}
 
 	var info syscall.ByHandleFileInformation
@@ -304,12 +304,21 @@ func (s *Searcher) searchFileStdWin(w *workerState, diskPath, displayPath string
 	var magic [3]byte
 	n, _ := f.ReadAt(magic[:], 0)
 	if n >= 2 && magic[0] == 0x1f && magic[1] == 0x8b {
-		if gz, gerr := gzip.NewReader(f); gerr == nil {
-			defer gz.Close()
-			return s.SearchReader(gz, displayPath)
+		if fi.Size() <= maxInMemCompressed {
+			need := int(fi.Size())
+			if cap(w.readBuf) < need {
+				w.readBuf = make([]byte, need)
+			}
+			buf := w.readBuf[:need]
+			got, rerr := io.ReadFull(f, buf)
+			if rerr == nil || rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
+				return s.searchCompressedData(w, buf[:got], displayPath)
+			}
+			return true
 		}
+		return s.searchGzipReader(w, f, nil, displayPath)
 	} else if n >= 3 && magic[0] == 'B' && magic[1] == 'Z' && magic[2] == 'h' {
-		return s.SearchReader(bzip2.NewReader(f), displayPath)
+		return s.searchDecompressedReader(w, bzip2.NewReader(f), displayPath)
 	}
 
 	var r io.Reader = f

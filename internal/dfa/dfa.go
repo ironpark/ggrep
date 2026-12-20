@@ -811,6 +811,18 @@ func (d *LazyDFA) MatchLine(line []byte) (matched bool, fallback bool) {
 	return ok, fb
 }
 
+// MatchLineWithCache tests whether a single line matches using a caller-owned Cache
+// (avoiding per-line sync.Pool overhead when verifying SIMD prefilter candidates).
+func (d *LazyDFA) MatchLineWithCache(cache *Cache, line []byte) (matched bool, fallback bool) {
+	_, _, ok, fb := d.findNextMatchingLine(cache, line, 0)
+	return ok, fb
+}
+
+// FindNextMatchingLineWithCache scans buf from offset from using a caller-owned Cache.
+func (d *LazyDFA) FindNextMatchingLineWithCache(cache *Cache, buf []byte, from int) (lineStart, lineEnd int, ok bool, fallback bool) {
+	return d.findNextMatchingLine(cache, buf, from)
+}
+
 func findLineStart(buf []byte, minPos, hit int, lt byte) int {
 	if hit <= minPos {
 		return minPos

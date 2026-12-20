@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -217,5 +218,75 @@ func TestConfigFileIntegration(t *testing.T) {
 	}
 	if optsNoCfg.SmartCase {
 		t.Fatalf("expected --no-config to ignore [rg] smart-case=true")
+	}
+}
+
+func TestFilesCacheParityAndFreshness(t *testing.T) {
+	repo := t.TempDir()
+	cacheDir := t.TempDir()
+	for rel, body := range map[string]string{
+		"a.go":             "package main\n",
+		"sub/b.go":         "package sub\n",
+		"sub/deep/c.txt":   "hello\n",
+		"sub/deep/bin.dat": "\x00\x01\x02binary",
+	} {
+		p := filepath.Join(repo, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sortedLines := func(s string) []string {
+		var out []string
+		for line := range strings.SplitSeq(strings.ReplaceAll(s, "\r\n", "\n"), "\n") {
+			if line != "" {
+				out = append(out, line)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+
+	// Build v3 index explicitly via --cache --files.
+	var buildOut, buildErr bytes.Buffer
+	if code := Run([]string{"--cache", "--cache-dir", cacheDir, "--files", repo}, nil, &buildOut, &buildErr); code != 0 {
+		t.Fatalf("initial cached --files failed: code=%d err=%s", code, buildErr.String())
+	}
+
+	// Compare cached vs uncached --files across filter combinations.
+	queries := [][]string{
+		{"--files", repo},
+		{"--files", "-t", "go", repo},
+		{"--files", "-g", "!**/deep/**", repo},
+		{"--files", "-g", "!sub/deep/**", repo},
+		{"--files", "--max-depth", "2", repo},
+	}
+	for _, q := range queries {
+		var rawOut, rawErr, cacOut, cacErr bytes.Buffer
+		rc1 := Run(append([]string{"--no-cache"}, q...), nil, &rawOut, &rawErr)
+		rc2 := Run(append([]string{"--cache", "--cache-dir", cacheDir}, q...), nil, &cacOut, &cacErr)
+		if rc1 != rc2 {
+			t.Fatalf("query %v exit code mismatch: raw=%d cache=%d", q, rc1, rc2)
+		}
+		gotRaw := sortedLines(rawOut.String())
+		gotCac := sortedLines(cacOut.String())
+		if !slices.Equal(gotRaw, gotCac) {
+			t.Fatalf("query %v mismatch:\nraw  =%v\ncache=%v", q, gotRaw, gotCac)
+		}
+	}
+
+	// Adding a new file must be visible immediately (WalkCachedTree falls back to live walk).
+	if err := os.WriteFile(filepath.Join(repo, "sub", "brand_new.go"), []byte("package sub\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var freshOut, freshErr bytes.Buffer
+	if code := Run([]string{"--cache", "--cache-dir", cacheDir, "--files", repo}, nil, &freshOut, &freshErr); code != 0 {
+		t.Fatalf("fresh --files failed: code=%d err=%s", code, freshErr.String())
+	}
+	if !strings.Contains(freshOut.String(), "brand_new.go") {
+		t.Fatalf("expected brand_new.go in cached --files output, got:\n%s", freshOut.String())
 	}
 }

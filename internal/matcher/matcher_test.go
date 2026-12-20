@@ -16,10 +16,10 @@ func TestStrategies(t *testing.T) {
 		{"fixed literal", Config{Patterns: []string{"foo.bar"}, FixedStrings: true}, "simd-memmem"},
 		{"alt literals", Config{Patterns: []string{"foo|bar|baz"}}, "simd-teddy"},
 		{"multi -e fixed", Config{Patterns: []string{"alpha", "beta", "gamma"}, FixedStrings: true}, "simd-teddy"},
-		{"regex prefix", Config{Patterns: []string{`func [A-Za-z_]+\(`}}, "simd-memmem+regex"},
-		{"regex inner literal", Config{Patterns: []string{`[a-z]+_handler\(`}}, "simd-memmem+regex"},
-		{"regex alt prefix", Config{Patterns: []string{`(TODO|FIXME|HACK):\s+`}}, "simd-teddy+regex"},
-		{"regex digit class", Config{Patterns: []string{`[0-9]{4}`}}, "simd-asciiset+regex"},
+		{"regex prefix", Config{Patterns: []string{`func [A-Za-z_]+\(`}}, "simd-memmem+dfa"},
+		{"regex inner literal", Config{Patterns: []string{`[a-z]+_handler\(`}}, "simd-memmem+dfa"},
+		{"regex alt prefix", Config{Patterns: []string{`(TODO|FIXME|HACK):\s+`}}, "simd-teddy+dfa"},
+		{"regex digit class", Config{Patterns: []string{`[0-9]{4}`}}, "simd-asciiset+dfa"},
 		{"regex fallback", Config{Patterns: []string{`.*`}}, "regex"},
 	}
 
@@ -341,5 +341,79 @@ func TestReplaceLineCRLF(t *testing.T) {
 				t.Fatalf("ReplaceLine(%q) = %q, want %q", tc.line, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestPrefilterDFAAndLookaroundStrategies(t *testing.T) {
+	// 1. Common 1-byte literal '-' with \b promotes to lazy-dfa+regex and respects \b strictly.
+	mDate, err := Compile(Config{Patterns: []string{`\b[0-9]{4}-[0-9]{2}-[0-9]{2}\b`}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mDate.StrategyName() != "lazy-dfa+regex" {
+		t.Fatalf("date regex strategy = %q, want lazy-dfa+regex", mDate.StrategyName())
+	}
+	hay := []byte("no match - here\nx2025-01-02y\ndate: 2025-01-02.\nend\n")
+	ls, le, ok := mDate.FindNextMatchingLine(hay, 0)
+	if !ok || string(hay[ls:le]) != "date: 2025-01-02." {
+		t.Fatalf("FindNextMatchingLine(date) = (%q, %v), want 'date: 2025-01-02.'", string(hay[ls:le]), ok)
+	}
+
+	// 2. Literal-prefiltered regex uses Lazy DFA verifier (simd-memmem+dfa).
+	mLitDFA, err := Compile(Config{Patterns: []string{`[A-Z][a-z]+ Holmes`}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mLitDFA.StrategyName() != "simd-memmem+dfa" {
+		t.Fatalf("lit+dfa strategy = %q, want simd-memmem+dfa", mLitDFA.StrategyName())
+	}
+	if mLitDFA.HasAnyMatch([]byte("just Holmes without prefix\n")) {
+		t.Fatalf("unexpected match on 'just Holmes'")
+	}
+	if !mLitDFA.HasAnyMatch([]byte("Mr Sherlock Holmes!\n")) {
+		t.Fatalf("expected match on 'Mr Sherlock Holmes!'")
+	}
+
+	// 3. -w wrapped regexes use Lazy DFA prefilter (either simd-asciiset+dfa+regex or lazy-dfa+regex).
+	mWord, err := Compile(Config{Patterns: []string{`[0-9]{4}`}, WordRegexp: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mWord.StrategyName() != "simd-asciiset+dfa+regex" {
+		t.Fatalf("-w digit regex strategy = %q, want simd-asciiset+dfa+regex", mWord.StrategyName())
+	}
+	if mWord.HasAnyMatch([]byte("abc1234def\n")) {
+		t.Fatalf("unexpected -w match on abc1234def")
+	}
+	if !mWord.HasAnyMatch([]byte("year 2026!\n")) {
+		t.Fatalf("expected -w match on year 2026!")
+	}
+	mWordAlpha, err := Compile(Config{Patterns: []string{`[a-z]{6}`}, WordRegexp: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mWordAlpha.StrategyName() != "lazy-dfa+regex" {
+		t.Fatalf("-w alpha regex strategy = %q, want lazy-dfa+regex", mWordAlpha.StrategyName())
+	}
+	if mWordAlpha.HasAnyMatch([]byte("123abcdef456\n")) {
+		t.Fatalf("unexpected -w alpha match")
+	}
+	if !mWordAlpha.HasAnyMatch([]byte("hello abcdef world\n")) {
+		t.Fatalf("expected -w alpha match")
+	}
+
+	// 4. Positive lookahead / lookbehind / atomic groups extract SIMD prefilters.
+	for _, pat := range []string{
+		`[a-z_]+(?=_init\()`,
+		`(?<=EXPORT_SYMBOL\()[a-z0-9_]+`,
+		`(?>atomic_token)`,
+	} {
+		m, err := Compile(Config{Patterns: []string{pat}})
+		if err != nil {
+			t.Fatalf("Compile(%q): %v", pat, err)
+		}
+		if m.StrategyName() != "simd-memmem+backref" {
+			t.Fatalf("Compile(%q) strategy = %q, want simd-memmem+backref", pat, m.StrategyName())
+		}
 	}
 }

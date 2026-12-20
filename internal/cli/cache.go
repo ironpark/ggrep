@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -13,6 +15,7 @@ import (
 	"github.com/ironpark/ggrep/internal/ignore"
 	"github.com/ironpark/ggrep/internal/index"
 	"github.com/ironpark/ggrep/internal/matcher"
+	"github.com/ironpark/ggrep/internal/printer"
 	"github.com/ironpark/ggrep/internal/searcher"
 	"github.com/ironpark/ggrep/internal/types"
 )
@@ -206,6 +209,25 @@ func trySearchWithIndex(
 		return false
 	}
 
+	absRoot := idx.Root()
+	displayPrefix := ""
+	if len(fsPaths) > 0 && rootArg != "" {
+		trimmed := strings.TrimRight(rootArg, string(os.PathSeparator))
+		if trimmed == "" && strings.HasPrefix(rootArg, string(os.PathSeparator)) {
+			trimmed = string(os.PathSeparator)
+		} else if vol := filepath.VolumeName(rootArg); vol != "" && trimmed == vol && strings.HasPrefix(rootArg[len(vol):], string(os.PathSeparator)) {
+			trimmed = vol + string(os.PathSeparator)
+		}
+		displayPrefix = trimmed
+	}
+	dispPrefixSlash := ""
+	if displayPrefix != "" {
+		dispPrefixSlash = filepath.ToSlash(displayPrefix)
+		if !strings.HasSuffix(dispPrefixSlash, "/") {
+			dispPrefixSlash += "/"
+		}
+	}
+
 	// Post-filter by types, negative globs, maxDepth
 	filtered := make([]string, 0, len(cands))
 	for _, rel := range cands {
@@ -228,13 +250,13 @@ func trySearchWithIndex(
 					if sl := strings.LastIndexByte(dirRel, '/'); sl >= 0 {
 						dirBase = dirRel[sl+1:]
 					}
-					if globFilter.Match(dirRel, dirBase, true) == ignore.Ignored {
+					if globFilter.Match(dispPrefixSlash+dirRel, dirBase, true) == ignore.Ignored {
 						excluded = true
 						break
 					}
 				}
 			}
-			if excluded || globFilter.Match(rel, base, false) == ignore.Ignored {
+			if excluded || globFilter.Match(dispPrefixSlash+rel, base, false) == ignore.Ignored {
 				continue
 			}
 		}
@@ -251,17 +273,6 @@ func trySearchWithIndex(
 		return true
 	}
 
-	absRoot := idx.Root()
-	displayPrefix := ""
-	if len(fsPaths) > 0 && rootArg != "" {
-		trimmed := strings.TrimRight(rootArg, string(os.PathSeparator))
-		if trimmed == "" && strings.HasPrefix(rootArg, string(os.PathSeparator)) {
-			trimmed = string(os.PathSeparator)
-		} else if vol := filepath.VolumeName(rootArg); vol != "" && trimmed == vol && strings.HasPrefix(rootArg[len(vol):], string(os.PathSeparator)) {
-			trimmed = vol + string(os.PathSeparator)
-		}
-		displayPrefix = trimmed
-	}
 	sep := opts.PathSeparator
 
 	formatDisplay := func(rel string) string {
@@ -326,4 +337,200 @@ func trySearchWithIndex(
 	close(jobs)
 	wg.Wait()
 	return true
+}
+
+// tryListFilesWithIndex serves `gg --files` directly from an existing v3 mmap index via
+// WalkCachedTree (verifying only directories + ignore files, zero per-file lstat).
+// When cache is implicit (not explicit --cache/--cache-rebuild), it only uses an already
+// existing index so cold `--files` never pays full trigram content-indexing cost.
+func tryListFilesWithIndex(
+	opts Options,
+	pCfg printer.Config,
+	threads int,
+	globFilter *ignore.CLIGlobFilter,
+	typeFilter *types.Matcher,
+	outBuf *bufio.Writer,
+	stderr io.Writer,
+) (handled bool, found bool) {
+	enabled, explicit := cacheEnabled(opts)
+	if !enabled || opts.MaxFilesize > 0 {
+		return false, false
+	}
+	rootArg, reason, ok := canUseCLICache(opts, opts.Paths, explicit)
+	if !ok {
+		if opts.Debug && stderr != nil {
+			fmt.Fprintf(stderr, "DEBUG: --files index bypassed (%s)\n", reason)
+		}
+		return false, false
+	}
+
+	scope := index.Scope{
+		Hidden:               opts.Hidden,
+		NoIgnore:             opts.NoIgnore,
+		NoIgnoreDot:          opts.NoIgnoreDot,
+		NoIgnoreVCS:          opts.NoIgnoreVCS,
+		NoIgnoreParent:       opts.NoIgnoreParent,
+		NoIgnoreGlobal:       opts.NoIgnoreGlobal,
+		NoIgnoreExclude:      opts.NoIgnoreExclude,
+		NoRequireGit:         opts.NoRequireGit,
+		IgnoreFileCaseInsens: opts.IgnoreFileCaseInsens,
+		ExtraIgnoreFiles:     opts.ExtraIgnoreFiles,
+	}
+
+	idx, err := index.Open(context.Background(), index.OpenConfig{
+		Root:             rootArg,
+		CacheDir:         opts.CacheDir,
+		Scope:            scope,
+		RefreshMode:      index.RefreshStrict,
+		OpenExistingOnly: !explicit && !opts.CacheRebuild,
+		ForceRebuild:     opts.CacheRebuild,
+		Threads:          threads,
+	})
+	if err != nil {
+		return false, false
+	}
+	defer idx.Close()
+
+	displayPrefix := ""
+	if len(opts.Paths) > 0 && rootArg != "" {
+		trimmed := strings.TrimRight(rootArg, string(os.PathSeparator))
+		if trimmed == "" && strings.HasPrefix(rootArg, string(os.PathSeparator)) {
+			trimmed = string(os.PathSeparator)
+		} else if vol := filepath.VolumeName(rootArg); vol != "" && trimmed == vol && strings.HasPrefix(rootArg[len(vol):], string(os.PathSeparator)) {
+			trimmed = vol + string(os.PathSeparator)
+		}
+		displayPrefix = trimmed
+	}
+	dispPrefixSlash := ""
+	if displayPrefix != "" {
+		dispPrefixSlash = filepath.ToSlash(displayPrefix)
+		if !strings.HasSuffix(dispPrefixSlash, "/") {
+			dispPrefixSlash += "/"
+		}
+	}
+	sep := opts.PathSeparator
+	if sep == "" {
+		sep = string(os.PathSeparator)
+	}
+	needSepReplace := sep != "/"
+	if displayPrefix != "" && sep != string(os.PathSeparator) {
+		displayPrefix = strings.ReplaceAll(displayPrefix, string(os.PathSeparator), sep)
+	}
+	if displayPrefix != "" && !hasSuffixStr(displayPrefix, sep) {
+		displayPrefix += sep
+	}
+
+	termByte := byte('\n')
+	if pCfg.NullAfterPath {
+		termByte = 0
+	}
+	useHyperlink := pCfg.Color && pCfg.Hyperlink.Format != ""
+	colorStart := ""
+	colorReset := ""
+	if pCfg.Color && pCfg.Colors.Path != "" {
+		colorStart = pCfg.Colors.Path
+		colorReset = pCfg.Colors.Reset
+	}
+
+	workers := min(max(threads, 1), 8)
+	localBufs := make([][]byte, workers)
+	for i := range localBufs {
+		localBufs[i] = make([]byte, 0, 32*1024)
+	}
+	var outMu sync.Mutex
+	var anyFound atomic.Bool
+
+	flushWorker := func(wid int) {
+		if len(localBufs[wid]) > 0 {
+			outMu.Lock()
+			_, _ = outBuf.Write(localBufs[wid])
+			outMu.Unlock()
+			localBufs[wid] = localBufs[wid][:0]
+		}
+	}
+
+	usedCache, werr := idx.WalkCachedTree(context.Background(), threads, func(wid int, rel string, kind index.CachedEntryKind) bool {
+		if kind != index.EntryFile {
+			return true
+		}
+		if opts.MaxDepth > 0 && strings.Count(rel, "/")+1 > opts.MaxDepth {
+			return true
+		}
+		base := rel
+		if slash := strings.LastIndexByte(rel, '/'); slash >= 0 {
+			base = rel[slash+1:]
+		}
+		if typeFilter != nil && !typeFilter.Match(base) {
+			return true
+		}
+		if globFilter != nil {
+			for i := 0; i < len(rel); i++ {
+				if rel[i] == '/' {
+					dirRel := rel[:i]
+					dirBase := dirRel
+					if sl := strings.LastIndexByte(dirRel, '/'); sl >= 0 {
+						dirBase = dirRel[sl+1:]
+					}
+					if globFilter.Match(dispPrefixSlash+dirRel, dirBase, true) == ignore.Ignored {
+						return true
+					}
+				}
+			}
+			if globFilter.Match(dispPrefixSlash+rel, base, false) == ignore.Ignored {
+				return true
+			}
+		}
+
+		anyFound.Store(true)
+		if wid < 0 || wid >= len(localBufs) {
+			wid = 0
+		}
+		buf := localBufs[wid]
+		if useHyperlink {
+			disp := rel
+			if needSepReplace {
+				disp = strings.ReplaceAll(rel, "/", sep)
+			}
+			if displayPrefix != "" {
+				disp = displayPrefix + disp
+			}
+			var tmp bytes.Buffer
+			pCfg.WritePathLine(&tmp, disp)
+			buf = append(buf, tmp.Bytes()...)
+		} else {
+			if colorStart != "" {
+				buf = append(buf, colorStart...)
+			}
+			if displayPrefix != "" {
+				buf = append(buf, displayPrefix...)
+			}
+			if !needSepReplace {
+				buf = append(buf, rel...)
+			} else {
+				for i := 0; i < len(rel); i++ {
+					if rel[i] == '/' {
+						buf = append(buf, sep...)
+					} else {
+						buf = append(buf, rel[i])
+					}
+				}
+			}
+			if colorReset != "" {
+				buf = append(buf, colorReset...)
+			}
+			buf = append(buf, termByte)
+		}
+		localBufs[wid] = buf
+		if len(buf) >= 32*1024 {
+			flushWorker(wid)
+		}
+		return true
+	})
+	if werr != nil || !usedCache {
+		return false, false
+	}
+	for wid := range localBufs {
+		flushWorker(wid)
+	}
+	return true, anyFound.Load()
 }

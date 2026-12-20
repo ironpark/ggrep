@@ -330,6 +330,7 @@ const (
 	opJmp
 	opSplit
 	opRune
+	opASCIILit
 	opClass
 	opAnyNotNL
 	opAny
@@ -344,25 +345,31 @@ const (
 )
 
 type inst struct {
-	op    opCode
-	arg   int    // jump target, cap slot, backref group, loop slot, or EmptyOp
-	arg2  int    // secondary target for opSplit (first branch)
-	r     rune   // opRune
-	fold  bool   // opRune / opBackref case-folding; or neg flag for opLookahead / opLookbehind
-	runes []rune // opClass sorted [lo, hi] inclusive pairs
-	sub   []inst // sub-program for opLookahead / opLookbehind / opAtomic
+	op        opCode
+	arg       int       // jump target, cap slot, backref group, loop slot, or EmptyOp
+	arg2      int       // secondary target for opSplit (first branch)
+	r         rune      // opRune
+	fold      bool      // opRune / opBackref case-folding; or neg flag for opLookahead / opLookbehind
+	asciiOnly bool      // opClass: true when all matched runes are < 0x80
+	asciiBits [2]uint64 // opClass: precomputed 128-bit ASCII membership mask
+	lit       []byte    // opASCIILit: contiguous non-folded ASCII literal (len >= 2)
+	runes     []rune    // opClass sorted [lo, hi] inclusive pairs
+	sub       []inst    // sub-program for opLookahead / opLookbehind / opAtomic
 }
 
 // Regexp is a compiled regex with backreference, lookaround, and atomic group support,
 // safe for concurrent use.
 type Regexp struct {
-	prog        []inst
-	numCaps     int // 2 * (maxCap + 1)
-	maxCap      int
-	numLoops    int
-	names       []string
-	wildcardAST *syntax.Regexp
-	pool        sync.Pool
+	prog           []inst
+	numCaps        int // 2 * (maxCap + 1)
+	maxCap         int
+	numLoops       int
+	names          []string
+	wildcardAST    *syntax.Regexp
+	leadLookbehind []byte
+	hasStartASCII  bool
+	startASCII     [2]uint64
+	pool           sync.Pool
 }
 
 // Compile compiles pattern using syntax.Perl flags.
@@ -475,13 +482,17 @@ func CompileMultiWithFlags(patterns []string, flags syntax.Flags) (*Regexp, erro
 	}
 
 	totalCaps := len(sc.names) - 1
+	startBits, hasStart := computeStartASCII(top)
 	re := &Regexp{
-		prog:        top,
-		numCaps:     2 * (totalCaps + 1),
-		maxCap:      totalCaps,
-		numLoops:    sc.numLoops,
-		names:       sc.names,
-		wildcardAST: wildAST,
+		prog:           top,
+		numCaps:        2 * (totalCaps + 1),
+		maxCap:         totalCaps,
+		numLoops:       sc.numLoops,
+		names:          sc.names,
+		wildcardAST:    wildAST,
+		leadLookbehind: extractLeadLookbehind(top),
+		hasStartASCII:  hasStart,
+		startASCII:     startBits,
 	}
 	re.pool.New = func() any {
 		return &vmState{
@@ -663,6 +674,10 @@ func fixedUTF8ByteLen(re *syntax.Regexp, sentinelBase rune, numItems int) (int, 
 }
 
 func (c *compiler) buildWildcardAST(re *syntax.Regexp) *syntax.Regexp {
+	return c.buildWildcardASTDepth(re, 0)
+}
+
+func (c *compiler) buildWildcardASTDepth(re *syntax.Regexp, depth int) *syntax.Regexp {
 	if re.Op == syntax.OpLiteral && len(c.items) > 0 {
 		hasSent := false
 		for _, r := range re.Rune {
@@ -674,6 +689,12 @@ func (c *compiler) buildWildcardAST(re *syntax.Regexp) *syntax.Regexp {
 		if !hasSent {
 			cp := *re
 			return &cp
+		}
+		anyStar := func() *syntax.Regexp {
+			return &syntax.Regexp{
+				Op:  syntax.OpStar,
+				Sub: []*syntax.Regexp{{Op: syntax.OpAnyChar}},
+			}
 		}
 		var parts []*syntax.Regexp
 		var cur []rune
@@ -692,15 +713,29 @@ func (c *compiler) buildWildcardAST(re *syntax.Regexp) *syntax.Regexp {
 				flush()
 				it := c.items[int(r-c.sentinelBase)]
 				switch it.kind {
-				case extPosLookahead, extNegLookahead, extPosLookbehind, extNegLookbehind:
-					// Zero-width assertion: does not consume bytes, safe to omit for literal extraction.
+				case extPosLookahead, extPosLookbehind:
+					// Positive lookaround asserts its sub-expression MUST match in the
+					// searched text/line. Wrap with .* guards so literals inside sub are
+					// extracted for SIMD prefiltering & trigram pruning without ever
+					// gluing across the zero-width assertion boundary.
+					if subWild := c.wildcardSubAST(it.sub, re.Flags, depth+1); subWild != nil {
+						parts = append(parts, anyStar(), subWild, anyStar())
+					} else {
+						parts = append(parts, &syntax.Regexp{Op: syntax.OpEmptyMatch})
+					}
+				case extNegLookahead, extNegLookbehind:
+					// Negative zero-width assertion: omit conservatively.
 					parts = append(parts, &syntax.Regexp{Op: syntax.OpEmptyMatch})
+				case extAtomic:
+					// Atomic group (?>sub) consumes bytes like (?:sub).
+					if subWild := c.wildcardSubAST(it.sub, re.Flags, depth+1); subWild != nil {
+						parts = append(parts, subWild)
+					} else {
+						parts = append(parts, anyStar())
+					}
 				default:
-					// Backref or atomic group: conservative wildcard .*.
-					parts = append(parts, &syntax.Regexp{
-						Op:  syntax.OpStar,
-						Sub: []*syntax.Regexp{{Op: syntax.OpAnyChar}},
-					})
+					// Backref: conservative wildcard .*.
+					parts = append(parts, anyStar())
 				}
 			} else {
 				cur = append(cur, r)
@@ -717,33 +752,135 @@ func (c *compiler) buildWildcardAST(re *syntax.Regexp) *syntax.Regexp {
 	if len(re.Sub) > 0 {
 		cp.Sub = make([]*syntax.Regexp, len(re.Sub))
 		for i, s := range re.Sub {
-			cp.Sub[i] = c.buildWildcardAST(s)
+			cp.Sub[i] = c.buildWildcardASTDepth(s, depth)
 		}
 	}
 	return &cp
 }
 
+func (c *compiler) wildcardSubAST(sub string, nodeFlags syntax.Flags, depth int) *syntax.Regexp {
+	if depth > 8 {
+		return nil
+	}
+	subFlags := c.shared.baseFlags
+	if nodeFlags&syntax.FoldCase != 0 {
+		subFlags |= syntax.FoldCase
+	} else {
+		subFlags &^= syntax.FoldCase
+	}
+	rewritten, base, items, err := rewriteExtended(sub)
+	if err != nil {
+		return nil
+	}
+	synSub, err := syntax.Parse(rewritten, subFlags)
+	if err != nil {
+		return nil
+	}
+	subC := &compiler{
+		shared:       c.shared,
+		sentinelBase: base,
+		items:        items,
+	}
+	return subC.buildWildcardASTDepth(synSub, depth)
+}
+
+func makeClassInst(runes []rune) inst {
+	cp := append([]rune(nil), runes...)
+	var bits [2]uint64
+	asciiOnly := true
+	for i := 0; i+1 < len(cp); i += 2 {
+		lo, hi := cp[i], cp[i+1]
+		if hi >= 0x80 {
+			asciiOnly = false
+		}
+		if lo < 0x80 {
+			end := min(hi, 0x7F)
+			for r := lo; r <= end; r++ {
+				bits[r>>6] |= 1 << uint(r&63)
+			}
+		}
+	}
+	return inst{
+		op:        opClass,
+		asciiOnly: asciiOnly,
+		asciiBits: bits,
+		runes:     cp,
+	}
+}
+
+func nodeMustConsume(re *syntax.Regexp, sentinelBase rune, items []extItem) bool {
+	switch re.Op {
+	case syntax.OpCharClass, syntax.OpAnyChar, syntax.OpAnyCharNotNL:
+		return true
+	case syntax.OpLiteral:
+		for _, r := range re.Rune {
+			if len(items) > 0 && r >= sentinelBase && r < sentinelBase+rune(len(items)) {
+				continue
+			}
+			return true
+		}
+		return false
+	case syntax.OpCapture, syntax.OpPlus:
+		return len(re.Sub) == 1 && nodeMustConsume(re.Sub[0], sentinelBase, items)
+	case syntax.OpConcat:
+		for _, s := range re.Sub {
+			if nodeMustConsume(s, sentinelBase, items) {
+				return true
+			}
+		}
+		return false
+	case syntax.OpAlternate:
+		if len(re.Sub) == 0 {
+			return false
+		}
+		for _, s := range re.Sub {
+			if !nodeMustConsume(s, sentinelBase, items) {
+				return false
+			}
+		}
+		return true
+	case syntax.OpRepeat:
+		return re.Min > 0 && len(re.Sub) == 1 && nodeMustConsume(re.Sub[0], sentinelBase, items)
+	default:
+		return false
+	}
+}
+
 func (c *compiler) compileNode(re *syntax.Regexp) error {
 	switch re.Op {
 	case syntax.OpNoMatch:
-		c.emit(inst{op: opClass, runes: nil})
+		c.emit(makeClassInst(nil))
 	case syntax.OpEmptyMatch:
 		// Nothing to emit
 	case syntax.OpLiteral:
 		fold := re.Flags&syntax.FoldCase != 0
+		var asciiBuf []byte
+		flushASCII := func() {
+			if len(asciiBuf) >= 2 {
+				lit := append([]byte(nil), asciiBuf...)
+				c.emit(inst{op: opASCIILit, lit: lit})
+			} else if len(asciiBuf) == 1 {
+				c.emit(inst{op: opRune, r: rune(asciiBuf[0]), fold: false})
+			}
+			asciiBuf = asciiBuf[:0]
+		}
 		for _, r := range re.Rune {
 			if len(c.items) > 0 && r >= c.sentinelBase && r < c.sentinelBase+rune(len(c.items)) {
+				flushASCII()
 				it := c.items[int(r-c.sentinelBase)]
 				if err := c.compileExtItem(it, re.Flags); err != nil {
 					return err
 				}
+			} else if !fold && r >= 0 && r < 0x80 {
+				asciiBuf = append(asciiBuf, byte(r))
 			} else {
+				flushASCII()
 				c.emit(inst{op: opRune, r: r, fold: fold})
 			}
 		}
+		flushASCII()
 	case syntax.OpCharClass:
-		runes := append([]rune(nil), re.Rune...)
-		c.emit(inst{op: opClass, runes: runes})
+		c.emit(makeClassInst(re.Rune))
 	case syntax.OpAnyCharNotNL:
 		c.emit(inst{op: opAnyNotNL})
 	case syntax.OpAnyChar:
@@ -826,15 +963,23 @@ func (c *compiler) compileNode(re *syntax.Regexp) error {
 			c.prog[splitPC].arg = endPC
 		}
 	case syntax.OpStar:
-		loopID := c.shared.numLoops
-		c.shared.numLoops++
+		needsGuard := !nodeMustConsume(re.Sub[0], c.sentinelBase, c.items)
+		loopID := 0
+		if needsGuard {
+			loopID = c.shared.numLoops
+			c.shared.numLoops++
+		}
 		splitPC := c.emit(inst{op: opSplit})
 		bodyPC := len(c.prog)
-		c.emit(inst{op: opLoopEnter, arg: loopID})
+		if needsGuard {
+			c.emit(inst{op: opLoopEnter, arg: loopID})
+		}
 		if err := c.compileNode(re.Sub[0]); err != nil {
 			return err
 		}
-		c.emit(inst{op: opLoopCheck, arg: loopID})
+		if needsGuard {
+			c.emit(inst{op: opLoopCheck, arg: loopID})
+		}
 		c.emit(inst{op: opJmp, arg: splitPC})
 		endPC := len(c.prog)
 		if re.Flags&syntax.NonGreedy != 0 {
@@ -845,16 +990,24 @@ func (c *compiler) compileNode(re *syntax.Regexp) error {
 			c.prog[splitPC].arg = endPC
 		}
 	case syntax.OpPlus:
-		loopID := c.shared.numLoops
-		c.shared.numLoops++
+		needsGuard := !nodeMustConsume(re.Sub[0], c.sentinelBase, c.items)
+		loopID := 0
+		if needsGuard {
+			loopID = c.shared.numLoops
+			c.shared.numLoops++
+		}
 		bodyPC := len(c.prog)
-		c.emit(inst{op: opLoopEnter, arg: loopID})
+		if needsGuard {
+			c.emit(inst{op: opLoopEnter, arg: loopID})
+		}
 		if err := c.compileNode(re.Sub[0]); err != nil {
 			return err
 		}
 		splitPC := c.emit(inst{op: opSplit})
 		checkPC := len(c.prog)
-		c.emit(inst{op: opLoopCheck, arg: loopID})
+		if needsGuard {
+			c.emit(inst{op: opLoopCheck, arg: loopID})
+		}
 		c.emit(inst{op: opJmp, arg: bodyPC})
 		endPC := len(c.prog)
 		if re.Flags&syntax.NonGreedy != 0 {
@@ -1027,11 +1180,43 @@ func runProg(b []byte, startPos int, prog []inst, requireEnd int, st *vmState, s
 				continue
 			}
 			pc++
+		case opASCIILit:
+			if !bytes.HasPrefix(b[pos:], ins.lit) {
+				if !backtrack() {
+					return false, 0
+				}
+				continue
+			}
+			pos += len(ins.lit)
+			pc++
 		case opRune:
 			if pos >= len(b) {
 				if !backtrack() {
 					return false, 0
 				}
+				continue
+			}
+			if c := b[pos]; c < 0x80 && ins.r < 0x80 {
+				ok := c == byte(ins.r)
+				if !ok && ins.fold {
+					cLo := c
+					if cLo >= 'A' && cLo <= 'Z' {
+						cLo += 'a' - 'A'
+					}
+					rLo := byte(ins.r)
+					if rLo >= 'A' && rLo <= 'Z' {
+						rLo += 'a' - 'A'
+					}
+					ok = cLo == rLo
+				}
+				if !ok {
+					if !backtrack() {
+						return false, 0
+					}
+					continue
+				}
+				pos++
+				pc++
 				continue
 			}
 			rn, width := utf8.DecodeRune(b[pos:])
@@ -1054,6 +1239,23 @@ func runProg(b []byte, startPos int, prog []inst, requireEnd int, st *vmState, s
 				}
 				continue
 			}
+			if c := b[pos]; c < 0x80 {
+				if (ins.asciiBits[c>>6] & (1 << uint(c&63))) == 0 {
+					if !backtrack() {
+						return false, 0
+					}
+					continue
+				}
+				pos++
+				pc++
+				continue
+			}
+			if ins.asciiOnly {
+				if !backtrack() {
+					return false, 0
+				}
+				continue
+			}
 			rn, width := utf8.DecodeRune(b[pos:])
 			if !inRuneClass(rn, ins.runes) {
 				if !backtrack() {
@@ -1070,13 +1272,18 @@ func runProg(b []byte, startPos int, prog []inst, requireEnd int, st *vmState, s
 				}
 				continue
 			}
-			rn, width := utf8.DecodeRune(b[pos:])
-			if rn == '\n' {
-				if !backtrack() {
-					return false, 0
+			if c := b[pos]; c < 0x80 {
+				if c == '\n' {
+					if !backtrack() {
+						return false, 0
+					}
+					continue
 				}
+				pos++
+				pc++
 				continue
 			}
+			_, width := utf8.DecodeRune(b[pos:])
 			pos += width
 			pc++
 		case opAny:
@@ -1084,6 +1291,11 @@ func runProg(b []byte, startPos int, prog []inst, requireEnd int, st *vmState, s
 				if !backtrack() {
 					return false, 0
 				}
+				continue
+			}
+			if b[pos] < 0x80 {
+				pos++
+				pc++
 				continue
 			}
 			_, width := utf8.DecodeRune(b[pos:])
@@ -1275,21 +1487,159 @@ func matchEmptyOp(b []byte, pos int, op syntax.EmptyOp) bool {
 	return (syntax.EmptyOpContext(r1, r2) & op) != 0
 }
 
+func extractLeadLookbehind(top []inst) []byte {
+	if len(top) < 2 || top[0].op != opCap || top[0].arg != 0 {
+		return nil
+	}
+	lb := top[1]
+	if lb.op != opLookbehind || lb.fold || lb.arg <= 0 || len(lb.sub) != 2 || lb.sub[1].op != opMatch {
+		return nil
+	}
+	switch lb.sub[0].op {
+	case opASCIILit:
+		if len(lb.sub[0].lit) == lb.arg {
+			return lb.sub[0].lit
+		}
+	case opRune:
+		if !lb.sub[0].fold && lb.sub[0].r >= 0 && lb.sub[0].r < 0x80 && lb.arg == 1 {
+			return []byte{byte(lb.sub[0].r)}
+		}
+	}
+	return nil
+}
+
+func computeStartASCII(prog []inst) ([2]uint64, bool) {
+	var bits [2]uint64
+	visited := make([]bool, len(prog))
+	stack := []int{0}
+	for len(stack) > 0 {
+		pc := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if pc < 0 || pc >= len(prog) {
+			return [2]uint64{}, false
+		}
+		if visited[pc] {
+			continue
+		}
+		visited[pc] = true
+		ins := &prog[pc]
+		switch ins.op {
+		case opCap, opEmpty, opLoopEnter, opLoopCheck, opLookahead, opLookbehind:
+			stack = append(stack, pc+1)
+		case opJmp:
+			stack = append(stack, ins.arg)
+		case opSplit:
+			stack = append(stack, ins.arg, ins.arg2)
+		case opASCIILit:
+			c := ins.lit[0]
+			bits[c>>6] |= 1 << uint(c&63)
+		case opRune:
+			if ins.r < 0 || ins.r >= 0x80 {
+				return [2]uint64{}, false
+			}
+			c := byte(ins.r)
+			if !ins.fold {
+				bits[c>>6] |= 1 << uint(c&63)
+			} else {
+				// 'k'/'K' fold to U+212A (non-ASCII); 's'/'S' fold to U+017F (non-ASCII).
+				if c == 'k' || c == 'K' || c == 's' || c == 'S' {
+					return [2]uint64{}, false
+				}
+				lo, hi := c, c
+				if c >= 'a' && c <= 'z' {
+					hi = c - ('a' - 'A')
+				} else if c >= 'A' && c <= 'Z' {
+					lo = c + ('a' - 'A')
+				}
+				bits[lo>>6] |= 1 << uint(lo&63)
+				bits[hi>>6] |= 1 << uint(hi&63)
+			}
+		case opClass:
+			if !ins.asciiOnly {
+				return [2]uint64{}, false
+			}
+			bits[0] |= ins.asciiBits[0]
+			bits[1] |= ins.asciiBits[1]
+		default:
+			return [2]uint64{}, false
+		}
+	}
+	if bits[0] == 0 && bits[1] == 0 {
+		return [2]uint64{}, false
+	}
+	return bits, true
+}
+
+func (r *Regexp) nextCandidatePos(b []byte, scan int) int {
+	if len(r.leadLookbehind) > 0 {
+		lbLen := len(r.leadLookbehind)
+		for {
+			searchFrom := max(0, scan-lbLen)
+			if searchFrom+lbLen > len(b) {
+				return -1
+			}
+			rel := bytes.Index(b[searchFrom:], r.leadLookbehind)
+			if rel < 0 {
+				return -1
+			}
+			pos := searchFrom + rel + lbLen
+			if r.hasStartASCII {
+				if pos >= len(b) || b[pos] >= 0x80 || (r.startASCII[b[pos]>>6]&(1<<uint(b[pos]&63))) == 0 {
+					scan = pos + 1
+					continue
+				}
+			}
+			return pos
+		}
+	}
+	if r.hasStartASCII {
+		for scan < len(b) {
+			c := b[scan]
+			if c < 0x80 && (r.startASCII[c>>6]&(1<<uint(c&63))) != 0 {
+				return scan
+			}
+			scan++
+		}
+		return -1
+	}
+	if scan > len(b) {
+		return -1
+	}
+	return scan
+}
+
+func (r *Regexp) advanceScan(b []byte, pos int) int {
+	if len(r.leadLookbehind) > 0 || r.hasStartASCII {
+		return pos + 1
+	}
+	if pos >= len(b) {
+		return len(b) + 1
+	}
+	if b[pos] < 0x80 {
+		return pos + 1
+	}
+	_, w := utf8.DecodeRune(b[pos:])
+	return pos + w
+}
+
 // Match reports whether b contains any match of the regular expression.
 func (r *Regexp) Match(b []byte) bool {
 	st := r.pool.Get().(*vmState)
 	defer r.pool.Put(st)
 	steps := 0
 	maxSteps := stepBudget(len(b))
-	for pos := 0; ; {
+	for scan := 0; ; {
+		pos := r.nextCandidatePos(b, scan)
+		if pos < 0 {
+			return false
+		}
 		if r.runAt(b, pos, st, &steps, maxSteps) {
 			return true
 		}
-		if pos >= len(b) || steps > maxSteps {
+		if steps > maxSteps {
 			return false
 		}
-		_, w := utf8.DecodeRune(b[pos:])
-		pos += w
+		scan = r.advanceScan(b, pos)
 	}
 }
 
@@ -1299,15 +1649,18 @@ func (r *Regexp) FindIndex(b []byte) []int {
 	defer r.pool.Put(st)
 	steps := 0
 	maxSteps := stepBudget(len(b))
-	for pos := 0; ; {
+	for scan := 0; ; {
+		pos := r.nextCandidatePos(b, scan)
+		if pos < 0 {
+			return nil
+		}
 		if r.runAt(b, pos, st, &steps, maxSteps) {
 			return []int{st.caps[0], st.caps[1]}
 		}
-		if pos >= len(b) || steps > maxSteps {
+		if steps > maxSteps {
 			return nil
 		}
-		_, w := utf8.DecodeRune(b[pos:])
-		pos += w
+		scan = r.advanceScan(b, pos)
 	}
 }
 
@@ -1317,17 +1670,20 @@ func (r *Regexp) FindSubmatchIndex(b []byte) []int {
 	defer r.pool.Put(st)
 	steps := 0
 	maxSteps := stepBudget(len(b))
-	for pos := 0; ; {
+	for scan := 0; ; {
+		pos := r.nextCandidatePos(b, scan)
+		if pos < 0 {
+			return nil
+		}
 		if r.runAt(b, pos, st, &steps, maxSteps) {
 			out := make([]int, len(st.caps))
 			copy(out, st.caps)
 			return out
 		}
-		if pos >= len(b) || steps > maxSteps {
+		if steps > maxSteps {
 			return nil
 		}
-		_, w := utf8.DecodeRune(b[pos:])
-		pos += w
+		scan = r.advanceScan(b, pos)
 	}
 }
 
@@ -1346,7 +1702,11 @@ func (r *Regexp) FindAllIndex(b []byte, n int) [][]int {
 	for {
 		matched := false
 		for scan := pos; ; {
-			if r.runAt(b, scan, st, &steps, maxSteps) {
+			cand := r.nextCandidatePos(b, scan)
+			if cand < 0 {
+				break
+			}
+			if r.runAt(b, cand, st, &steps, maxSteps) {
 				out = append(out, []int{st.caps[0], st.caps[1]})
 				if n > 0 && len(out) >= n {
 					return out
@@ -1363,11 +1723,10 @@ func (r *Regexp) FindAllIndex(b []byte, n int) [][]int {
 				matched = true
 				break
 			}
-			if scan >= len(b) || steps > maxSteps {
+			if steps > maxSteps {
 				break
 			}
-			_, w := utf8.DecodeRune(b[scan:])
-			scan += w
+			scan = r.advanceScan(b, cand)
 		}
 		if !matched {
 			break
@@ -1389,7 +1748,11 @@ func (r *Regexp) ReplaceAll(src, repl []byte) []byte {
 	for {
 		matched := false
 		for scan := pos; ; {
-			if r.runAt(src, scan, st, &steps, maxSteps) {
+			cand := r.nextCandidatePos(src, scan)
+			if cand < 0 {
+				break
+			}
+			if r.runAt(src, cand, st, &steps, maxSteps) {
 				out = append(out, src[lastEnd:st.caps[0]]...)
 				out = r.Expand(out, repl, src, st.caps)
 				lastEnd = st.caps[1]
@@ -1406,11 +1769,10 @@ func (r *Regexp) ReplaceAll(src, repl []byte) []byte {
 				matched = true
 				break
 			}
-			if scan >= len(src) || steps > maxSteps {
+			if steps > maxSteps {
 				break
 			}
-			_, w := utf8.DecodeRune(src[scan:])
-			scan += w
+			scan = r.advanceScan(src, cand)
 		}
 		if !matched {
 			break

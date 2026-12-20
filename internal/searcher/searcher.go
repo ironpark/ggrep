@@ -2,6 +2,8 @@ package searcher
 
 import (
 	"bytes"
+	"compress/bzip2"
+	"compress/gzip"
 	"fmt"
 	"io"
 	"os/exec"
@@ -73,9 +75,12 @@ type Stats struct {
 
 type workerState struct {
 	readBuf       []byte
+	streamBuf     []byte
 	pathBuf       []byte
 	outBuf        bytes.Buffer
 	spans         [][2]int
+	gzReader      *gzip.Reader
+	gzBytesReader bytes.Reader
 	searches      int64
 	bytesSearched int64
 	_pad          [40]byte // prevent false sharing across workerState entries
@@ -281,7 +286,10 @@ func (s *Searcher) searchReaderWithWorker(w *workerState, r io.Reader, displayPa
 
 	// Streaming chunked reader (256KB chunks preserving line boundaries, O(1) memory for GB pipes!)
 	const chunkSize = 256 * 1024
-	buf := make([]byte, chunkSize)
+	if cap(w.streamBuf) < chunkSize {
+		w.streamBuf = make([]byte, chunkSize)
+	}
+	buf := w.streamBuf[:chunkSize]
 	lt := s.cfg.Matcher.LineTerm()
 	carry := 0
 	lineNum := 1
@@ -296,6 +304,7 @@ func (s *Searcher) searchReaderWithWorker(w *workerState, r io.Reader, displayPa
 			// Single line larger than current buffer; grow buffer.
 			nb := make([]byte, len(buf)*2)
 			copy(nb, buf)
+			w.streamBuf = nb
 			buf = nb
 		}
 		n, err := r.Read(buf[carry:])
@@ -382,6 +391,87 @@ func (s *Searcher) searchReaderWithWorker(w *workerState, r io.Reader, displayPa
 		}
 	}
 	return true
+}
+
+const maxInMemCompressed = 4 * 1024 * 1024
+
+func isGzipMagic(b []byte) bool {
+	return len(b) >= 2 && b[0] == 0x1f && b[1] == 0x8b
+}
+
+func isBzip2Magic(b []byte) bool {
+	return len(b) >= 3 && b[0] == 'B' && b[1] == 'Z' && b[2] == 'h'
+}
+
+// searchCompressedData decompresses gzip or bzip2 data already in memory (typically w.readBuf),
+// reusing per-worker gzip.Reader, bytes.Reader, and 256KB streamBuf to avoid per-file allocations.
+func (s *Searcher) searchCompressedData(w *workerState, compressed []byte, displayPath string) bool {
+	if isGzipMagic(compressed) {
+		w.gzBytesReader.Reset(compressed)
+		return s.searchGzipReader(w, &w.gzBytesReader, compressed, displayPath)
+	}
+	if isBzip2Magic(compressed) {
+		w.gzBytesReader.Reset(compressed)
+		return s.searchDecompressedReader(w, bzip2.NewReader(&w.gzBytesReader), displayPath)
+	}
+	return s.searchBuffer(w, compressed, displayPath)
+}
+
+func (s *Searcher) searchGzipReader(w *workerState, src io.Reader, fallbackRaw []byte, displayPath string) bool {
+	if w.gzReader == nil {
+		gz, err := gzip.NewReader(src)
+		if err != nil {
+			if fallbackRaw != nil {
+				return s.searchBuffer(w, fallbackRaw, displayPath)
+			}
+			return true
+		}
+		w.gzReader = gz
+	} else if err := w.gzReader.Reset(src); err != nil {
+		if fallbackRaw != nil {
+			return s.searchBuffer(w, fallbackRaw, displayPath)
+		}
+		return true
+	}
+	cont := s.searchDecompressedReader(w, w.gzReader, displayPath)
+	_ = w.gzReader.Close()
+	return cont
+}
+
+// searchDecompressedReader reads a decompressed stream into w.streamBuf first; if the entire
+// stream fits in 256KB (99%+ of compressed source files), it runs the full-buffer SIMD path
+// directly with zero extra allocations, otherwise seamlessly spills to streaming chunks.
+func (s *Searcher) searchDecompressedReader(w *workerState, r io.Reader, displayPath string) bool {
+	if s.cfg.MaxBytes > 0 {
+		r = io.LimitReader(r, s.cfg.MaxBytes)
+	}
+	const fastCap = 256 * 1024
+	if cap(w.streamBuf) < fastCap {
+		w.streamBuf = make([]byte, fastCap)
+	}
+	buf := w.streamBuf[:fastCap]
+	total := 0
+	for total < len(buf) {
+		n, err := r.Read(buf[total:])
+		total += n
+		if err == io.EOF {
+			if total == 0 {
+				s.stats.Searches.Add(1)
+				return s.handleEmptyFile(w, displayPath)
+			}
+			return s.searchBuffer(w, buf[:total], displayPath)
+		}
+		if err != nil {
+			if total > 0 {
+				return s.searchBuffer(w, buf[:total], displayPath)
+			}
+			return true
+		}
+	}
+	// Larger than 256KB decompressed: spill to streaming chunked reader.
+	prefix := make([]byte, total)
+	copy(prefix, buf[:total])
+	return s.searchReaderWithWorker(w, io.MultiReader(bytes.NewReader(prefix), r), displayPath)
 }
 
 func (s *Searcher) searchBuffer(w *workerState, data []byte, displayPath string) bool {

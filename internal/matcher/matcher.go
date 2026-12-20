@@ -38,6 +38,7 @@ const (
 	stratMultiAC
 	stratPrefilterRegex
 	stratLazyDFA
+	stratPrefilterDFA
 	stratFullRegex
 )
 
@@ -69,8 +70,11 @@ type Matcher struct {
 	prefTeddy  *simdsearch.Teddy
 	prefSet    *simdsearch.ASCIISet
 
-	// Byte-level Lazy DFA for literal-free regexes (stratLazyDFA)
+	// Byte-level Lazy DFA:
+	// - lazyDFA is exact (no regex verification needed when !fb)
+	// - prefDFA is a relaxed sound prefilter (e.g. \b stripped; requires m.re.Match confirmation)
 	lazyDFA *dfa.LazyDFA
+	prefDFA *dfa.LazyDFA
 
 	// Compiled regex engine (*regexp.Regexp or *backref.Regexp)
 	re regexEngine
@@ -316,6 +320,17 @@ func Compile(cfg Config) (*Matcher, error) {
 		m.isBackref = true
 		m.synRE = br.WildcardAST()
 		analysis := analyzeRegex(m.synRE)
+		if analysis.isPureLiteral && len(analysis.exactLiterals) > 0 {
+			if len(analysis.exactLiterals) == 1 {
+				analysis.prefKind = prefilterSingle
+				analysis.prefLiteral = analysis.exactLiterals[0]
+				analysis.prefFoldCI = analysis.exactFoldCI
+			} else {
+				analysis.prefKind = prefilterMulti
+				analysis.prefLiterals = analysis.exactLiterals
+				analysis.prefFoldCI = analysis.exactFoldCI
+			}
+		}
 		m.attachPrefilter(analysis, m.synRE)
 		return m, nil
 	}
@@ -408,6 +423,14 @@ func Compile(cfg Config) (*Matcher, error) {
 		}
 	} else {
 		m.attachPrefilter(innerAnalysis, nil)
+		// For -w/-x wrapped regexes, attach the inner AST as a relaxed Lazy DFA prefilter
+		// if it compiles cleanly (avoids slow stdlib regex on non-matching lines).
+		if m.lazyDFA == nil && m.prefDFA == nil {
+			m.attachRelaxedDFA(synRE)
+			if m.strat == stratFullRegex && m.prefDFA != nil {
+				m.strat = stratPrefilterDFA
+			}
+		}
 	}
 	return m, nil
 }
@@ -448,6 +471,78 @@ func (m *Matcher) tryCompileFixedStrings() bool {
 	return true
 }
 
+func isCommonSingleBytePrefilter(b byte) bool {
+	switch b {
+	case ' ', '\t', '-', '_', '.', ',', ':', '/', '(', ')', '\'', '"', ';', '=', '0', '1', 'e', 't', 'a', 'o', 'i', 'n', 's', 'r':
+		return true
+	}
+	return false
+}
+
+// stripWordBoundaries clones re replacing \b/\B with empty matches so the resulting
+// AST matches a strict superset of L(re) and can be compiled by the byte-level Lazy DFA
+// as a sound prefilter.
+func stripWordBoundaries(re *syntax.Regexp) (*syntax.Regexp, bool) {
+	if re == nil {
+		return nil, false
+	}
+	switch re.Op {
+	case syntax.OpWordBoundary, syntax.OpNoWordBoundary:
+		return &syntax.Regexp{Op: syntax.OpEmptyMatch}, true
+	}
+	cp := *re
+	changed := false
+	if len(re.Sub) > 0 {
+		subs := make([]*syntax.Regexp, 0, len(re.Sub))
+		for _, s := range re.Sub {
+			ns, ch := stripWordBoundaries(s)
+			if ch {
+				changed = true
+			}
+			if re.Op == syntax.OpConcat && ns.Op == syntax.OpEmptyMatch {
+				continue
+			}
+			subs = append(subs, ns)
+		}
+		if re.Op == syntax.OpConcat {
+			if len(subs) == 0 {
+				return &syntax.Regexp{Op: syntax.OpEmptyMatch}, true
+			}
+			if len(subs) == 1 {
+				return subs[0], changed
+			}
+		}
+		cp.Sub = subs
+	}
+	return &cp, changed
+}
+
+func (m *Matcher) compileLineDFAs(synRE *syntax.Regexp) {
+	if m.isBackref || synRE == nil || m.cfg.Multiline || m.cfg.CRLF {
+		return
+	}
+	if ld, err := dfa.Compile(synRE, m.lineTerm); err == nil {
+		m.lazyDFA = ld
+		return
+	}
+	m.attachRelaxedDFA(synRE)
+}
+
+func (m *Matcher) attachRelaxedDFA(synRE *syntax.Regexp) {
+	if m.isBackref || synRE == nil || m.cfg.Multiline || m.cfg.CRLF {
+		return
+	}
+	if relaxed, changed := stripWordBoundaries(synRE); changed {
+		if ld, err := dfa.Compile(relaxed.Simplify(), m.lineTerm); err == nil {
+			m.prefDFA = ld
+			return
+		}
+	}
+	if ld, err := dfa.Compile(synRE, m.lineTerm); err == nil {
+		m.prefDFA = ld
+	}
+}
+
 func (m *Matcher) attachPrefilter(a astAnalysis, synRE *syntax.Regexp) {
 	if m.cfg.Multiline {
 		switch a.prefKind {
@@ -468,8 +563,24 @@ func (m *Matcher) attachPrefilter(a astAnalysis, synRE *syntax.Regexp) {
 		return
 	}
 
+	m.compileLineDFAs(synRE)
+
 	switch a.prefKind {
 	case prefilterSingle:
+		// If the only required literal is a single common byte (like '-' in
+		// \b[0-9]{4}-[0-9]{2}-[0-9]{2}\b), memchr hits millions of lines and
+		// per-line verification is slower than running the Shift-accelerated
+		// Lazy DFA directly over the buffer.
+		if len(a.prefLiteral) == 1 && isCommonSingleBytePrefilter(a.prefLiteral[0]) {
+			if m.lazyDFA != nil {
+				m.strat = stratLazyDFA
+				return
+			}
+			if m.prefDFA != nil {
+				m.strat = stratPrefilterDFA
+				return
+			}
+		}
 		m.prefKind = prefilterSingle
 		m.prefMemmem = simdsearch.NewMemmem(a.prefLiteral, a.prefFoldCI)
 		m.strat = stratPrefilterRegex
@@ -494,10 +605,22 @@ func (m *Matcher) attachPrefilter(a astAnalysis, synRE *syntax.Regexp) {
 }
 
 func (m *Matcher) tryAttachLazyDFA(synRE *syntax.Regexp) {
+	if m.lazyDFA != nil {
+		m.strat = stratLazyDFA
+		return
+	}
+	if m.prefDFA != nil {
+		m.strat = stratPrefilterDFA
+		return
+	}
 	if !m.isBackref && synRE != nil && !m.cfg.Multiline && !m.cfg.CRLF {
-		if ld, err := dfa.Compile(synRE, m.lineTerm); err == nil {
-			m.lazyDFA = ld
+		m.compileLineDFAs(synRE)
+		if m.lazyDFA != nil {
 			m.strat = stratLazyDFA
+			return
+		}
+		if m.prefDFA != nil {
+			m.strat = stratPrefilterDFA
 			return
 		}
 	}
@@ -587,6 +710,10 @@ func (m *Matcher) StrategyName() string {
 		eng := "regex"
 		if m.isBackref {
 			eng = "backref"
+		} else if m.lazyDFA != nil {
+			eng = "dfa"
+		} else if m.prefDFA != nil {
+			eng = "dfa+regex"
 		}
 		switch m.prefKind {
 		case prefilterSingle:
@@ -601,6 +728,8 @@ func (m *Matcher) StrategyName() string {
 		return "prefilter+" + eng
 	case stratLazyDFA:
 		return "lazy-dfa"
+	case stratPrefilterDFA:
+		return "lazy-dfa+regex"
 	default:
 		if m.isBackref {
 			return "backref"
@@ -966,6 +1095,14 @@ func (m *Matcher) FindNextMatchingLine(buf []byte, from int) (lineStart, lineEnd
 		return 0, 0, false
 
 	case stratPrefilterRegex:
+		var dfaCache *dfa.Cache
+		if m.lazyDFA != nil {
+			dfaCache = m.lazyDFA.GetCache()
+			defer m.lazyDFA.PutCache(dfaCache)
+		} else if m.prefDFA != nil {
+			dfaCache = m.prefDFA.GetCache()
+			defer m.prefDFA.PutCache(dfaCache)
+		}
 		pos := from
 		for pos < n {
 			idx := m.findPrefilterCandidate(buf[pos:])
@@ -976,7 +1113,25 @@ func (m *Matcher) FindNextMatchingLine(buf []byte, from int) (lineStart, lineEnd
 			ls := findLineStart(buf, from, hit, lt)
 			le := findLineEnd(buf, hit, lt)
 			line := m.trimLineForMatch(buf[ls:le])
-			if m.re.Match(line) {
+			matched := false
+			if m.lazyDFA != nil {
+				if ok, fb := m.lazyDFA.MatchLineWithCache(dfaCache, line); !fb {
+					matched = ok
+				} else {
+					matched = m.re.Match(line)
+				}
+			} else if m.prefDFA != nil {
+				if ok, fb := m.prefDFA.MatchLineWithCache(dfaCache, line); !fb {
+					if ok {
+						matched = m.re.Match(line)
+					}
+				} else {
+					matched = m.re.Match(line)
+				}
+			} else {
+				matched = m.re.Match(line)
+			}
+			if matched {
 				return ls, le, true
 			}
 			if le < n {
@@ -1000,6 +1155,42 @@ func (m *Matcher) FindNextMatchingLine(buf []byte, from int) (lineStart, lineEnd
 			line := m.trimLineForMatch(buf[pos:le])
 			if m.re.Match(line) {
 				return pos, le, true
+			}
+			if le < n {
+				pos = le + 1
+			} else {
+				return 0, 0, false
+			}
+		}
+		return 0, 0, false
+
+	case stratPrefilterDFA:
+		c := m.prefDFA.GetCache()
+		defer m.prefDFA.PutCache(c)
+		pos := from
+		for pos < n {
+			ls, le, ok, fb := m.prefDFA.FindNextMatchingLineWithCache(c, buf, pos)
+			if fb {
+				for pos < n {
+					le2 := findLineEnd(buf, pos, lt)
+					line := m.trimLineForMatch(buf[pos:le2])
+					if m.re.Match(line) {
+						return pos, le2, true
+					}
+					if le2 < n {
+						pos = le2 + 1
+					} else {
+						return 0, 0, false
+					}
+				}
+				return 0, 0, false
+			}
+			if !ok {
+				return 0, 0, false
+			}
+			line := m.trimLineForMatch(buf[ls:le])
+			if m.re.Match(line) {
+				return ls, le, true
 			}
 			if le < n {
 				pos = le + 1

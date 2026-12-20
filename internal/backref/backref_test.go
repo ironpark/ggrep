@@ -592,3 +592,69 @@ func BenchmarkLookbehind(b *testing.B) {
 		}
 	})
 }
+
+func TestLookaroundFastPathsAndWildcardAST(t *testing.T) {
+	// 1. Overlapping leadLookbehind literal: (?<=aa)a on "aaaa" matches index 2 and 3.
+	reOverlap, err := backref.Compile(`(?<=aa)a`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotAll := reOverlap.FindAllIndex([]byte("aaaa"), -1)
+	if len(gotAll) != 2 || gotAll[0][0] != 2 || gotAll[0][1] != 3 || gotAll[1][0] != 3 || gotAll[1][1] != 4 {
+		t.Fatalf("(?<=aa)a FindAllIndex = %v, want [[2 3] [3 4]]", gotAll)
+	}
+
+	// 2. Zero-width match at end of input after leadLookbehind: (?<=foo)$ on "xxfoo".
+	reEnd, err := backref.Compile(`(?<=foo)$`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idx := reEnd.FindIndex([]byte("xxfoo")); idx == nil || idx[0] != 5 || idx[1] != 5 {
+		t.Fatalf("(?<=foo)$ on xxfoo = %v, want [5 5]", idx)
+	}
+
+	// 3. Lead lookbehind across non-ASCII prefix: (?<=EXPORT_SYMBOL\()[a-z0-9_]+
+	reUTF8, err := backref.Compile(`(?<=EXPORT_SYMBOL\()[a-z0-9_]+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := []byte("/* 한국어 주석 */ EXPORT_SYMBOL(init_task);")
+	idx := reUTF8.FindIndex(in)
+	if idx == nil || string(in[idx[0]:idx[1]]) != "init_task" {
+		t.Fatalf("EXPORT_SYMBOL lookbehind after UTF-8 = %v", idx)
+	}
+
+	// 4. Case-folded 'k' / 's' must still match Unicode Kelvin (U+212A) and Long S (U+017F).
+	reKelvin, err := backref.Compile(`(?i)k(?=x)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reKelvin.Match([]byte("\u212Ax")) {
+		t.Fatalf("(?i)k(?=x) failed to match Kelvin sign U+212A")
+	}
+	reLongS, err := backref.Compile(`(?i)s(?=x)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reLongS.Match([]byte("\u017Fx")) {
+		t.Fatalf("(?i)s(?=x) failed to match Long S U+017F")
+	}
+
+	// 5. Overlapping positive lookahead: (?=foo)fo matches "foo" even though WildcardAST has .* guards.
+	reOverlapLA, err := backref.Compile(`(?=foo)fo`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idx := reOverlapLA.FindIndex([]byte("xxfoo")); idx == nil || string("xxfoo"[idx[0]:idx[1]]) != "fo" {
+		t.Fatalf("(?=foo)fo = %v, want fo", idx)
+	}
+
+	// 6. Optional lookaround inside OpStar: ((?=foo)a)*b must still match "b" without "foo".
+	reOptLA, err := backref.Compile(`((?=foo)a)*b`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reOptLA.Match([]byte("zzb")) {
+		t.Fatalf("((?=foo)a)*b failed to match zzb")
+	}
+}

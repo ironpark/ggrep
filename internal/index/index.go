@@ -40,6 +40,7 @@ type OpenConfig struct {
 	MaxCacheBytes       int64 // 0 = GGREP_CACHE_MAX_SIZE or DefaultMaxCacheBytes (1 GiB); < 0 disables LRU eviction
 	RefreshMode         RefreshMode
 	TrustExistingOnOpen bool
+	OpenExistingOnly    bool // fail instead of building a new index when no valid .idx exists on disk
 	ForceRebuild        bool
 	Threads             int
 }
@@ -310,6 +311,9 @@ func Open(ctx context.Context, cfg OpenConfig) (*Index, error) {
 		rebuilt = true
 	} else {
 		if err := idx.loadExisting(); err != nil {
+			if cfg.OpenExistingOnly {
+				return nil, err
+			}
 			if err := idx.buildAndLoad(ctx); err != nil {
 				return nil, err
 			}

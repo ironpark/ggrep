@@ -5,10 +5,12 @@ import (
 	"compress/gzip"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf16"
 
@@ -500,5 +502,85 @@ func TestSearcherLargeFileMmapZipPreAndStreamingReader(t *testing.T) {
 		if !sPre.FoundAny() || !strings.Contains(out.String(), "NEEDLE_HIT") {
 			t.Fatalf("--pre SearchFile = %q (found=%v)", out.String(), sPre.FoundAny())
 		}
+	}
+}
+
+func TestSearchZipConcurrentAndSpill(t *testing.T) {
+	dir := t.TempDir()
+	const numSmall = 48
+	paths := make([]string, 0, numSmall+2)
+	for i := range numSmall {
+		p := filepath.Join(dir, fmt.Sprintf("f%02d.txt.gz", i))
+		var gzRaw bytes.Buffer
+		gw := gzip.NewWriter(&gzRaw)
+		_, _ = fmt.Fprintf(gw, "header %d\nline with NEEDLE_HIT #%d\nfooter\n", i, i)
+		_ = gw.Close()
+		if err := os.WriteFile(p, gzRaw.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, p)
+	}
+	// Large (>300KB decompressed) gzip file to exercise streaming spill past 256KB fastCap.
+	bigPath := filepath.Join(dir, "big.txt.gz")
+	{
+		var gzRaw bytes.Buffer
+		gw := gzip.NewWriter(&gzRaw)
+		pad := bytes.Repeat([]byte("ordinary filler line for gzip streaming test\n"), 7000) // ~315KB
+		_, _ = gw.Write([]byte("NEEDLE_HIT_START\n"))
+		_, _ = gw.Write(pad)
+		_, _ = gw.Write([]byte("NEEDLE_HIT_END\n"))
+		_ = gw.Close()
+		if err := os.WriteFile(bigPath, gzRaw.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, bigPath)
+	}
+	// Plain uncompressed file alongside .gz files in -z mode.
+	plainPath := filepath.Join(dir, "plain.txt")
+	if err := os.WriteFile(plainPath, []byte("plain NEEDLE_HIT line\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	paths = append(paths, plainPath)
+
+	m, err := matcher.Compile(matcher.Config{Patterns: []string{"NEEDLE_HIT"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	const workers = 8
+	s := New(Config{
+		Matcher:   m,
+		Threads:   workers,
+		SearchZip: true,
+		Printer:   printer.Config{Mode: printer.ModeStandard, WithFilename: true, LineNumber: true},
+		OutWriter: &out,
+	})
+
+	ch := make(chan string, len(paths))
+	for _, p := range paths {
+		ch <- p
+	}
+	close(ch)
+
+	var wg sync.WaitGroup
+	for wid := range workers {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for p := range ch {
+				s.SearchFile(id, p, filepath.Base(p))
+			}
+		}(wid)
+	}
+	wg.Wait()
+
+	gotLines := strings.Count(out.String(), "\n")
+	wantLines := numSmall + 2 + 1 // 48 small + 2 in big.txt.gz + 1 in plain.txt
+	if gotLines != wantLines {
+		t.Fatalf("concurrent SearchZip matched %d lines, want %d\nout=%s", gotLines, wantLines, out.String())
+	}
+	if !strings.Contains(out.String(), "big.txt.gz:1:NEEDLE_HIT_START") ||
+		!strings.Contains(out.String(), "big.txt.gz:7002:NEEDLE_HIT_END") {
+		t.Fatalf("missing expected big.txt.gz matches in output")
 	}
 }

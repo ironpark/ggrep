@@ -19,7 +19,7 @@ import (
 // uses openat (Linux) / reusable pathBuf (Darwin), read-first (zero fstat for <128KB DT_REG files),
 // and lazy displayPath materialization (zero path string allocs on non-matching files).
 func (s *Searcher) searchFileEntryPlatform(w *workerState, ent *walker.FileEntry) bool {
-	if ent.Explicit || !ent.KnownReg || s.cfg.UseMmap || s.cfg.SearchZip || s.cfg.MaxBytes > 0 {
+	if ent.Explicit || !ent.KnownReg || s.cfg.UseMmap || s.cfg.MaxBytes > 0 {
 		return s.searchFilePlatform(w, ent.DiskPath(), ent.DisplayPath())
 	}
 
@@ -71,6 +71,10 @@ func (s *Searcher) searchFileEntryPlatform(w *workerState, ent *walker.FileEntry
 			return true
 		}
 		size := int(st.Size)
+		if s.cfg.SearchZip && size > maxInMemCompressed {
+			_ = syscall.Close(fd)
+			return s.searchFileStd(w, ent.DiskPath(), ent.DisplayPath())
+		}
 		if size <= n {
 			_ = syscall.Close(fd)
 			data = buf[:n]
@@ -100,6 +104,10 @@ func (s *Searcher) searchFileEntryPlatform(w *workerState, ent *walker.FileEntry
 			_ = syscall.Close(fd)
 			data = full[:total]
 		}
+	}
+
+	if s.cfg.SearchZip && (isGzipMagic(data) || isBzip2Magic(data)) {
+		return s.searchCompressedData(w, data, ent.DisplayPath())
 	}
 
 	// Fast zero-alloc reject path for non-matching files (99.9%+ of files in code search):
@@ -161,7 +169,7 @@ func (s *Searcher) searchFilePlatform(w *workerState, diskPath, displayPath stri
 		// FIFO / character device / process substitution (/dev/fd/N)
 		f := os.NewFile(uintptr(fd), diskPath)
 		defer f.Close()
-		return s.SearchReader(f, displayPath)
+		return s.searchReaderWithWorker(w, f, displayPath)
 	}
 
 	size := st.Size
@@ -375,12 +383,21 @@ func (s *Searcher) searchFileStd(w *workerState, diskPath, displayPath string) b
 	var magic [3]byte
 	n, _ := f.ReadAt(magic[:], 0)
 	if n >= 2 && magic[0] == 0x1f && magic[1] == 0x8b {
-		if gz, gerr := gzip.NewReader(f); gerr == nil {
-			defer gz.Close()
-			return s.SearchReader(gz, displayPath)
+		if fi.Size() <= maxInMemCompressed {
+			need := int(fi.Size())
+			if cap(w.readBuf) < need {
+				w.readBuf = make([]byte, need)
+			}
+			buf := w.readBuf[:need]
+			got, rerr := io.ReadFull(f, buf)
+			if rerr == nil || rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
+				return s.searchCompressedData(w, buf[:got], displayPath)
+			}
+			return true
 		}
+		return s.searchGzipReader(w, f, nil, displayPath)
 	} else if n >= 3 && magic[0] == 'B' && magic[1] == 'Z' && magic[2] == 'h' {
-		return s.SearchReader(bzip2.NewReader(f), displayPath)
+		return s.searchDecompressedReader(w, bzip2.NewReader(f), displayPath)
 	}
 
 	data, rerr := io.ReadAll(f)

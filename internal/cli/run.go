@@ -176,55 +176,92 @@ func runRipgrep(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	// Handle --files mode (list files that would be searched)
 	if opts.Files {
-		var outMu sync.Mutex
-		found := false
 		pCfg := printer.Config{
 			Color:         resolveColor(opts, isOutTTY),
 			Colors:        buildColors(opts),
 			Hyperlink:     hyperlinkCfg,
 			NullAfterPath: opts.NullAfterPath,
 		}
+		if handled, found := tryListFilesWithIndex(opts, pCfg, threads, globFilter, typeFilter, outBuf, stderr); handled {
+			if found {
+				return 0
+			}
+			return 1
+		}
+
 		sep := opts.PathSeparator
 		if sep == "" {
 			sep = string(os.PathSeparator)
 		}
+		termByte := byte('\n')
+		if pCfg.NullAfterPath {
+			termByte = 0
+		}
+		useHyperlink := pCfg.Color && pCfg.Hyperlink.Format != ""
+		colorStart := ""
+		colorReset := ""
+		if pCfg.Color && pCfg.Colors.Path != "" {
+			colorStart = pCfg.Colors.Path
+			colorReset = pCfg.Colors.Reset
+		}
+
 		wCfg := buildWalkerConfig(opts, threads, globFilter, typeFilter, stderr)
-		var pathLineBuf bytes.Buffer
-		walker.WalkFast(wCfg, func(_ int, ent *walker.FileEntry) bool {
-			outMu.Lock()
-			found = true
-			if pCfg.Color && pCfg.Hyperlink.Format != "" {
-				pathLineBuf.Reset()
-				pCfg.WritePathLine(&pathLineBuf, ent.DisplayPath())
-				_, _ = outBuf.Write(pathLineBuf.Bytes())
+		numWorkers := max(wCfg.Threads, 1)
+		localBufs := make([][]byte, numWorkers)
+		for i := range localBufs {
+			localBufs[i] = make([]byte, 0, 32*1024)
+		}
+		var outMu sync.Mutex
+		var anyFound bool
+		flushWorker := func(wid int) {
+			if len(localBufs[wid]) > 0 {
+				outMu.Lock()
+				anyFound = true
+				_, _ = outBuf.Write(localBufs[wid])
+				outMu.Unlock()
+				localBufs[wid] = localBufs[wid][:0]
+			}
+		}
+
+		walker.WalkFast(wCfg, func(wid int, ent *walker.FileEntry) bool {
+			if wid < 0 || wid >= len(localBufs) {
+				wid = 0
+			}
+			buf := localBufs[wid]
+			if useHyperlink {
+				var tmp bytes.Buffer
+				pCfg.WritePathLine(&tmp, ent.DisplayPath())
+				buf = append(buf, tmp.Bytes()...)
 			} else {
-				if pCfg.Color && pCfg.Colors.Path != "" {
-					outBuf.WriteString(pCfg.Colors.Path)
+				if colorStart != "" {
+					buf = append(buf, colorStart...)
 				}
 				if ent.Explicit {
-					outBuf.WriteString(ent.DisplayDir)
+					buf = append(buf, ent.DisplayDir...)
 				} else {
 					if ent.DisplayDir != "" {
-						outBuf.WriteString(ent.DisplayDir)
+						buf = append(buf, ent.DisplayDir...)
 						if !hasSuffixStr(ent.DisplayDir, sep) {
-							outBuf.WriteString(sep)
+							buf = append(buf, sep...)
 						}
 					}
-					outBuf.Write(ent.NameBytes)
+					buf = append(buf, ent.NameBytes...)
 				}
-				if pCfg.Color && pCfg.Colors.Path != "" {
-					outBuf.WriteString(pCfg.Colors.Reset)
+				if colorReset != "" {
+					buf = append(buf, colorReset...)
 				}
-				if pCfg.NullAfterPath {
-					outBuf.WriteByte(0)
-				} else {
-					outBuf.WriteByte('\n')
-				}
+				buf = append(buf, termByte)
 			}
-			outMu.Unlock()
+			localBufs[wid] = buf
+			if len(buf) >= 32*1024 {
+				flushWorker(wid)
+			}
 			return true
 		})
-		if found {
+		for wid := range localBufs {
+			flushWorker(wid)
+		}
+		if anyFound {
 			return 0
 		}
 		return 1
