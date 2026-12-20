@@ -430,21 +430,23 @@ func TestHomunIndexParallelLinearizability(t *testing.T) {
 		t.Skip("concurrent atomic rename over open files is not supported on Windows")
 	}
 
-	// Distinct token contents with distinct lengths so every write produces a fresh
-	// inode + size + content, guaranteeing linearizable RefreshStrict visibility.
-	fileNames := gen.OneOf("a.go", "b.go", "sub/c.go")
+	// Mutate a single file ("a.go") via atomic temp+rename while keeping b.go and sub/c.go
+	// as constant multi-file index neighbors: POSIX filesystems do not provide atomic
+	// multi-file snapshots (so concurrent writes across 2+ files can legitimately produce
+	// torn cross-file reads), whereas single-file atomic rename + RefreshStrict + Compact
+	// is strictly linearizable.
 	contents := gen.OneOf(
 		"package p\nconst K = \"TokAlpha\"\n",
 		"package p\nconst K = \"TokBeta__\"\n",
 		"package p\nconst K = \"TokGamma___\"\n",
 		"package p\nconst K = \"None____\"\n",
 	)
-	pats := gen.OneOf("TokAlpha", "TokBeta", "TokGamma")
+	pats := gen.OneOf("TokAlpha", "TokBeta", "TokGamma", "TokStaticB")
 	noArg := gen.Const(struct{}{})
 
 	writeGen := homun.Custom(func(s *homun.Source) writeFileArgs {
 		return writeFileArgs{
-			Rel:     s.Draw(fileNames),
+			Rel:     "a.go",
 			Content: s.Draw(contents),
 		}
 	})
@@ -494,8 +496,8 @@ func TestHomunIndexParallelLinearizability(t *testing.T) {
 	initFiles := func() map[string]string {
 		return map[string]string{
 			"a.go":     "package p\nconst K = \"TokAlpha\"\n",
-			"b.go":     "package p\nconst K = \"TokBeta__\"\n",
-			"sub/c.go": "package p\nconst K = \"None____\"\n",
+			"b.go":     "package p\nconst K = \"TokStaticB\"\n",
+			"sub/c.go": "package p\nconst K = \"TokStaticC\"\n",
 		}
 	}
 
