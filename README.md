@@ -19,7 +19,7 @@
 - **AST Regex Optimizer, Lazy DFA & PCRE VM**: Bypasses Go's `regexp` for literals/alternations, auto-extracts SIMD prefilters, runs literal-free regexes on a pure-Go UTF-8 Lazy DFA (~55× faster than stdlib `regexp`), and supports backreferences, O(1) fixed-length lookbehind, lookahead, and atomic groups with zero external dependencies.
 - **Intra-File & Directory Parallelism**: Splits large files (≥ 8 MB) across cores with identical sequential output, paired with a parallel directory walker and low-overhead Unix I/O (`mmap` / `read-first`).
 - **Drop-In `ripgrep` + Multi-Call `grep`/`find`/`fd`**: Parses all `rg 16.0.0` short (42/42) and long (108/108) flags, plus built-in `--grep`, parallel zero-stat `--find`, `--fd` modes, and `argv[0]` symlink dispatch.
-- **Persistent `mmap` Trigram Index**: Opt-in `--cache` CLI flag and `ggrep.OpenIndex` Go API with incremental `RefreshStrict` / `RefreshManual` (`Invalidate`) for fast repeated & AI-agent codebase searches.
+- **Persistent `mmap` Trigram Index**: Enabled by default in the CLI (opt out via `--no-cache` / `GGREP_CACHE=0`) and available via `ggrep.OpenIndex` Go API with incremental `RefreshStrict` / `RefreshManual` (`Invalidate`) for fast repeated & AI-agent codebase searches.
 - **Go Library, `io/fs.FS` & Stdlib `regexp` Drop-In**: Importable `package ggrep` (`Engine`, `SearchFS`, `OpenIndex`) plus `github.com/ironpark/ggrep/regexp` as a 1-line drop-in replacement for Go's standard `regexp` package.
 
 See [docs/architecture.md](docs/architecture.md) for engine architecture, [docs/trigram-index-design.md](docs/trigram-index-design.md) for the `mmap` trigram index design, and [docs/benchmarks.md](docs/benchmarks.md) for full benchmark results.
@@ -46,7 +46,7 @@ Installs `gg` to `~/.local/bin` by default. Customize with environment variables
 
 ```sh
 # Pin a specific version or change install directory
-curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.sh | GG_VERSION=v0.8.3 GG_INSTALL_DIR=/usr/local/bin sh
+curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.sh | GG_VERSION=v0.9.0 GG_INSTALL_DIR=/usr/local/bin sh
 ```
 
 ### Windows (PowerShell — x64 & ARM64)
@@ -58,7 +58,7 @@ irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | 
 Installs `gg.exe` to `%LOCALAPPDATA%\Programs\gg\bin` and adds it to your User `PATH`. Customize with environment variables:
 
 ```powershell
-$env:GG_VERSION = "v0.8.3"; $env:GG_INSTALL_DIR = "$env:USERPROFILE\bin"; irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | iex
+$env:GG_VERSION = "v0.9.0"; $env:GG_INSTALL_DIR = "$env:USERPROFILE\bin"; irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | iex
 ```
 
 <details>
@@ -122,8 +122,8 @@ alias fgrep='gg --grep -F'
 alias find='gg --find'
 alias fd='gg --fd'
 
-# Optional: share the persistent mmap index cache across all 4 modes
-export GGREP_CACHE=1
+# Optional: cache is enabled by default across all 4 modes; customize or disable with env vars
+# export GGREP_CACHE=0                       # disable cache by default
 # export GGREP_CACHE_DIR=~/.cache/ggrep/v1   # default on macOS & Linux (%LOCALAPPDATA%\ggrep\v1 on Windows)
 # export GGREP_CACHE_MAX_SIZE=1G             # LRU cap (e.g. 512M, 2G, unlimited; default 1G)
 ```
@@ -269,11 +269,11 @@ gg -F -e "foo" -e "bar" -e "baz"
 gg -t go "archsimd"
 gg -g "*.rs" -g "!**/target/**" "fn main"
 
-# Persistent mmap trigram index (stored in UserCacheDir/ggrep/v1, zero repo pollution)
-gg --cache "PM_RESUME" ./linux
-gg --cache --cache-rebuild "PM_RESUME" ./linux
+# Persistent mmap trigram index (enabled by default; ~/.cache/ggrep/v1 on macOS/Linux, zero repo pollution)
+gg "PM_RESUME" ./linux
+gg --cache-rebuild "PM_RESUME" ./linux
 gg --cache-clear
-GGREP_CACHE=1 gg "init_task_struct" ./linux
+gg --no-cache "init_task_struct" ./linux   # or GGREP_CACHE=0
 
 # Context, counts, JSON Lines, replacement, debug strategy
 gg -C 2 -n "Memmem"
@@ -301,6 +301,21 @@ gg --find ./src -type f -size +10k -exec wc -l {} +
 gg --fd "handler" -e go -t f -d 3
 gg --fd --cache -e c -t f . ./linux
 gg --fd -e md "" . -x echo "{/.}" "{/}"
+```
+
+### Configuration File
+
+`gg` reads an optional zero-dependency INI/TOML-lite config file from `~/.config/ggrep/config` on macOS/Linux (`$XDG_CONFIG_HOME/ggrep/config` if set) or `%APPDATA%\ggrep\config` on Windows (override with `GGREP_CONFIG_PATH`). Precedence: `CLI flags > env vars > config file > defaults`. `--no-config` ignores both this file and `RIPGREP_CONFIG_PATH`:
+
+```ini
+[cache]
+enabled = true
+dir = ~/.cache/ggrep/v1
+max_size = 2G
+
+[rg]
+smart-case = true
+glob = ["!**/node_modules/**"]
 ```
 
 ### `ripgrep` Compatibility Notes

@@ -19,7 +19,7 @@
 - **AST 정규식 옵티마이저, Lazy DFA & PCRE VM**: 리터럴·대안 패턴에서는 Go 표준 `regexp`를 우회하고 SIMD 프리필터를 자동 추출하며, 리터럴 없는 정규식은 순수 Go UTF-8 Lazy DFA(표준 `regexp` 대비 ~55× 빠름)로 실행합니다. 또한 외부 의존성 없이 역참조(backreference), O(1) 고정 길이 후방탐색(lookbehind), 전방탐색(lookahead), 아토믹 그룹을 지원합니다.
 - **파일 내부 & 디렉터리 병렬 처리**: 대용량 파일(≥ 8 MB)을 코어별로 분할 검색하면서도 순차 실행과 동일한 출력 순서를 보장하며, 병렬 디렉터리 워커와 저오버헤드 Unix I/O(`mmap` / `read-first`)를 결합했습니다.
 - **`ripgrep` 드롭인 + 멀티콜 `grep`/`find`/`fd`**: `rg 16.0.0`의 모든 단축 플래그(42/42)와 롱 플래그(108/108)를 지원하며, 내장 `--grep`, 병렬 zero-stat `--find`, `--fd` 모드 및 `argv[0]` 심링크 디스패치를 제공합니다.
-- **영속 `mmap` 트라이그램 인덱스**: 옵트인 `--cache` CLI 플래그와 `ggrep.OpenIndex` Go API를 제공하며, 증분 `RefreshStrict` / `RefreshManual` (`Invalidate`) 모드로 반복 검색 및 AI 에이전트 코드베이스 탐색을 가속합니다.
+- **영속 `mmap` 트라이그램 인덱스**: CLI에서 기본 활성화(`--no-cache` / `GGREP_CACHE=0`으로 비활성화)되며 `ggrep.OpenIndex` Go API와 함께 증분 `RefreshStrict` / `RefreshManual` (`Invalidate`) 모드로 반복 검색 및 AI 에이전트 코드베이스 탐색을 가속합니다.
 - **Go 라이브러리, `io/fs.FS` & 표준 `regexp` 드롭인**: 임포트 가능한 `package ggrep`(`Engine`, `SearchFS`, `OpenIndex`)과 Go 표준 `regexp` 패키지를 1줄 교체로 대체하는 `github.com/ironpark/ggrep/regexp`를 제공합니다.
 
 엔진 아키텍처는 [docs/architecture.md](architecture.md), `mmap` 트라이그램 인덱스 설계는 [docs/trigram-index-design.md](trigram-index-design.md), 전체 벤치마크 결과는 [docs/benchmarks.md](benchmarks.md)를 참고하세요.
@@ -46,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install
 
 ```sh
 # 특정 버전 고정 또는 설치 디렉터리 변경
-curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.sh | GG_VERSION=v0.8.3 GG_INSTALL_DIR=/usr/local/bin sh
+curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.sh | GG_VERSION=v0.9.0 GG_INSTALL_DIR=/usr/local/bin sh
 ```
 
 ### Windows (PowerShell — x64 & ARM64)
@@ -58,7 +58,7 @@ irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | 
 `%LOCALAPPDATA%\Programs\gg\bin`에 `gg.exe`를 설치하고 사용자 `PATH`에 추가합니다. 환경 변수로 커스터마이징할 수 있습니다:
 
 ```powershell
-$env:GG_VERSION = "v0.8.3"; $env:GG_INSTALL_DIR = "$env:USERPROFILE\bin"; irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | iex
+$env:GG_VERSION = "v0.9.0"; $env:GG_INSTALL_DIR = "$env:USERPROFILE\bin"; irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | iex
 ```
 
 <details>
@@ -122,8 +122,8 @@ alias fgrep='gg --grep -F'
 alias find='gg --find'
 alias fd='gg --fd'
 
-# 선택 사항: 4개 모드 모두에서 영속 mmap 인덱스 캐시 자동 공유
-export GGREP_CACHE=1
+# 선택 사항: 캐시는 4개 모드 모두 기본 활성화됩니다. 필요 시 환경변수로 조정/비활성화하세요
+# export GGREP_CACHE=0                       # 캐시 기본 비활성화
 # export GGREP_CACHE_DIR=~/.cache/ggrep/v1   # macOS·Linux 기본값 (Windows: %LOCALAPPDATA%\ggrep\v1)
 # export GGREP_CACHE_MAX_SIZE=1G             # LRU 상한 (예: 512M, 2G, unlimited; 기본 1G)
 ```
@@ -269,11 +269,11 @@ gg -F -e "foo" -e "bar" -e "baz"
 gg -t go "archsimd"
 gg -g "*.rs" -g "!**/target/**" "fn main"
 
-# 영속 mmap 트라이그램 인덱스 (UserCacheDir/ggrep/v1 저장, 저장소 오염 없음)
-gg --cache "PM_RESUME" ./linux
-gg --cache --cache-rebuild "PM_RESUME" ./linux
+# 영속 mmap 트라이그램 인덱스 (기본 활성화, macOS·Linux는 ~/.cache/ggrep/v1 저장, 저장소 오염 없음)
+gg "PM_RESUME" ./linux
+gg --cache-rebuild "PM_RESUME" ./linux
 gg --cache-clear
-GGREP_CACHE=1 gg "init_task_struct" ./linux
+gg --no-cache "init_task_struct" ./linux   # 또는 GGREP_CACHE=0
 
 # 전후 문맥, 매치 개수, JSON Lines, 치환, 전략 디버그
 gg -C 2 -n "Memmem"
@@ -301,6 +301,21 @@ gg --find ./src -type f -size +10k -exec wc -l {} +
 gg --fd "handler" -e go -t f -d 3
 gg --fd --cache -e c -t f . ./linux
 gg --fd -e md "" . -x echo "{/.}" "{/}"
+```
+
+### 설정 파일
+
+`gg`는 macOS·Linux의 `~/.config/ggrep/config`(`$XDG_CONFIG_HOME/ggrep/config` 설정 시 해당 경로) 또는 Windows의 `%APPDATA%\ggrep\config`에서 선택적 INI/TOML-lite 설정 파일을 읽습니다(`GGREP_CONFIG_PATH`로 경로 변경 가능). 우선순위는 `CLI 플래그 > 환경변수 > 설정 파일 > 기본값`이며, `--no-config`는 이 파일과 `RIPGREP_CONFIG_PATH`를 모두 무시합니다:
+
+```ini
+[cache]
+enabled = true
+dir = ~/.cache/ggrep/v1
+max_size = 2G
+
+[rg]
+smart-case = true
+glob = ["!**/node_modules/**"]
 ```
 
 ### `ripgrep` 호환성 참고 사항
