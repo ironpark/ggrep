@@ -11,10 +11,10 @@
 
 ## Highlights
 
-- **Hardware SIMD Search**: ARM64 NEON, AMD64 AVX2/SSE, and portable SIMD via Go 1.27 `GOEXPERIMENT=simd` (with automatic pure-Go fallback) — two-rare-bytes `Memmem`, Slim Teddy multi-pattern matching, and vectorized byte search.
-- **AST Regex Optimizer & Byte-Level Lazy DFA**: Bypasses Go's `regexp` for literals/alternations, auto-extracts SIMD prefilters, and runs literal-free regexes on a custom pure-Go UTF-8 Lazy DFA (~55× faster than stdlib `regexp`).
+- **Hardware SIMD Search**: ARM64 NEON, AMD64 AVX-512/AVX2/SSE, and portable SIMD via Go 1.27 `GOEXPERIMENT=simd` (with automatic pure-Go fallback) — two-rare-bytes `Memmem`, Slim Teddy multi-pattern matching, and vectorized byte search.
+- **AST Regex Optimizer, Lazy DFA & PCRE VM**: Bypasses Go's `regexp` for literals/alternations, auto-extracts SIMD prefilters, runs literal-free regexes on a pure-Go UTF-8 Lazy DFA (~55× faster than stdlib `regexp`), and supports backreferences, O(1) fixed-length lookbehind, lookahead, and atomic groups with zero external dependencies.
 - **Intra-File & Directory Parallelism**: Splits large files (≥ 8 MB) across cores with identical sequential output, paired with a parallel directory walker and low-overhead Unix I/O (`mmap` / `read-first`).
-- **Drop-In `ripgrep` Compatibility**: Parses all `rg 16.0.0` short (42/42) and long (108/108) flags, including `.gitignore`/`.ignore`/`.rgignore`, `--pre`/`--pre-glob`, `--hyperlink-format`, `--generate`, `--json`, `--vimgrep`, and exit codes.
+- **Drop-In `ripgrep` + Multi-Call `grep`/`find`/`fd`**: Parses all `rg 16.0.0` short (42/42) and long (108/108) flags, plus built-in `--grep`, parallel zero-stat `--find`, `--fd` modes, and `argv[0]` symlink dispatch.
 - **Persistent `mmap` Trigram Index**: Opt-in `--cache` CLI flag and `ggrep.OpenIndex` Go API with incremental `RefreshStrict` / `RefreshManual` (`Invalidate`) for fast repeated & AI-agent codebase searches.
 - **Go Library, `io/fs.FS` & Stdlib `regexp` Drop-In**: Importable `package ggrep` (`Engine`, `SearchFS`, `OpenIndex`) plus `github.com/ironpark/ggrep/regexp` as a 1-line drop-in replacement for Go's standard `regexp` package.
 
@@ -42,7 +42,7 @@ Installs `gg` to `~/.local/bin` by default. Customize with environment variables
 
 ```sh
 # Pin a specific version or change install directory
-curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.sh | GG_VERSION=v0.4.0 GG_INSTALL_DIR=/usr/local/bin sh
+curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.sh | GG_VERSION=v0.7.0 GG_INSTALL_DIR=/usr/local/bin sh
 ```
 
 ### Windows (PowerShell — x64 & ARM64)
@@ -54,7 +54,7 @@ irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | 
 Installs `gg.exe` to `%LOCALAPPDATA%\Programs\gg\bin` and adds it to your User `PATH`. Customize with environment variables:
 
 ```powershell
-$env:GG_VERSION = "v0.4.0"; $env:GG_INSTALL_DIR = "$env:USERPROFILE\bin"; irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | iex
+$env:GG_VERSION = "v0.7.0"; $env:GG_INSTALL_DIR = "$env:USERPROFILE\bin"; irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | iex
 ```
 
 ### Use as Drop-In `rg` Replacement

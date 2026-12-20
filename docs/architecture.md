@@ -8,7 +8,7 @@ This document describes the internal architecture, SIMD search kernels, regex co
 
 ### Platform Backends
 - **ARM64 NEON (`simd_arm64.go`)**: Uses `Uint8x16`, `LookupOrZero` (`TBL`), `ReduceMax` (`UMAXV`), and 4× unrolled 64-byte loops.
-- **AMD64 AVX2 / SSE (`simd_amd64.go`)**: Uses `Uint8x32`, `PermuteOrZeroGrouped` (`VPSHUFB`), and `ToBits` (`VPMOVMSKB`).
+- **AMD64 AVX-512 / AVX2 / SSE (`simd_amd64.go`)**: Runtime-dispatched AVX-512 ZMM (`Uint8x64`, 128-byte unrolled `IndexByte`/`CountByte`/`Memmem`/`Teddy`) with automatic fallback to AVX2 (`Uint8x32`, `VPSHUFB`, `VPMOVMSKB`) and SSE2.
 - **Portable SIMD (`simd_generic.go`)**: Uses the portable `simd` package for other architectures compiled with `GOEXPERIMENT=simd`.
 - **Pure-Go Fallback (`simd_nosimd.go`)**: Standard Go / `bytes` implementations used automatically when `GOEXPERIMENT=simd` is not set.
 
@@ -39,6 +39,13 @@ For literal-free regexes (including full Unicode `\w`), `ggrep` compiles the pat
 - **Shift-DFA Hot-State Accelerator** (`shift.go`): On inputs of 1 MB or more, a 64 KB sample is profiled and, if the 14 most visited states cover at least 99% of it, they are packed into one `uint64` row per input byte (4-bit slot fields, after Per Vognsen's shift-based DFA), so each byte costs `s = (rows[b] >> s) & 0x3C`: a shift and an AND instead of a dependent load. Three line-aligned streams run in lock step; transitions to any other state go to an absorbing escape slot and are handled by the table DFA until the stream is hot again. The accelerator is skipped when coverage is low (e.g. Unicode `\w` over Cyrillic text) and dropped if escapes exceed 1 per 64 bytes. Only classes present in the sample get precomputed transitions; the rest escape. English `no_literal`: ~2.1 → ~3.2 GB/s single-core.
 - **Per-Worker Pooled State Caches**: Eliminates contention across goroutines (~2.1 GB/s single-core table scan, ~55× faster than Go stdlib `regexp`).
 
+### Pure-Go PCRE Backreference & Lookaround VM (`internal/backref`)
+Patterns that use PCRE constructs outside RE2 — numbered/named backreferences (`\1`–`\9`, `\k<name>`, `(?P=name)`), positive/negative lookahead (`(?=...)`, `(?!...)`), lookbehind (`(?<=...)`, `(?<!...)`), and atomic groups (`(?>...)`) — are compiled by a zero-dependency pure-Go bytecode VM:
+- **Collision-Free Sentinel Rewriting**: PCRE constructs are rewritten to dynamically chosen Plane-16 Private Use Area sentinel runes (guaranteeing zero collision with any literal rune in the pattern), parsed via `regexp/syntax`, and lowered to a compact VM program with per-pattern capture slot remapping.
+- **O(1) Fixed-Byte-Length Lookbehind**: At compile time, `fixedUTF8ByteLen` computes the exact UTF-8 byte length of lookbehind sub-expressions (accounting for `SimpleFold` multi-length variants like `k`/`K` and `s`/`ſ`), letting `(?<=...)`/`(?<!...)` verify at `pos - fixedLen` in O(1) instead of scanning backward from `0..pos`.
+- **SIMD Prefiltering & Trigram Index Compatibility**: `WildcardAST()` replaces PCRE sentinels with wildcards so `internal/matcher` extracts SIMD prefilter literals (`Memmem`/`Teddy`) and `internal/index` extracts trigram queries automatically before running the VM only on candidate lines.
+- **Shared ReDoS Step Budget**: Each `Match`/`Find` call enforces a single shared step budget (`500,000 + 32 × len(input)`) across all starting positions to prevent catastrophic backtracking stalls.
+
 ## 3. Intra-File Parallel Search (`internal/searcher`)
 
 While `ripgrep` parallelizes **across** files (one thread per file), it searches any individual file on a single thread. `ggrep` additionally parallelizes **within** large files:
@@ -61,8 +68,22 @@ While `ripgrep` parallelizes **across** files (one thread per file), it searches
 - **O(1) Compiled `.gitignore` Scopes**: Hierarchical scopes supporting `.gitignore`, `.ignore`, `.rgignore`, `.git/info/exclude`, global gitignore, and hidden-file whitelists (e.g., `!.gitignore`).
 - **Filtering**: `--glob`/`-g`/`-G`/`--iglob`, ripgrep's built-in `-t`/`-T` file type registry, binary detection, and `-u`/`-uu`/`-uuu` unrestricted levels.
 - **`io/fs.FS` Support**: All traversal, ignore, glob, and type-filtering logic also operates over arbitrary `io/fs.FS` trees (`embed.FS`, `fstest.MapFS`, `zip.Reader`, `os.DirFS`).
+- **Zero-Alloc Character Encoding Transcoding (`internal/searcher/encoding.go`)**: Supports `-E`/`--encoding` (`auto` with automatic UTF-16LE/BE BOM detection, `none`, `utf-8`, `utf-16`, `utf-16le`, `utf-16be`, `latin1`/`iso-8859-1`, and `windows-1252`/`cp1252`). On plain UTF-8 inputs under `auto`, the check inspects 2 bytes with zero allocations.
 
-## 5. CLI, Output Formatting & Verification (`internal/cli`, `internal/printer`)
+## 5. Persistent `mmap` Trigram & 4-Gram Bloom Index (`internal/index`)
 
-- **CLI & Output**: Supports combined short flags (`-niF`, `-uu`, `-C3`), TTY-aware auto color/heading/line numbers, `--json` (ripgrep JSON Lines schema), `--vimgrep`, `-A`/`-B`/`-C`, `-o`, `-r`, `-v`, `-w`, `-x`, `-U`, `-z`, `-c`, `--count-matches`, `-l`, `--files-without-match`, `--files`, `--stats`, `RIPGREP_CONFIG_PATH`, and exit codes `0`/`1`/`2`.
-- **Verification**: Validated with 38 automated byte-for-byte parity tests against `rg 16.0.0`, property-based & differential tests via `homun` (`internal/*/*_homun_test.go`), and the official `BurntSushi/ripgrep` benchsuite.
+See [docs/trigram-index-design.md](trigram-index-design.md) for the full specification. Key runtime properties:
+- **Zero-Pollute External Storage (`v2`)**: Stored under `os.UserCacheDir()/ggrep/v1` with `0700`/`0600` permissions, sidecar writer locking, and atomic generation pointers (supporting read-only `mmap` on Unix and `MapViewOfFile` on Windows).
+- **Hybrid Postings + 4-Gram Bloom**: Sparse trigram lists use delta-varint encoding; dense lists (`DocFreq > N/8`) switch to raw bitsets for O(1) intersection; large files (≥ 32 KB) also store a compact 4-gram Bloom filter to cut false positives on high-frequency trigrams.
+- **Refcounted Snapshot Lifecycle**: Concurrent `Search`/`Compact`/`Close` operate on immutable refcounted base + dirty-overlay snapshots, deferring `munmap` until the last reader releases its lease.
+- **Batched Incremental Refresh**: `RefreshStrict` verifies file/directory metadata (including `ctime`, racy-clean guard, and ignore-file content hashes; using batched per-directory `ReadDir` on Windows NTFS), while `RefreshManual` + `Invalidate(paths...)` enables sub-millisecond in-process queries.
+
+## 6. CLI, Multi-Call Modes, Output Formatting & Verification (`internal/cli`, `internal/printer`)
+
+- **`ripgrep` CLI & Output**: Supports all 42 short and 108 long `rg 16.0.0` flags, combined short flags (`-niF`, `-uu`, `-C3`), TTY-aware auto color/heading/line numbers, OSC 8 hyperlinks (`--hyperlink-format`), `--json` (ripgrep JSON Lines schema), `--vimgrep`, `-A`/`-B`/`-C`, `-o`, `-r`, `-v`, `-w`, `-x`, `-U`, `-z`, `--pre`/`--pre-glob`, `-c`, `--count-matches`, `-l`, `--files-without-match`, `--files`, `--stats`, `--generate`, `RIPGREP_CONFIG_PATH`, and exit codes `0`/`1`/`2`.
+- **Multi-Call Compatibility Modes (`mode_grep.go`, `mode_find.go`, `mode_fd.go`)**:
+  - Dispatch via leading `--grep` / `--find` / `--fd` flags or `argv[0]` symlinks (`grep`, `egrep`, `fgrep`, `find`, `fd`).
+  - `gg --grep`: POSIX/GNU grep flag semantics (BRE→ERE translation, stdin default, `-r` without `.gitignore`, `--include`/`--exclude`/`--exclude-dir`) backed by the SIMD/DFA/backref search engine.
+  - `gg --find`: POSIX/GNU expression parser (`-name`, `-regex`, `-type`, `-size`, `-mtime`/`-atime`/`-ctime`/`-daystart`, `-perm`, `-user`/`-group`/`-uid`/`-gid`, `-inum`/`-links`/`-samefile`, `-prune`, `-printf`, `-ls`, `-exec`/`-execdir`, `-delete`) with a **multi-worker parallel directory walker** and **zero-stat `d_type` fast path** (lazily calling `Lstat` only when predicates need metadata beyond name/path/type).
+  - `gg --fd`: Modern `fd` UX (smart-case regex, `.gitignore` + hidden skipping, `-e`, `-t`, `-d`, `-S`, `--changed-within`/`--changed-before`, `--and`, `-x`/`-X` placeholders).
+- **Verification**: Validated with 38 automated byte-for-byte parity tests against `rg 16.0.0`, property-based & differential tests via `homun` (including against system `grep`/`find` and Go stdlib `regexp`), and the official `BurntSushi/ripgrep` benchsuite.

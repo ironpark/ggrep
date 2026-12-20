@@ -135,6 +135,18 @@ Workloads #1–#8 run on a 1.01 MB realistic log buffer (1 match at end); #9–#
 | `MemmemCaseFold` (ASCII `-i` SIMD) | **35.7 GB/s** |
 | `Teddy` (3-byte multi-pattern SIMD) | **14.6 GB/s** |
 | `LazyDFA` (`\w{5}\s+...`, ASCII / Unicode) | **2.14 GB/s / 2.12 GB/s** (~55× Go `regexp`) |
+| `backref` fixed-length lookbehind (`(?<=prefix_)[0-9]+`, 522 B line) | **121.7 MB/s** (`4.29 µs/op`, **126×** vs variable-length `542.6 µs/op`) |
+
+### 5.1 Multi-Call Modes vs System Tools (`BurntSushi/linux`, 79,353 files, macOS ARM64)
+
+Measured on Apple M5 Ultra (1 warmup + 5 timed runs, median in ms, warm page cache; identical line counts across every pair):
+
+| Workload | Lines | System Tool | `gg` | Speedup |
+|---|---:|---:|---:|---:|
+| `--find -name '*.c' -type f` (zero-stat `d_type` + parallel) | 32,303 | 246.4 ms (`/usr/bin/find`) | **74.3 ms** | **3.3×** |
+| `--find` (all entries) | 84,600 | 226.0 ms (`/usr/bin/find`) | **74.8 ms** | **3.0×** |
+| `--find -type f -size +100k` (lazy `lstat` + parallel) | 1,107 | 218.7 ms (`/usr/bin/find`) | **103.7 ms** | **2.1×** |
+| `--grep -rn PM_RESUME` | 39 | 7,122.7 ms (`/usr/bin/grep`) | **713.5 ms** | **10.0×** |
 
 ---
 
