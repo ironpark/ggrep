@@ -46,7 +46,7 @@ Installs `gg` to `~/.local/bin` by default. Customize with environment variables
 
 ```sh
 # Pin a specific version or change install directory
-curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.sh | GG_VERSION=v0.8.2 GG_INSTALL_DIR=/usr/local/bin sh
+curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.sh | GG_VERSION=v0.8.3 GG_INSTALL_DIR=/usr/local/bin sh
 ```
 
 ### Windows (PowerShell — x64 & ARM64)
@@ -58,7 +58,7 @@ irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | 
 Installs `gg.exe` to `%LOCALAPPDATA%\Programs\gg\bin` and adds it to your User `PATH`. Customize with environment variables:
 
 ```powershell
-$env:GG_VERSION = "v0.8.2"; $env:GG_INSTALL_DIR = "$env:USERPROFILE\bin"; irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | iex
+$env:GG_VERSION = "v0.8.3"; $env:GG_INSTALL_DIR = "$env:USERPROFILE\bin"; irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | iex
 ```
 
 <details>
@@ -84,7 +84,7 @@ make build
 
 #### Option 1: Built-In Link Manager (Symlink / Windows Hardlink)
 
-Create links in `gg`'s directory (or any custom directory via `--link-dir=DIR` / `--link-*=DIR`). Links never overwrite an unrelated binary unless `--force-link` (`--force-rg`) is passed, and `--unlink*` only removes links pointing to `gg`:
+Create links in `gg`'s directory — or **`~/.local/bin`** by default for Homebrew installs so links survive `brew upgrade ggrep` and aren't clobbered by `brew upgrade ripgrep` (override with `--link-dir=DIR` / `--link-*=DIR`). Links never overwrite an unrelated binary unless `--force-link` (`--force-rg`) is passed, and `--unlink*` only removes links pointing to `gg`:
 
 ```sh
 # Link individual tools or a comma-separated list
@@ -124,6 +124,8 @@ alias fd='gg --fd'
 
 # Optional: share the persistent mmap index cache across all 4 modes
 export GGREP_CACHE=1
+# export GGREP_CACHE_DIR=~/.cache/ggrep/v1   # default on macOS & Linux (%LOCALAPPDATA%\ggrep\v1 on Windows)
+# export GGREP_CACHE_MAX_SIZE=1G             # LRU cap (e.g. 512M, 2G, unlimited; default 1G)
 ```
 
 ### Manual Download & Shell Completions

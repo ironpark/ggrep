@@ -46,7 +46,7 @@ Installiert `gg` standardmäßig nach `~/.local/bin`. Anpassbar über Umgebungsv
 
 ```sh
 # Bestimmte Version festlegen oder Zielverzeichnis ändern
-curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.sh | GG_VERSION=v0.8.2 GG_INSTALL_DIR=/usr/local/bin sh
+curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.sh | GG_VERSION=v0.8.3 GG_INSTALL_DIR=/usr/local/bin sh
 ```
 
 ### Windows (PowerShell — x64 & ARM64)
@@ -58,7 +58,7 @@ irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | 
 Installiert `gg.exe` in `%LOCALAPPDATA%\Programs\gg\bin` und fügt den Pfad dem Benutzer-`PATH` hinzu. Anpassbar über Umgebungsvariablen:
 
 ```powershell
-$env:GG_VERSION = "v0.8.2"; $env:GG_INSTALL_DIR = "$env:USERPROFILE\bin"; irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | iex
+$env:GG_VERSION = "v0.8.3"; $env:GG_INSTALL_DIR = "$env:USERPROFILE\bin"; irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | iex
 ```
 
 <details>
@@ -84,7 +84,7 @@ make build
 
 #### Option 1: Integrierter Link-Manager (Symlink / Windows-Hardlink)
 
-Erstellt Links im Verzeichnis von `gg` (oder einem beliebigen Zielverzeichnis über `--link-dir=DIR` / `--link-*=DIR`). Bestehende, fremde Binärdateien werden ohne `--force-link` (`--force-rg`) niemals überschrieben, und `--unlink*` entfernt ausschließlich Links, die auf `gg` zeigen:
+Erstellt Links im Verzeichnis von `gg` — bei Homebrew-Installationen standardmäßig in **`~/.local/bin`**, damit Links ein `brew upgrade` überleben und nicht überschrieben werden (anpassbar über `--link-dir=DIR` / `--link-*=DIR`). Bestehende, fremde Binärdateien werden ohne `--force-link` (`--force-rg`) niemals überschrieben, und `--unlink*` entfernt ausschließlich Links, die auf `gg` zeigen:
 
 ```sh
 # Einzelne Tools oder eine kommagetrennte Liste verlinken
@@ -124,6 +124,8 @@ alias fd='gg --fd'
 
 # Optional: persistenten mmap-Index-Cache über alle 4 Modi teilen
 export GGREP_CACHE=1
+# export GGREP_CACHE_DIR=~/.cache/ggrep/v1   # Standard unter macOS/Linux (Windows: %LOCALAPPDATA%\ggrep\v1)
+# export GGREP_CACHE_MAX_SIZE=1G             # LRU-Limit (z. B. 512M, 2G, unlimited; Standard 1G)
 ```
 
 ### Manueller Download & Shell-Vervollständigungen

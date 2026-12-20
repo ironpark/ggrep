@@ -46,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install
 
 ```sh
 # バージョン固定やインストール先の変更
-curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.sh | GG_VERSION=v0.8.2 GG_INSTALL_DIR=/usr/local/bin sh
+curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.sh | GG_VERSION=v0.8.3 GG_INSTALL_DIR=/usr/local/bin sh
 ```
 
 ### Windows（PowerShell — x64 & ARM64）
@@ -58,7 +58,7 @@ irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | 
 `%LOCALAPPDATA%\Programs\gg\bin` に `gg.exe` をインストールし、ユーザー `PATH` に追加します。環境変数でカスタマイズ可能です:
 
 ```powershell
-$env:GG_VERSION = "v0.8.2"; $env:GG_INSTALL_DIR = "$env:USERPROFILE\bin"; irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | iex
+$env:GG_VERSION = "v0.8.3"; $env:GG_INSTALL_DIR = "$env:USERPROFILE\bin"; irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | iex
 ```
 
 <details>
@@ -84,7 +84,7 @@ make build
 
 #### 方法 1: 組み込みリンクマネージャー（シンボリックリンク / Windows ハードリンク）
 
-`gg` と同じディレクトリ（または `--link-dir=DIR` / `--link-*=DIR` で指定したディレクトリ）にリンクを作成します。`--force-link`（`--force-rg`）を指定しない限り既存の別バイナリを上書きせず、`--unlink*` は `gg` を指すリンクのみを安全に削除します:
+`gg` と同じディレクトリ（Homebrew インストール時は `brew upgrade` での破損・上書きを防ぐため **`~/.local/bin`** がデフォルト。`--link-dir=DIR` / `--link-*=DIR` で変更可能）にリンクを作成します。`--force-link`（`--force-rg`）を指定しない限り既存の別バイナリを上書きせず、`--unlink*` は `gg` を指すリンクのみを安全に削除します:
 
 ```sh
 # 個別ツールまたはカンマ区切りでリンク作成
@@ -124,6 +124,8 @@ alias fd='gg --fd'
 
 # オプション: 4 つのモードすべてで永続 mmap インデックスキャッシュを共有
 export GGREP_CACHE=1
+# export GGREP_CACHE_DIR=~/.cache/ggrep/v1   # macOS/Linux デフォルト (Windows: %LOCALAPPDATA%\ggrep\v1)
+# export GGREP_CACHE_MAX_SIZE=1G             # LRU 上限 (例: 512M, 2G, unlimited; デフォルト 1G)
 ```
 
 ### 手動ダウンロード & シェル補完
