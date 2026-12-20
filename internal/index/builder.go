@@ -518,7 +518,7 @@ func buildIndexLocked(ctx context.Context, absRoot string, cfg BuildConfig) erro
 					if lm, lok := lstatFast(dp); lok {
 						rec.Meta = lm
 						rec.Flags = FlagSymlink
-						if isRacyTimestamp(rec.Meta.MtimeNs, builtAt) || isRacyTimestamp(rec.Meta.CtimeNs, builtAt) {
+						if isRacyTimestamp(rec.Meta.MtimeNs, builtAt) {
 							rec.Flags |= FlagRacyClean
 						}
 					} else {
@@ -822,7 +822,7 @@ func readFileStable(path string, maxFileSize int64, builtAt int64, buf *bytes.Bu
 	}
 
 	var flags uint32
-	if isRacyTimestamp(m1.MtimeNs, builtAt) || isRacyTimestamp(m1.CtimeNs, builtAt) {
+	if isRacyTimestamp(m1.MtimeNs, builtAt) {
 		flags |= FlagRacyClean
 	}
 	if m1.Size == 0 {

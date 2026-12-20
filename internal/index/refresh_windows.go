@@ -124,7 +124,7 @@ func refreshDirsAndFilesBatch(
 						continue
 					}
 					mtimeNs, ctimeNs, dev, ino := p.dirMetaRaw(uint32(i))
-					racyDir := isRacyTimestamp(mtimeNs, p.hdr.BuiltAtUnixNs) || isRacyTimestamp(ctimeNs, p.hdr.BuiltAtUnixNs)
+					racyDir := isRacyTimestamp(mtimeNs, p.hdr.BuiltAtUnixNs)
 					if racyDir || dm.MtimeNs != mtimeNs || dm.CtimeNs != ctimeNs || dm.Ino != ino || dm.Dev != dev {
 						localChangedDirs = append(localChangedDirs, strings.Clone(string(pb)))
 					}
