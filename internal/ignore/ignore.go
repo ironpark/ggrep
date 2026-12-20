@@ -569,9 +569,19 @@ func computeRelSplitInto(baseDir, dirPath, baseName string, buf []byte) (string,
 		n := len(prefix) + 1 + len(name)
 		if n <= len(buf) {
 			copy(buf, prefix)
+			if filepath.Separator != '/' {
+				for i := range len(prefix) {
+					if buf[i] == filepath.Separator {
+						buf[i] = '/'
+					}
+				}
+			}
 			buf[len(prefix)] = '/'
 			copy(buf[len(prefix)+1:], name)
 			return "", n
+		}
+		if filepath.Separator != '/' {
+			prefix = filepath.ToSlash(prefix)
 		}
 		return prefix + "/" + name, 0
 	}
@@ -580,6 +590,9 @@ func computeRelSplitInto(baseDir, dirPath, baseName string, buf []byte) (string,
 			return baseName, 0
 		}
 		d := strings.TrimPrefix(dirPath, "./")
+		if filepath.Separator != '/' {
+			d = strings.TrimPrefix(d, `.`+string(filepath.Separator))
+		}
 		if d == "" || d == "." {
 			return baseName, 0
 		}
@@ -597,12 +610,17 @@ func computeRelSplitInto(baseDir, dirPath, baseName string, buf []byte) (string,
 			return joinInto(rest[1:], baseName)
 		}
 	}
-	return computeRel(baseDir, dirPath+"/"+baseName), 0
+	return computeRel(baseDir, filepath.Join(dirPath, baseName)), 0
 }
 
 func computeRel(baseDir, fullPath string) string {
 	if baseDir == "" || baseDir == "." {
-		return strings.TrimPrefix(fullPath, "./")
+		rel := strings.TrimPrefix(fullPath, "./")
+		if filepath.Separator != '/' {
+			rel = strings.TrimPrefix(rel, `.`+string(filepath.Separator))
+			rel = filepath.ToSlash(rel)
+		}
+		return rel
 	}
 	if strings.HasPrefix(fullPath, baseDir) {
 		rest := fullPath[len(baseDir):]
@@ -610,11 +628,18 @@ func computeRel(baseDir, fullPath string) string {
 			return ""
 		}
 		if rest[0] == '/' || rest[0] == filepath.Separator {
-			return rest[1:]
+			rel := rest[1:]
+			if filepath.Separator != '/' {
+				rel = filepath.ToSlash(rel)
+			}
+			return rel
 		}
 	}
 	rel, err := filepath.Rel(baseDir, fullPath)
 	if err != nil {
+		if filepath.Separator != '/' {
+			return filepath.ToSlash(fullPath)
+		}
 		return fullPath
 	}
 	if filepath.Separator != '/' {
@@ -701,6 +726,9 @@ func NewCLIGlobFilter(globs []string, iglobs []string, globNots []string, allCas
 func (f *CLIGlobFilter) Match(relPath, baseName string, isDir bool) MatchResult {
 	if f == nil {
 		return NoMatch
+	}
+	if filepath.Separator != '/' && strings.IndexByte(relPath, filepath.Separator) >= 0 {
+		relPath = filepath.ToSlash(relPath)
 	}
 	// Evaluate last matching rule first (ripgrep override precedence).
 	for i := len(f.rules) - 1; i >= 0; i-- {

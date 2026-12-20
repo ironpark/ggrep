@@ -1,6 +1,9 @@
 package ignore
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
 func TestGlobMatch(t *testing.T) {
 	tests := []struct {
@@ -64,5 +67,32 @@ func TestIgnoreScope(t *testing.T) {
 	}
 	if scope.Match("repo/sub/rootonly.txt", "rootonly.txt", false) != NoMatch {
 		t.Fatal("expected /rootonly.txt NOT ignored in subdir")
+	}
+}
+
+func TestCLIGlobFilterAndNestedAnchoredSeparator(t *testing.T) {
+	gf := NewCLIGlobFilter([]string{"!**/sub/**"}, nil, nil, false)
+	subDir := filepath.Join("root", "sub")
+	if got := gf.Match(subDir, "sub", true); got != Ignored {
+		t.Fatalf("CLIGlobFilter.Match(%q, dir=true) = %v, want Ignored", subDir, got)
+	}
+	nested := filepath.Join("root", "sub", "deep", "f.go")
+	if got := gf.Match(nested, "f.go", false); got != Ignored {
+		t.Fatalf("CLIGlobFilter.Match(%q, dir=false) = %v, want Ignored", nested, got)
+	}
+
+	r, ok := ParseRule("a/b/c.txt", false)
+	if !ok {
+		t.Fatal("ParseRule failed")
+	}
+	base := filepath.Join("repo")
+	scope := NewScope(nil, base, []Rule{r})
+	dirPath := filepath.Join(base, "a", "b")
+	fullPath := filepath.Join(dirPath, "c.txt")
+	if got := scope.Match(fullPath, "c.txt", false); got != Ignored {
+		t.Fatalf("Scope.Match(%q) = %v, want Ignored", fullPath, got)
+	}
+	if got := scope.MatchSplit(dirPath, "c.txt", false); got != Ignored {
+		t.Fatalf("Scope.MatchSplit(%q, c.txt) = %v, want Ignored", dirPath, got)
 	}
 }
