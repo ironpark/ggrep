@@ -90,13 +90,13 @@ def generate_summary_svg() -> str:
         '<text x="794" y="33.5" text-anchor="middle" class="hw-pill">Apple M5 Ultra (darwin/arm64 NEON)</text>',
     ]
 
-    # ---------- TOP ROW: 5 KPI Headline Cards ----------
+    # ---------- TOP ROW: 5 KPI Headline Cards (pure geometric means) ----------
     kpis = [
-        ("vs ripgrep 16.0.0", "32.2×", "up to", "3.5–32× 1-file · 6.6× --cache", False),
-        ("ggrep / regexp", "45×", "up to", "vs best Go lib · 121 GB/s SIMD", False),
-        ("vs /usr/bin/grep", "195×", "cached", "10–29× raw · 72–195× --cache", True),
-        ("vs /usr/bin/find", "23.0×", "cached", "2.5–3.4× raw · 3.3–23× --cache", True),
-        ("vs fd 10.5.2", "5.7×", "cached", "1.1–1.8× raw · 1.8–5.7× --cache", True),
+        ("vs ripgrep 16.0.0", "6.8×", "geomean", "1-file (21) · linux 1.1× / 5.5×*", False),
+        ("ggrep / regexp", "3.5×", "geomean", "vs best Go lib (10) · 22.8× stdlib", False),
+        ("vs /usr/bin/grep", "15.5×", "geomean", "uncached (5) · 106× --cache", False),
+        ("vs /usr/bin/find", "3.0×", "geomean", "uncached (7) · 12.5× --cache", False),
+        ("vs fd 10.5.2", "4.3×", "geomean", "--cache (14) · 1.00× uncached", True),
     ]
     kpi_y = 70
     kpi_h = 70
@@ -104,14 +104,12 @@ def generate_summary_svg() -> str:
     kpi_gap = 10
     for idx, (label, big, unit, sub, is_green) in enumerate(kpis):
         kx = 22 + idx * (kpi_w + kpi_gap)
-        accent = "url(#sGreen)" if is_green else "url(#sBlue)"
         num_cls = "kpi-num-g" if is_green else "kpi-num-b"
         parts.append(f'<rect x="{kx}" y="{kpi_y}" width="{kpi_w}" height="{kpi_h}" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>')
-        parts.append(f'<rect x="{kx+10}" y="{kpi_y+1}" width="{kpi_w-20}" height="3" rx="1.5" fill="{accent}"/>')
-        parts.append(f'<text x="{kx+11}" y="{kpi_y+20}" class="kpi-lbl">{esc(label)}</text>')
-        parts.append(f'<text x="{kx+11}" y="{kpi_y+46}" class="{num_cls}">{esc(big)}</text>')
-        parts.append(f'<text x="{kx+kpi_w-11}" y="{kpi_y+44}" text-anchor="end" class="kpi-unit">{esc(unit)}</text>')
-        parts.append(f'<text x="{kx+11}" y="{kpi_y+61}" class="kpi-sub">{esc(sub)}</text>')
+        parts.append(f'<text x="{kx+12}" y="{kpi_y+19}" class="kpi-lbl">{esc(label)}</text>')
+        parts.append(f'<text x="{kx+12}" y="{kpi_y+45}" class="{num_cls}">{esc(big)}</text>')
+        parts.append(f'<text x="{kx+kpi_w-12}" y="{kpi_y+43}" text-anchor="end" class="kpi-unit">{esc(unit)}</text>')
+        parts.append(f'<text x="{kx+12}" y="{kpi_y+60}" class="kpi-sub">{esc(sub)}</text>')
 
     parts.append(f'<line x1="20" y1="152" x2="{W-20}" y2="152" stroke="#e2e8f0" stroke-width="1"/>')
     parts.append('<line x1="480" y1="160" x2="480" y2="416" stroke="#e2e8f0" stroke-width="1"/>')
@@ -322,8 +320,8 @@ def generate_summary_svg() -> str:
 
     parts.append(
         f'<text x="22" y="{H-12}" class="note">'
-        "Badges show speedup vs ripgrep 16.0.0, best competing Go regex library, /usr/bin/grep, /usr/bin/find, and fd 10.5.2 (--cache). "
-        "Full reports &amp; methodology: docs/benchmarks.md."
+        "Top cards show geometric mean speedups (*linux 5.5× = --cache on literal queries). "
+        "Row pills show per-workload speedup. Full reports: docs/benchmarks.md."
         "</text>"
     )
     parts.append("</svg>")
