@@ -20,7 +20,7 @@ import (
 //     - fgrep        -> grep -F mode
 //     - find         -> POSIX/GNU find mode
 //     - fd, fdfind   -> modern fd mode
-//  3. gg management commands (--cache-clear, --generate, --link*, --unlink*) -> ripgrep/gg
+//  3. gg management commands (--cache-clear, --set-mode, --generate, --link*, --unlink*) -> ripgrep/gg
 //  4. GGREP_MODE env var > config file mode (unless --no-config) > ripgrep mode ("rg")
 func RunWithProgram(prog string, argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if code, handled := dispatchLeadingModeFlag(argv, stdin, stdout, stderr); handled {
@@ -129,6 +129,7 @@ func isGGManagementCommand(argv []string) bool {
 
 func isDirectManagementFlag(a string) bool {
 	return a == "--cache-clear" ||
+		a == "--set-mode" || strings.HasPrefix(a, "--set-mode=") ||
 		a == "--generate" || strings.HasPrefix(a, "--generate=") ||
 		a == "--link" || strings.HasPrefix(a, "--link=") || strings.HasPrefix(a, "--link-") ||
 		a == "--unlink" || strings.HasPrefix(a, "--unlink=") || strings.HasPrefix(a, "--unlink-")

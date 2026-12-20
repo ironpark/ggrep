@@ -179,3 +179,80 @@ func TestParseConfigModeAndResolve(t *testing.T) {
 		t.Fatalf("ResolveDefaultMode(invalid env) = %q, want grep", got)
 	}
 }
+
+func TestSaveDefaultMode(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "nested", "ggrep", "config")
+	t.Setenv(EnvConfigPath, cfgPath)
+	t.Setenv(EnvMode, "")
+
+	// 1. Creates new file & parent dirs.
+	canon, gotPath, err := SaveDefaultMode("grep")
+	if err != nil {
+		t.Fatalf("SaveDefaultMode(grep) failed: %v", err)
+	}
+	if canon != "grep" || gotPath != cfgPath {
+		t.Fatalf("SaveDefaultMode(grep) = (%q, %q), want (grep, %q)", canon, gotPath, cfgPath)
+	}
+	if got := LoadConfig().Mode; got != "grep" {
+		t.Fatalf("LoadConfig().Mode = %q, want grep", got)
+	}
+
+	// 2. Preserves existing sections and comments when inserting mode.
+	existing := "# User config\n\n[cache]\nenabled = false\nmax_size = 512M\n\n[rg]\nsmart-case = true\n"
+	if err := os.WriteFile(cfgPath, []byte(existing), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	canon, _, err = SaveDefaultMode("fdfind")
+	if err != nil || canon != "fd" {
+		t.Fatalf("SaveDefaultMode(fdfind) = (%q, %v), want (fd, nil)", canon, err)
+	}
+	cfg := LoadConfig()
+	if cfg.Mode != "fd" {
+		t.Fatalf("LoadConfig().Mode = %q, want fd", cfg.Mode)
+	}
+	if cfg.Cache.Enabled == nil || *cfg.Cache.Enabled {
+		t.Fatalf("expected [cache].enabled=false preserved, got %v", cfg.Cache.Enabled)
+	}
+	if cfg.Cache.MaxSize != 512<<20 {
+		t.Fatalf("expected [cache].max_size=512M preserved, got %d", cfg.Cache.MaxSize)
+	}
+	if !slices.Equal(cfg.RGArgs, []string{"--smart-case"}) {
+		t.Fatalf("expected [rg] preserved, got %v", cfg.RGArgs)
+	}
+
+	// 3. Updates existing mode line in-place while preserving inline comment.
+	withComment := "mode = \"fd\" # keep me\n\n[cache]\nenabled = true\n"
+	if err := os.WriteFile(cfgPath, []byte(withComment), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := SaveDefaultMode("ripgrep"); err != nil {
+		t.Fatalf("SaveDefaultMode(ripgrep) failed: %v", err)
+	}
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "mode = \"rg\" # keep me\n") {
+		t.Fatalf("expected inline comment preserved, got:\n%s", string(raw))
+	}
+
+	// 4. Updates default_mode inside [default] section.
+	inDefault := "[default]\ndefault_mode = \"find\"\n"
+	if err := os.WriteFile(cfgPath, []byte(inDefault), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := SaveDefaultMode("egrep"); err != nil {
+		t.Fatalf("SaveDefaultMode(egrep) failed: %v", err)
+	}
+	if got := LoadConfig().Mode; got != "egrep" {
+		t.Fatalf("LoadConfig().Mode after [default] update = %q, want egrep", got)
+	}
+
+	// 5. Invalid mode fails without touching existing file.
+	if _, _, err := SaveDefaultMode("invalid"); err == nil {
+		t.Fatalf("expected error for invalid mode")
+	}
+	if got := LoadConfig().Mode; got != "egrep" {
+		t.Fatalf("config modified on invalid mode: got %q, want egrep", got)
+	}
+}

@@ -37,7 +37,7 @@ var completionLongFlags = []string{
 	"--no-unicode", "--no-word-regexp", "--null", "--null-data", "--one-file-system",
 	"--only-matching", "--passthru", "--path-separator", "--pcre2", "--pcre2-unicode",
 	"--pcre2-version", "--pre", "--pre-glob", "--pretty", "--quiet", "--regex-size-limit",
-	"--regexp", "--replace", "--rg", "--search-zip", "--smart-case", "--sort", "--sort-files",
+	"--regexp", "--replace", "--rg", "--search-zip", "--set-mode", "--smart-case", "--sort", "--sort-files",
 	"--sortr", "--stats", "--stop-on-nonmatch", "--text", "--threads", "--trace",
 	"--trim", "--type", "--type-add", "--type-clear", "--type-list", "--type-not",
 	"--unicode", "--unlink", "--unlink-all", "--unlink-fd", "--unlink-find", "--unlink-grep",

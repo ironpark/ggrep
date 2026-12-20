@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/ironpark/ggrep/internal/ignore"
+	"github.com/ironpark/ggrep/internal/index"
 	"github.com/ironpark/ggrep/internal/matcher"
 	"github.com/ironpark/ggrep/internal/printer"
 	"github.com/ironpark/ggrep/internal/searcher"
@@ -78,6 +79,18 @@ func runRipgrep(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return 2
 		}
 		fmt.Fprintf(stdout, "cleared %d cache file(s) (%d bytes) from %s\n", removed, freed, dir)
+		return 0
+	}
+	if opts.SetMode != "" {
+		canonical, cfgPath, err := index.SaveDefaultMode(opts.SetMode)
+		if err != nil {
+			fmt.Fprintf(stderr, "gg: %v\n", err)
+			return 2
+		}
+		fmt.Fprintf(stdout, "default mode set to %s (%s)\n", canonical, cfgPath)
+		if envMode, ok := index.NormalizeMode(os.Getenv(index.EnvMode)); ok && envMode != canonical {
+			fmt.Fprintf(stdout, "note: %s=%s is currently set in your environment and overrides the config file\n", index.EnvMode, envMode)
+		}
 		return 0
 	}
 	if len(opts.LinkTools) > 0 && len(opts.UnlinkTools) > 0 {
@@ -633,6 +646,7 @@ OUTPUT MODES:
       --cache-clear          Delete ggrep index cache files from cache directory
                              (LRU cap env: GGREP_CACHE_MAX_SIZE, e.g. 512M, 2G, unlimited; default 1G;
                               config: ~/.config/ggrep/config or GGREP_CONFIG_PATH)
+      --set-mode=MODE        Set default CLI mode in config (rg, grep, egrep, fgrep, find, fd)
       --link-rg[=DIR]        Link rg -> gg in DIR (default: ~/.local/bin for Homebrew, else gg dir)
       --link-grep[=DIR]      Link grep -> gg in DIR
       --link-find[=DIR]      Link find -> gg in DIR

@@ -124,11 +124,12 @@ type Options struct {
 	ShowVer      bool
 	ShowPCRE2Ver bool
 
-	// Index cache & multi-call drop-in linking
+	// Index cache, default mode & multi-call drop-in linking
 	UseCache     *bool
 	CacheDir     string
 	CacheRebuild bool
 	CacheClear   bool
+	SetMode      string
 	LinkRg       bool
 	UnlinkRg     bool
 	LinkTools    []string
@@ -351,7 +352,7 @@ func ParseArgs(argv []string) (Options, error) {
 	}
 
 	// Split positionals into PATTERN and PATHs
-	if opts.ShowHelp || opts.ShowVer || opts.ShowPCRE2Ver || opts.TypeList || opts.Generate != "" || opts.CacheClear || opts.LinkRg || opts.UnlinkRg || len(opts.LinkTools) > 0 || len(opts.UnlinkTools) > 0 || opts.LinkStatus {
+	if opts.ShowHelp || opts.ShowVer || opts.ShowPCRE2Ver || opts.TypeList || opts.Generate != "" || opts.CacheClear || opts.SetMode != "" || opts.LinkRg || opts.UnlinkRg || len(opts.LinkTools) > 0 || len(opts.UnlinkTools) > 0 || opts.LinkStatus {
 		return opts, nil
 	}
 	if opts.Files {
@@ -409,6 +410,15 @@ func applyLongFlag(o *Options, name string, nextVal func() (string, error)) erro
 			return err
 		}
 		o.Generate = v
+	case "set-mode":
+		v, err := nextVal()
+		if err != nil {
+			return fmt.Errorf("--set-mode requires a value (rg, grep, egrep, fgrep, find, fd)")
+		}
+		if strings.TrimSpace(v) == "" {
+			return fmt.Errorf("invalid mode %q (expected one of: rg, grep, egrep, fgrep, find, fd)", v)
+		}
+		o.SetMode = v
 	case "no-config":
 		o.NoConfig = true
 	case "debug", "trace":

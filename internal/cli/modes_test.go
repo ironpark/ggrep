@@ -1218,3 +1218,64 @@ func TestConfigurableDefaultMode(t *testing.T) {
 		}
 	}
 }
+
+func TestSetModeCLI(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "ggrep", "config")
+	t.Setenv("GGREP_CONFIG_PATH", cfgPath)
+	t.Setenv("GGREP_MODE", "")
+
+	// 1. Space-separated: gg --set-mode grep
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.RunWithProgram("gg", []string{"--set-mode", "grep"}, nil, &out, &errBuf)
+		if code != 0 || !strings.Contains(out.String(), "default mode set to grep") {
+			t.Fatalf("--set-mode grep: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+		// Subsequent invocation uses grep BRE semantics ('+' is literal).
+		out.Reset()
+		errBuf.Reset()
+		code = cli.RunWithProgram("gg", []string{"foo+bar"}, strings.NewReader("foo+bar\nfoooobar\n"), &out, &errBuf)
+		if code != 0 || out.String() != "foo+bar\n" {
+			t.Fatalf("after --set-mode grep: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+
+	// 2. Switching back while default mode is grep: gg --set-mode=rg
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.RunWithProgram("gg", []string{"--set-mode=rg"}, nil, &out, &errBuf)
+		if code != 0 || !strings.Contains(out.String(), "default mode set to rg") {
+			t.Fatalf("--set-mode=rg while default=grep: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+		// Subsequent invocation uses ripgrep ERE semantics ('+' is quantifier).
+		out.Reset()
+		errBuf.Reset()
+		code = cli.RunWithProgram("gg", []string{"foo+bar"}, strings.NewReader("foo+bar\nfoooobar\n"), &out, &errBuf)
+		if code != 0 || out.String() != "foooobar\n" {
+			t.Fatalf("after --set-mode=rg: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+
+	// 3. Note printed when GGREP_MODE overrides the newly saved config mode.
+	t.Setenv("GGREP_MODE", "find")
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.RunWithProgram("gg", []string{"--set-mode=grep"}, nil, &out, &errBuf)
+		if code != 0 || !strings.Contains(out.String(), "GGREP_MODE=find") {
+			t.Fatalf("--set-mode with GGREP_MODE override note: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+	t.Setenv("GGREP_MODE", "")
+
+	// 4. Error cases: missing value, empty value, invalid mode.
+	for _, argv := range [][]string{
+		{"--set-mode"},
+		{"--set-mode="},
+		{"--set-mode=bogus"},
+	} {
+		var out, errBuf bytes.Buffer
+		if code := cli.RunWithProgram("gg", argv, nil, &out, &errBuf); code != 2 || errBuf.Len() == 0 {
+			t.Fatalf("expected exit 2 + error for %v, got code=%d out=%q err=%q", argv, code, out.String(), errBuf.String())
+		}
+	}
+}

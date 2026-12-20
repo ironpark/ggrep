@@ -2,6 +2,7 @@ package index
 
 import (
 	"bufio"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -104,6 +105,145 @@ func LoadConfig() Config {
 		return Config{}
 	}
 	return cfg
+}
+
+// SaveDefaultMode validates mode, updates (or creates) the ggrep config file at
+// DefaultConfigPath() while preserving existing comments and sections, and returns
+// the canonical mode name and written config file path.
+func SaveDefaultMode(mode string) (string, string, error) {
+	canonical, ok := NormalizeMode(mode)
+	if !ok {
+		return "", "", fmt.Errorf("invalid mode %q (expected one of: rg, grep, egrep, fgrep, find, fd)", mode)
+	}
+	path, err := DefaultConfigPath()
+	if err != nil || path == "" {
+		if err == nil {
+			err = fmt.Errorf("could not determine config file path")
+		}
+		return "", "", err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", path, err
+	}
+
+	perm := os.FileMode(0o600)
+	var existing string
+	if fi, serr := os.Stat(path); serr == nil {
+		perm = fi.Mode().Perm()
+		if perm == 0 {
+			perm = 0o600
+		}
+		data, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return "", path, rerr
+		}
+		existing = string(data)
+	} else if !os.IsNotExist(serr) {
+		return "", path, serr
+	}
+
+	updated := updateConfigModeContent(existing, canonical)
+
+	tmp, err := os.CreateTemp(dir, ".ggrep-config-*.tmp")
+	if err != nil {
+		return "", path, err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.WriteString(updated); err != nil {
+		_ = tmp.Close()
+		return "", path, err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", path, err
+	}
+	_ = os.Chmod(tmpPath, perm)
+	if err := os.Rename(tmpPath, path); err != nil {
+		return "", path, err
+	}
+	cleanup = false
+	return canonical, path, nil
+}
+
+func updateConfigModeContent(content, canonical string) string {
+	eol := "\n"
+	if strings.Contains(content, "\r\n") {
+		eol = "\r\n"
+	}
+	newLine := `mode = "` + canonical + `"`
+	if strings.TrimSpace(content) == "" {
+		return newLine + eol
+	}
+
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	normalized = strings.TrimSuffix(normalized, "\n")
+	lines := strings.Split(normalized, "\n")
+
+	section := ""
+	firstSectionIdx := -1
+	updated := false
+
+	for i, raw := range lines {
+		code := stripConfigComment(raw)
+		comment := raw[len(code):]
+		trimmed := strings.TrimSpace(code)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			if firstSectionIdx == -1 {
+				firstSectionIdx = i
+			}
+			section = strings.ToLower(strings.TrimSpace(trimmed[1 : len(trimmed)-1]))
+			continue
+		}
+		if section != "" && section != "default" && section != "general" {
+			continue
+		}
+		key, _, ok := strings.Cut(trimmed, "=")
+		if !ok {
+			continue
+		}
+		trimmedKey := strings.TrimSpace(key)
+		switch strings.ToLower(trimmedKey) {
+		case "mode", "default_mode", "default-mode":
+			indent := raw[:len(raw)-len(strings.TrimLeft(raw, " \t"))]
+			trailSpace := ""
+			if comment != "" {
+				trailSpace = code[len(strings.TrimRight(code, " \t")):]
+			}
+			lines[i] = indent + trimmedKey + ` = "` + canonical + `"` + trailSpace + comment
+			updated = true
+		}
+	}
+
+	if !updated {
+		if firstSectionIdx == -1 {
+			lines = append(lines, newLine)
+		} else {
+			// Insert right before any blank lines preceding the first [section] header.
+			insertAt := firstSectionIdx
+			for insertAt > 0 && strings.TrimSpace(lines[insertAt-1]) == "" {
+				insertAt--
+			}
+			out := make([]string, 0, len(lines)+2)
+			out = append(out, lines[:insertAt]...)
+			out = append(out, newLine)
+			if insertAt == firstSectionIdx {
+				out = append(out, "")
+			}
+			out = append(out, lines[insertAt:]...)
+			lines = out
+		}
+	}
+
+	return strings.Join(lines, eol) + eol
 }
 
 // ParseConfig parses ggrep's lightweight INI/TOML-lite configuration format.
