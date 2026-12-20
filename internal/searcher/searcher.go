@@ -41,6 +41,7 @@ type Config struct {
 	IntraFileThreads int
 	UseMmap           bool
 	Binary            BinaryMode
+	Encoding          Encoding
 	GrepBinaryMessage bool // format binary matches as "Binary file <path> matches" (GNU/BSD grep)
 	InvertMatch       bool
 	Passthru         bool
@@ -259,6 +260,7 @@ func (s *Searcher) searchReaderWithWorker(w *workerState, r io.Reader, displayPa
 	if s.cfg.Matcher.IsMultiline() ||
 		s.cfg.InvertMatch ||
 		s.cfg.Passthru ||
+		(s.cfg.Encoding != EncodingAuto && s.cfg.Encoding != EncodingNone) ||
 		(s.cfg.GrepBinaryMessage && s.cfg.Binary == BinaryAuto) ||
 		s.cfg.Printer.Mode == printer.ModeFilesWithMatches ||
 		s.cfg.Printer.Mode == printer.ModeFilesWithoutMatch ||
@@ -389,6 +391,11 @@ func (s *Searcher) searchBuffer(w *workerState, data []byte, displayPath string)
 	}
 	w.searches++
 	w.bytesSearched += int64(len(data))
+
+	// Transcode UTF-16 (with BOM auto-detection) / Latin-1 / Windows-1252 before binary sniffing.
+	if decoded, changed := decodeEncoding(data, s.cfg.Encoding); changed {
+		data = decoded
+	}
 
 	// Binary check via SIMD ContainsZeroByte on first 8KB
 	isBinary := false

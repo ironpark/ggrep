@@ -35,6 +35,11 @@ func canUseCLICache(opts Options, fsPaths []string, explicit bool) (rootArg stri
 	if opts.Pre != "" {
 		return "", "preprocessor", false
 	}
+	if opts.Encoding != "" {
+		if enc, ok := searcher.ParseEncoding(opts.Encoding); !ok || (enc != searcher.EncodingAuto && enc != searcher.EncodingNone && enc != searcher.EncodingUTF8) {
+			return "", "encoding", false
+		}
+	}
 	if opts.OneFileSystem {
 		return "", "one-file-system", false
 	}

@@ -26,6 +26,15 @@ type fdSizeFilter struct {
 	bytes int64
 }
 
+type fdOwnerFilter struct {
+	hasUID bool
+	uid    uint32
+	negUID bool
+	hasGID bool
+	gid    uint32
+	negGID bool
+}
+
 type fdOptions struct {
 	Pattern        string
 	HasPattern     bool
@@ -36,30 +45,39 @@ type fdOptions struct {
 	NoIgnoreVCS    bool
 	NoIgnoreParent bool
 	IgnoreCase     bool
-	CaseSensitive bool
-	FixedStrings  bool
-	Glob          bool
-	FullPath      bool
-	Follow        bool
-	OneFS         bool
-	AbsolutePath  bool
-	Print0        bool
-	Quiet         bool
-	Color         string // "auto", "always", "never"
-	MaxDepth      int    // 0 = unlimited
-	MinDepth      int    // 1 default
-	MaxResults    int    // 0 = unlimited
-	Threads       int
-	Types         map[byte]bool
-	Extensions    []string
-	Excludes      []string
-	Sizes         []fdSizeFilter
-	ChangedWithin time.Time // zero = unset
-	ChangedBefore time.Time // zero = unset
-	ExecCmd       []string  // -x per-match
-	ExecBatchCmd  []string  // -X batched
-	ShowHelp      bool
-	ShowVer       bool
+	CaseSensitive  bool
+	FixedStrings   bool
+	Glob           bool
+	FullPath       bool
+	Follow         bool
+	OneFS          bool
+	AbsolutePath   bool
+	ListDetails    bool
+	Prune          bool
+	ShowErrors     bool
+	BaseDirectory  string
+	StripCwdPrefix string // "auto", "always", "never"
+	Format         string
+	IgnoreFiles    []string
+	Owner          *fdOwnerFilter
+	BatchSize      int
+	Print0         bool
+	Quiet          bool
+	Color          string // "auto", "always", "never"
+	MaxDepth       int    // 0 = unlimited
+	MinDepth       int    // 1 default
+	MaxResults     int    // 0 = unlimited
+	Threads        int
+	Types          map[byte]bool
+	Extensions     []string
+	Excludes       []string
+	Sizes          []fdSizeFilter
+	ChangedWithin  time.Time // zero = unset
+	ChangedBefore  time.Time // zero = unset
+	ExecCmd        []string  // -x per-match
+	ExecBatchCmd   []string  // -X batched
+	ShowHelp       bool
+	ShowVer        bool
 }
 
 func parseFdArgs(argv []string) (fdOptions, error) {
@@ -122,7 +140,7 @@ func parseFdArgs(argv []string) (fdOptions, error) {
 				continue
 			}
 
-			if err := applyFdLongFlag(&opts, name, nextVal); err != nil {
+			if err := applyFdLongFlag(&opts, name, val, hasEq, nextVal); err != nil {
 				return opts, err
 			}
 			continue
@@ -193,7 +211,7 @@ func parseFdArgs(argv []string) (fdOptions, error) {
 	return opts, nil
 }
 
-func applyFdLongFlag(o *fdOptions, name string, nextVal func() (string, error)) error {
+func applyFdLongFlag(o *fdOptions, name, eqVal string, hasEq bool, nextVal func() (string, error)) error {
 	switch name {
 	case "help":
 		o.ShowHelp = true
@@ -353,7 +371,55 @@ func applyFdLongFlag(o *fdOptions, name string, nextVal func() (string, error)) 
 		}
 		o.Threads = n
 	case "strip-cwd-prefix":
-		// Default behavior in fd mode.
+		if hasEq {
+			o.StripCwdPrefix = eqVal
+		} else {
+			o.StripCwdPrefix = "always"
+		}
+	case "list-details":
+		o.ListDetails = true
+	case "prune":
+		o.Prune = true
+	case "show-errors":
+		o.ShowErrors = true
+	case "base-directory":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		o.BaseDirectory = v
+	case "format":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		o.Format = v
+	case "ignore-file":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		o.IgnoreFiles = append(o.IgnoreFiles, v)
+	case "owner":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		of, err := parseFdOwner(v)
+		if err != nil {
+			return err
+		}
+		o.Owner = of
+	case "batch-size":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return fmt.Errorf("invalid --batch-size: %s", v)
+		}
+		o.BatchSize = n
 	default:
 		return fmt.Errorf("unrecognized fd option --%s", name)
 	}
@@ -389,6 +455,8 @@ func applyFdShortFlag(o *fdOptions, ch byte, nextVal func() (string, error)) err
 		o.Follow = true
 	case 'a':
 		o.AbsolutePath = true
+	case 'l':
+		o.ListDetails = true
 	case '0':
 		o.Print0 = true
 	case 'q':
@@ -700,7 +768,7 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 		cond.Broadcast()
 	}
 
-	emitMatch := func(displayPath string, mode fs.FileMode) {
+	emitMatch := func(diskPath, displayPath string, mode fs.FileMode, fi os.FileInfo) {
 		if opts.MaxResults > 0 {
 			n := matchCount.Add(1)
 			if int(n) > opts.MaxResults {
@@ -721,9 +789,7 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 
 		outPath := displayPath
 		if opts.AbsolutePath {
-			if abs, err := filepath.Abs(displayPath); err == nil {
-				outPath = abs
-			}
+			outPath = diskPath
 		}
 
 		if len(opts.ExecCmd) > 0 {
@@ -734,6 +800,9 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 				defer func() { <-execSem }()
 				argv := expandFdPlaceholders(opts.ExecCmd[1:], p)
 				c := exec.Command(opts.ExecCmd[0], argv...)
+				if opts.BaseDirectory != "" {
+					c.Dir = opts.BaseDirectory
+				}
 				out, err := c.CombinedOutput()
 				if len(out) > 0 {
 					outMu.Lock()
@@ -750,6 +819,42 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 		if len(opts.ExecBatchCmd) > 0 {
 			outMu.Lock()
 			execBatchPaths = append(execBatchPaths, outPath)
+			outMu.Unlock()
+			return
+		}
+
+		if opts.Format != "" {
+			formatted := expandFdPlaceholders([]string{opts.Format}, outPath)[0]
+			outMu.Lock()
+			_, _ = bw.WriteString(formatted)
+			if opts.Print0 {
+				_ = bw.WriteByte(0)
+			} else {
+				_ = bw.WriteByte('\n')
+			}
+			outMu.Unlock()
+			return
+		}
+
+		if opts.ListDetails && fi != nil {
+			es := extractExtStat(fi)
+			uname := lookupUserName(es.UID)
+			gname := lookupGroupName(es.GID)
+			mt := fi.ModTime().Format("Jan _2 15:04")
+			line := fmt.Sprintf("%s %3d %-8s %-8s %8d %s %s",
+				fi.Mode().String(), es.Nlink, uname, gname, fi.Size(), mt, outPath)
+			if fi.Mode()&fs.ModeSymlink != 0 {
+				if target, err := os.Readlink(diskPath); err == nil {
+					line += " -> " + target
+				}
+			}
+			outMu.Lock()
+			_, _ = bw.WriteString(line)
+			if opts.Print0 {
+				_ = bw.WriteByte(0)
+			} else {
+				_ = bw.WriteByte('\n')
+			}
 			outMu.Unlock()
 			return
 		}
@@ -774,7 +879,8 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 		outMu.Unlock()
 	}
 
-	needInfo := len(opts.Sizes) > 0 || !opts.ChangedWithin.IsZero() || !opts.ChangedBefore.IsZero() ||
+	needInfo := opts.ListDetails || opts.Owner != nil || len(opts.Sizes) > 0 ||
+		!opts.ChangedWithin.IsZero() || !opts.ChangedBefore.IsZero() ||
 		(opts.Types != nil && (opts.Types['x'] || opts.Types['e']))
 
 	var globalScope *ignore.Scope
@@ -783,9 +889,28 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 			globalScope = ignore.NewScope(nil, "", rules)
 		}
 	}
+	for _, igf := range opts.IgnoreFiles {
+		if rules, rerr := ignore.ParseFile(igf, false); rerr == nil && len(rules) > 0 {
+			globalScope = ignore.NewScope(globalScope, "", rules)
+		}
+	}
+
+	baseAbs := ""
+	if opts.BaseDirectory != "" {
+		a, err := filepath.Abs(opts.BaseDirectory)
+		if err != nil {
+			fmt.Fprintf(stderr, "gg --fd: --base-directory %s: %v\n", opts.BaseDirectory, err)
+			return 1
+		}
+		baseAbs = a
+	}
 
 	for _, root := range opts.Paths {
-		fi, serr := os.Stat(root)
+		diskRoot := root
+		if baseAbs != "" && !filepath.IsAbs(root) {
+			diskRoot = filepath.Join(baseAbs, root)
+		}
+		fi, serr := os.Stat(diskRoot)
 		if serr != nil {
 			fmt.Fprintf(stderr, "gg --fd: %s: %v\n", root, serr)
 			hadError.Store(true)
@@ -794,8 +919,8 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 		if !fi.IsDir() {
 			continue
 		}
-		absRoot := root
-		if a, err := filepath.Abs(root); err == nil {
+		absRoot := diskRoot
+		if a, err := filepath.Abs(diskRoot); err == nil {
 			absRoot = a
 		}
 		if opts.Follow {
@@ -811,7 +936,11 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 		}
 		display := root
 		if root == "." {
-			display = ""
+			if opts.StripCwdPrefix == "never" {
+				display = "."
+			} else {
+				display = ""
+			}
 		} else {
 			display = strings.TrimRight(root, "/\\")
 		}
@@ -936,8 +1065,76 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 							}
 						}
 
-						// Recurse into directories before or alongside matching
-						if isDir && (opts.MaxDepth == 0 || nextDepth < opts.MaxDepth) {
+						// Evaluate match before deciding whether to prune directory descent when --prune is set.
+						matchedEntry := false
+						if nextDepth >= opts.MinDepth {
+							ok := true
+							if len(opts.Extensions) > 0 {
+								if isDir {
+									ok = false
+								} else {
+									ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(name), "."))
+									matchedExt := false
+									for _, want := range opts.Extensions {
+										if ext == want {
+											matchedExt = true
+											break
+										}
+									}
+									ok = matchedExt
+								}
+							}
+							if ok {
+								target := name
+								if opts.FullPath {
+									target = filepath.ToSlash(childDisplay)
+								}
+								ok = matchFn(target)
+							}
+							if ok && needInfo && fi == nil {
+								if opts.Follow && isLink {
+									fi, _ = os.Stat(childDisk)
+								} else {
+									fi, _ = de.Info()
+								}
+							}
+							if ok && opts.Types != nil {
+								ok = matchFdType(childDisk, name, dType, fi, opts.Types)
+							}
+							if ok && opts.Owner != nil {
+								if fi == nil {
+									ok = false
+								} else {
+									ok = matchFdOwner(extractExtStat(fi), opts.Owner)
+								}
+							}
+							if ok && len(opts.Sizes) > 0 {
+								if fi == nil || fi.IsDir() {
+									ok = false
+								} else {
+									sz := fi.Size()
+									for _, sf := range opts.Sizes {
+										if !compareInt64(sz, sf.op, sf.bytes) {
+											ok = false
+											break
+										}
+									}
+								}
+							}
+							if ok && !opts.ChangedWithin.IsZero() && (fi == nil || fi.ModTime().Before(opts.ChangedWithin)) {
+								ok = false
+							}
+							if ok && !opts.ChangedBefore.IsZero() && (fi == nil || fi.ModTime().After(opts.ChangedBefore)) {
+								ok = false
+							}
+							if ok {
+								matchedEntry = true
+								emitMatch(childDisk, childDisplay, dType, fi)
+							}
+						}
+
+						// Recurse into directories unless --prune matched this directory.
+						if isDir && !(opts.Prune && matchedEntry) && (opts.MaxDepth == 0 || nextDepth < opts.MaxDepth) {
 							okDescend := true
 							if opts.Follow {
 								if realDir, rerr := filepath.EvalSymlinks(childDisk); rerr == nil {
@@ -966,82 +1163,6 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 								})
 							}
 						}
-
-						if nextDepth < opts.MinDepth {
-							continue
-						}
-
-						// Extension filter (applies to files/symlinks)
-						if len(opts.Extensions) > 0 {
-							if isDir {
-								continue
-							}
-							ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(name), "."))
-							matchedExt := false
-							for _, want := range opts.Extensions {
-								if ext == want {
-									matchedExt = true
-									break
-								}
-							}
-							if !matchedExt {
-								continue
-							}
-						}
-
-						// Pattern match
-						target := name
-						if opts.FullPath {
-							target = filepath.ToSlash(childDisplay)
-						}
-						if !matchFn(target) {
-							continue
-						}
-
-						// Info-requiring filters (type x/e, size, changed-within/before)
-						if needInfo && fi == nil {
-							if opts.Follow && isLink {
-								fi, _ = os.Stat(childDisk)
-							} else {
-								fi, _ = de.Info()
-							}
-						}
-
-						if opts.Types != nil {
-							if !matchFdType(childDisk, name, dType, fi, opts.Types) {
-								continue
-							}
-						}
-
-						if len(opts.Sizes) > 0 {
-							if fi == nil || fi.IsDir() {
-								continue
-							}
-							sz := fi.Size()
-							sizeOK := true
-							for _, sf := range opts.Sizes {
-								if !compareInt64(sz, sf.op, sf.bytes) {
-									sizeOK = false
-									break
-								}
-							}
-							if !sizeOK {
-								continue
-							}
-						}
-
-						if !opts.ChangedWithin.IsZero() {
-							if fi == nil || fi.ModTime().Before(opts.ChangedWithin) {
-								continue
-							}
-						}
-						if !opts.ChangedBefore.IsZero() {
-							if fi == nil || fi.ModTime().After(opts.ChangedBefore) {
-								continue
-							}
-						}
-
-						emitMatch(childDisplay, dType)
 					}
 				}
 				processFdDir()
@@ -1053,12 +1174,22 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 	execWg.Wait()
 
 	if len(opts.ExecBatchCmd) > 0 && len(execBatchPaths) > 0 {
-		argv := expandFdBatchPlaceholders(opts.ExecBatchCmd[1:], execBatchPaths)
-		c := exec.Command(opts.ExecBatchCmd[0], argv...)
-		c.Stdout = bw
-		c.Stderr = stderr
-		if err := c.Run(); err != nil {
-			hadError.Store(true)
+		chunk := opts.BatchSize
+		if chunk <= 0 {
+			chunk = len(execBatchPaths)
+		}
+		for start := 0; start < len(execBatchPaths); start += chunk {
+			end := min(start+chunk, len(execBatchPaths))
+			argv := expandFdBatchPlaceholders(opts.ExecBatchCmd[1:], execBatchPaths[start:end])
+			c := exec.Command(opts.ExecBatchCmd[0], argv...)
+			if opts.BaseDirectory != "" {
+				c.Dir = opts.BaseDirectory
+			}
+			c.Stdout = bw
+			c.Stderr = stderr
+			if err := c.Run(); err != nil {
+				hadError.Store(true)
+			}
 		}
 	}
 
@@ -1245,6 +1376,68 @@ func expandFdBatchPlaceholders(tmpl []string, paths []string) []string {
 		out = append(out, paths...)
 	}
 	return out
+}
+
+func parseFdOwner(spec string) (*fdOwnerFilter, error) {
+	if spec == "" {
+		return nil, fmt.Errorf("empty --owner specification")
+	}
+	f := &fdOwnerFilter{}
+	neg := false
+	if strings.HasPrefix(spec, "!") {
+		neg = true
+		spec = spec[1:]
+	}
+	userPart, groupPart, hasColon := strings.Cut(spec, ":")
+	if userPart != "" {
+		uid, err := resolveUserID(userPart)
+		if err != nil {
+			return nil, err
+		}
+		f.hasUID = true
+		f.uid = uid
+		f.negUID = neg
+	}
+	if hasColon && groupPart != "" {
+		gid, err := resolveGroupID(groupPart)
+		if err != nil {
+			return nil, err
+		}
+		f.hasGID = true
+		f.gid = gid
+		f.negGID = neg
+	}
+	if !f.hasUID && !f.hasGID {
+		return nil, fmt.Errorf("invalid --owner specification %q", spec)
+	}
+	return f, nil
+}
+
+func matchFdOwner(es extFileStat, f *fdOwnerFilter) bool {
+	if !es.HasSys {
+		return false
+	}
+	if f.hasUID {
+		eq := es.UID == f.uid
+		if f.negUID {
+			if eq {
+				return false
+			}
+		} else if !eq {
+			return false
+		}
+	}
+	if f.hasGID {
+		eq := es.GID == f.gid
+		if f.negGID {
+			if eq {
+				return false
+			}
+		} else if !eq {
+			return false
+		}
+	}
+	return true
 }
 
 const fdHelpText = `gg --fd - modern fd-compatible file finder respecting .gitignore

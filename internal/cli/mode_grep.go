@@ -56,6 +56,8 @@ type grepOptions struct {
 	Recursive      bool
 	FollowSymlinks bool
 	DirAction      string // "read", "recurse", "skip"
+	DeviceAction   string // "read", "skip"
+	InitialTab     bool
 	Includes       []string
 	Excludes       []string
 	ExcludeDirs    []string
@@ -437,6 +439,19 @@ func applyGrepLongFlag(o *grepOptions, name, eqVal string, hasEq bool, nextVal f
 		default:
 			return fmt.Errorf("invalid --directories value %q", v)
 		}
+	case "devices":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		switch v {
+		case "read", "skip":
+			o.DeviceAction = v
+		default:
+			return fmt.Errorf("invalid --devices value %q", v)
+		}
+	case "initial-tab":
+		o.InitialTab = true
 	case "include":
 		v, err := nextVal()
 		if err != nil {
@@ -607,6 +622,19 @@ func applyGrepShortFlag(o *grepOptions, ch byte, nextVal func() (string, error))
 		default:
 			return fmt.Errorf("invalid -d action %q", v)
 		}
+	case 'D':
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		switch v {
+		case "read", "skip":
+			o.DeviceAction = v
+		default:
+			return fmt.Errorf("invalid -D action %q", v)
+		}
+	case 'T':
+		o.InitialTab = true
 	case 'V':
 		o.ShowVer = true
 	case 'U', 'u':
@@ -728,6 +756,13 @@ func runGrep(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		threads = 1
 	}
 
+	fieldMatchSep := ":"
+	fieldContextSep := "-"
+	if opts.InitialTab {
+		fieldMatchSep = ":\t"
+		fieldContextSep = "-\t"
+	}
+
 	pCfg := printer.Config{
 		Mode:             mode,
 		WithFilename:     withFilename,
@@ -740,8 +775,8 @@ func runGrep(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		Color:            useColor,
 		Colors:           printer.DefaultColorSpec(),
 		ContextSeparator: "--",
-		FieldMatchSep:    ":",
-		FieldContextSep:  "-",
+		FieldMatchSep:    fieldMatchSep,
+		FieldContextSep:  fieldContextSep,
 	}
 
 	var outBuf *bufio.Writer
@@ -812,6 +847,9 @@ func runGrep(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 					fmt.Fprintf(stderr, "gg --grep: %s: Is a directory\n", p)
 				}
 				hadError.Store(true)
+				continue
+			}
+			if opts.DeviceAction == "skip" && !fi.Mode().IsRegular() {
 				continue
 			}
 			s.SearchFile(0, p, p)

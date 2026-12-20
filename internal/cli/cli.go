@@ -43,6 +43,7 @@ type Options struct {
 	PreGlobs        []string
 	Threads         int
 	Replace         *string
+	Encoding        string
 
 	// Filter options
 	Hidden               bool
@@ -482,9 +483,17 @@ func applyLongFlag(o *Options, name string, nextVal func() (string, error)) erro
 		}
 		o.Threads = n
 	case "pcre2", "no-pcre2", "auto-hybrid-regex", "no-auto-hybrid-regex",
-		"pcre2-unicode", "no-pcre2-unicode", "no-encoding":
-		// Accepted for drop-in compatibility; ggrep uses its SIMD + Lazy DFA + RE2 engine.
-	case "engine", "encoding", "dfa-size-limit", "regex-size-limit":
+		"pcre2-unicode", "no-pcre2-unicode":
+		// Accepted for drop-in compatibility; gg uses SIMD + Lazy DFA + RE2 + pure-Go PCRE VM.
+	case "no-encoding":
+		o.Encoding = "none"
+	case "encoding":
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		o.Encoding = v
+	case "engine", "dfa-size-limit", "regex-size-limit":
 		_, err := nextVal()
 		return err
 
@@ -894,8 +903,11 @@ func applyShortFlag(o *Options, ch byte, nextVal func() (string, error)) error {
 	case 'P':
 		// Accepted for drop-in compatibility
 	case 'E':
-		_, err := nextVal()
-		return err
+		v, err := nextVal()
+		if err != nil {
+			return err
+		}
+		o.Encoding = v
 	case '.':
 		o.Hidden = true
 	case 'L':

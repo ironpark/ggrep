@@ -1,9 +1,11 @@
 // Package backref implements a zero-dependency, thread-safe backtracking regex VM
-// supporting backreferences (\1..\9) alongside Go regexp/syntax Unicode features.
+// supporting backreferences (\1..\9, \k<name>, (?P=name)), lookahead ((?=...), (?!...)),
+// lookbehind ((?<=...), (?<!...)), and atomic groups ((?>...)) alongside Go regexp/syntax
+// Unicode features.
 //
-// Patterns without backreferences should never enter this package; internal/matcher
-// routes only patterns where HasBackref(pattern) is true here, while still using
-// WildcardAST() to attach SIMD Memmem prefilters and trigram index queries.
+// Patterns that do not use these extended features never enter this package;
+// internal/matcher routes only patterns where NeedsVM(pattern) is true here, while
+// still using WildcardAST() to attach SIMD Memmem/Teddy prefilters and trigram queries.
 package backref
 
 import (
@@ -19,43 +21,147 @@ import (
 
 const defaultMaxSteps = 1_000_000
 
-// HasBackref reports whether pat contains an unescaped backreference (\1..\9)
-// outside bracket character classes [...] and \Q...\E literal quotes.
-func HasBackref(pat string) bool {
-	_, _, found := rewriteBackrefs(pat)
-	return found
+type extKind uint8
+
+const (
+	extBackrefNum extKind = iota
+	extBackrefName
+	extPosLookahead
+	extNegLookahead
+	extPosLookbehind
+	extNegLookbehind
+	extAtomic
+)
+
+type extItem struct {
+	kind extKind
+	num  int    // extBackrefNum (1..9)
+	name string // extBackrefName
+	sub  string // inner pattern for lookaround / atomic
 }
 
-// rewriteBackrefs replaces unescaped \1..\9 outside [...] and \Q...\E with
-// contiguous Plane-16 PUA sentinel runes [base+1 .. base+9] that do not appear in pat.
-func rewriteBackrefs(pat string) (rewritten string, sentinelBase rune, found bool) {
-	// Quick scan: if there is no backslash followed by 1..9 anywhere, return early.
-	quick := false
-	for i := 0; i+1 < len(pat); i++ {
-		if pat[i] == '\\' && pat[i+1] >= '1' && pat[i+1] <= '9' {
-			quick = true
-			break
-		}
-	}
-	if !quick {
-		return pat, 0, false
-	}
+// HasBackref reports whether pat uses backreferences or extended PCRE features
+// (lookahead, lookbehind, atomic groups, named backrefs) requiring the VM.
+func HasBackref(pat string) bool {
+	return NeedsVM(pat)
+}
 
-	// Pick an unused 16-rune block in Plane 16 PUA (U+10F000..U+10FFF0).
-	base := rune(0x10F000)
-	for base <= 0x10FFE0 {
+// NeedsVM reports whether pat contains any construct unsupported by Go's RE2 engine
+// (\1..\9, \k<name>, (?P=name), (?=...), (?!...), (?<=...), (?<!...), (?>...)).
+func NeedsVM(pat string) bool {
+	// Fast reject when neither '\' nor "(?" appears.
+	if !strings.ContainsRune(pat, '\\') && !strings.Contains(pat, "(?") {
+		return false
+	}
+	_, _, items, err := rewriteExtended(pat)
+	return err != nil || len(items) > 0
+}
+
+// pickSentinelBase picks a contiguous block of `count` unused Unicode scalar values
+// in Plane 16 PUA (U+100000..U+10FFFD) that do not appear anywhere in pat.
+func pickSentinelBase(pat string, count int) rune {
+	stride := rune(max(count, 16))
+	for base := rune(0x10F000); base+stride <= 0x10FFFD; base += stride {
 		collision := false
-		for k := rune(1); k <= 9; k++ {
+		for k := range stride {
 			if strings.ContainsRune(pat, base+k) {
 				collision = true
 				break
 			}
 		}
 		if !collision {
-			break
+			return base
 		}
-		base += 16
 	}
+	for base := rune(0x100000); base+stride <= 0x10EFE0; base += stride {
+		collision := false
+		for k := range stride {
+			if strings.ContainsRune(pat, base+k) {
+				collision = true
+				break
+			}
+		}
+		if !collision {
+			return base
+		}
+	}
+	return 0x10F000
+}
+
+// findMatchingParen finds the index of the ')' matching the '(' at pat[openIdx],
+// respecting nested parentheses, [...] character classes, \x escapes, and \Q...\E.
+func findMatchingParen(pat string, openIdx int) int {
+	depth := 0
+	inClass := false
+	classStart := 0
+	inQuote := false
+	for i := openIdx; i < len(pat); i++ {
+		c := pat[i]
+		if inQuote {
+			if c == '\\' && i+1 < len(pat) && pat[i+1] == 'E' {
+				i++
+				inQuote = false
+			}
+			continue
+		}
+		if inClass {
+			if c == '\\' && i+1 < len(pat) {
+				i++
+				continue
+			}
+			if c == '[' && i+1 < len(pat) && (pat[i+1] == ':' || pat[i+1] == '.' || pat[i+1] == '=') {
+				delim := pat[i+1]
+				i += 2
+				for i < len(pat) {
+					if pat[i] == delim && i+1 < len(pat) && pat[i+1] == ']' {
+						i++
+						break
+					}
+					i++
+				}
+				continue
+			}
+			if c == ']' {
+				isFirst := i == classStart+1 || (i == classStart+2 && pat[classStart+1] == '^')
+				if !isFirst {
+					inClass = false
+				}
+			}
+			continue
+		}
+		if c == '[' {
+			inClass = true
+			classStart = i
+			continue
+		}
+		if c == '\\' && i+1 < len(pat) {
+			if pat[i+1] == 'Q' {
+				inQuote = true
+			}
+			i++
+			continue
+		}
+		if c == '(' {
+			depth++
+		} else if c == ')' {
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// rewriteExtended replaces extended constructs outside [...] and \Q...\E with
+// Plane-16 PUA sentinel runes [base .. base+len(items)-1].
+func rewriteExtended(pat string) (rewritten string, sentinelBase rune, items []extItem, err error) {
+	if !strings.ContainsRune(pat, '\\') && !strings.Contains(pat, "(?") {
+		return pat, 0, nil, nil
+	}
+
+	// Reserve up to 256 sentinels per pattern level.
+	base := pickSentinelBase(pat, 256)
 
 	var b strings.Builder
 	b.Grow(len(pat) + 16)
@@ -63,6 +169,16 @@ func rewriteBackrefs(pat string) (rewritten string, sentinelBase rune, found boo
 	inClass := false
 	classStart := 0
 	inQuote := false
+
+	emitItem := func(it extItem) error {
+		if len(items) >= 256 {
+			return fmt.Errorf("too many extended regex constructs (max 256 per level)")
+		}
+		idx := len(items)
+		items = append(items, it)
+		b.WriteRune(base + rune(idx))
+		return nil
+	}
 
 	for i := 0; i < len(pat); i++ {
 		c := pat[i]
@@ -124,11 +240,22 @@ func rewriteBackrefs(pat string) (rewritten string, sentinelBase rune, found boo
 				continue
 			}
 			if next >= '1' && next <= '9' {
-				found = true
-				k := rune(next - '0')
-				b.WriteRune(base + k)
+				if e := emitItem(extItem{kind: extBackrefNum, num: int(next - '0')}); e != nil {
+					return "", 0, nil, e
+				}
 				i++
 				continue
+			}
+			if next == 'k' && i+2 < len(pat) && pat[i+2] == '<' {
+				end := strings.IndexByte(pat[i+3:], '>')
+				if end > 0 {
+					name := pat[i+3 : i+3+end]
+					if e := emitItem(extItem{kind: extBackrefName, name: name}); e != nil {
+						return "", 0, nil, e
+					}
+					i = i + 3 + end
+					continue
+				}
 			}
 			b.WriteByte('\\')
 			b.WriteByte(next)
@@ -136,13 +263,60 @@ func rewriteBackrefs(pat string) (rewritten string, sentinelBase rune, found boo
 			continue
 		}
 
+		if c == '(' && i+1 < len(pat) && pat[i+1] == '?' {
+			rest := pat[i+2:]
+			var kind extKind
+			prefixLen := 0
+			switch {
+			case strings.HasPrefix(rest, "="):
+				kind = extPosLookahead
+				prefixLen = 3
+			case strings.HasPrefix(rest, "!"):
+				kind = extNegLookahead
+				prefixLen = 3
+			case strings.HasPrefix(rest, "<="):
+				kind = extPosLookbehind
+				prefixLen = 4
+			case strings.HasPrefix(rest, "<!"):
+				kind = extNegLookbehind
+				prefixLen = 4
+			case strings.HasPrefix(rest, ">"):
+				kind = extAtomic
+				prefixLen = 3
+			case strings.HasPrefix(rest, "P="):
+				closeIdx := strings.IndexByte(rest[2:], ')')
+				if closeIdx <= 0 {
+					return "", 0, nil, fmt.Errorf("invalid named backreference (?P=...)")
+				}
+				name := rest[2 : 2+closeIdx]
+				if e := emitItem(extItem{kind: extBackrefName, name: name}); e != nil {
+					return "", 0, nil, e
+				}
+				i = i + 4 + closeIdx
+				continue
+			}
+
+			if prefixLen > 0 {
+				closeIdx := findMatchingParen(pat, i)
+				if closeIdx < 0 {
+					return "", 0, nil, fmt.Errorf("missing closing ')' in lookaround/atomic group")
+				}
+				sub := pat[i+prefixLen : closeIdx]
+				if e := emitItem(extItem{kind: kind, sub: sub}); e != nil {
+					return "", 0, nil, e
+				}
+				i = closeIdx
+				continue
+			}
+		}
+
 		b.WriteByte(c)
 	}
 
-	if !found {
-		return pat, 0, false
+	if len(items) == 0 {
+		return pat, 0, nil, nil
 	}
-	return b.String(), base, true
+	return b.String(), base, items, nil
 }
 
 type opCode uint8
@@ -160,18 +334,23 @@ const (
 	opBackref
 	opLoopEnter
 	opLoopCheck
+	opLookahead
+	opLookbehind
+	opAtomic
 )
 
 type inst struct {
 	op    opCode
-	arg   int       // jump target, cap slot, backref group, loop slot, or EmptyOp
-	arg2  int       // secondary target for opSplit (first branch)
-	r     rune      // opRune
-	fold  bool      // opRune / opBackref case-folding
-	runes []rune    // opClass sorted [lo, hi] inclusive pairs
+	arg   int    // jump target, cap slot, backref group, loop slot, or EmptyOp
+	arg2  int    // secondary target for opSplit (first branch)
+	r     rune   // opRune
+	fold  bool   // opRune / opBackref case-folding; or neg flag for opLookahead / opLookbehind
+	runes []rune // opClass sorted [lo, hi] inclusive pairs
+	sub   []inst // sub-program for opLookahead / opLookbehind / opAtomic
 }
 
-// Regexp is a compiled regex with backreference support, safe for concurrent use.
+// Regexp is a compiled regex with backreference, lookaround, and atomic group support,
+// safe for concurrent use.
 type Regexp struct {
 	prog        []inst
 	numCaps     int // 2 * (maxCap + 1)
@@ -192,107 +371,112 @@ func CompileWithFlags(pattern string, flags syntax.Flags) (*Regexp, error) {
 	return CompileMultiWithFlags([]string{pattern}, flags)
 }
 
+type backrefRef struct {
+	prog    *[]inst
+	instIdx int
+	num     int    // 1-based within branch (0 if named)
+	name    string // non-empty for named backref
+	branch  int
+}
+
 // CompileMultiWithFlags compiles one or more independent patterns into a single
-// alternation Regexp where each pattern's backreferences (\1..\9) resolve against
-// that pattern's own capture groups (no cross-pattern group-number collisions).
+// alternation Regexp where each pattern's backreferences (\1..\9, \k<name>) resolve
+// against that pattern's own capture groups.
 func CompileMultiWithFlags(patterns []string, flags syntax.Flags) (*Regexp, error) {
 	if len(patterns) == 0 {
 		return nil, fmt.Errorf("no patterns provided")
 	}
 
-	type parsedBranch struct {
-		simplified   *syntax.Regexp
-		wildAST      *syntax.Regexp
-		sentinelBase rune
-		hasSentinels bool
-		capOffset    int
-		maxCap       int
+	sc := &sharedCompile{
+		names:      []string{""}, // group 0 = full match
+		baseFlags:  flags,
+		branchCaps: make([]int, len(patterns)),
+		branchBase: make([]int, len(patterns)),
 	}
 
-	branches := make([]parsedBranch, 0, len(patterns))
-	totalCaps := 0
-	names := []string{""} // group 0 = full match
+	wildSubs := make([]*syntax.Regexp, 0, len(patterns))
+	branchProgs := make([][]inst, len(patterns))
 
-	for _, pattern := range patterns {
-		rewritten, base, found := rewriteBackrefs(pattern)
-		synRE, err := syntax.Parse(rewritten, flags)
+	for bi, pattern := range patterns {
+		sc.curBranch = bi
+		sc.branchBase[bi] = len(sc.names) - 1
+
+		c := &compiler{shared: sc}
+		wild, err := c.compilePattern(pattern, flags)
 		if err != nil {
 			return nil, err
 		}
-		mc := synRE.MaxCap()
-		if found {
-			if err := validateSentinels(synRE, base, mc); err != nil {
-				return nil, err
+		sc.branchCaps[bi] = (len(sc.names) - 1) - sc.branchBase[bi]
+		branchProgs[bi] = c.prog
+		wildSubs = append(wildSubs, wild)
+	}
+
+	// Resolve and validate all backreferences now that all capture groups & names are assigned.
+	for _, ref := range sc.refs {
+		base := sc.branchBase[ref.branch]
+		count := sc.branchCaps[ref.branch]
+		if ref.name != "" {
+			resolved := -1
+			for idx := base + 1; idx <= base+count; idx++ {
+				if sc.names[idx] == ref.name {
+					resolved = idx
+					break
+				}
+			}
+			if resolved < 0 {
+				return nil, fmt.Errorf("invalid named backreference %q (no such capture group)", ref.name)
+			}
+			(*ref.prog)[ref.instIdx].arg = resolved
+		} else {
+			if ref.num < 1 || ref.num > count {
+				return nil, fmt.Errorf("invalid backreference \\%d (only %d capture groups)", ref.num, count)
+			}
+			(*ref.prog)[ref.instIdx].arg = base + ref.num
+		}
+	}
+
+	// Assemble top-level program wrapping all branches in capture group 0.
+	var top []inst
+	top = append(top, inst{op: opCap, arg: 0})
+	if len(branchProgs) == 1 {
+		top = appendShifted(top, branchProgs[0])
+	} else {
+		jmps := make([]int, 0, len(branchProgs)-1)
+		for i, bp := range branchProgs {
+			if i < len(branchProgs)-1 {
+				splitPC := len(top)
+				top = append(top, inst{op: opSplit})
+				top[splitPC].arg2 = len(top)
+				top = appendShifted(top, bp)
+				jmps = append(jmps, len(top))
+				top = append(top, inst{op: opJmp})
+				top[splitPC].arg = len(top)
+			} else {
+				top = appendShifted(top, bp)
 			}
 		}
-		branchNames := make([]string, mc+1)
-		collectCapNames(synRE, branchNames)
-		names = append(names, branchNames[1:]...)
-
-		wild := synRE
-		if found {
-			wild = replaceSentinelsWithWildcard(synRE, base)
+		endPC := len(top)
+		for _, j := range jmps {
+			top[j].arg = endPC
 		}
-		branches = append(branches, parsedBranch{
-			simplified:   synRE.Simplify(),
-			wildAST:      wild,
-			sentinelBase: base,
-			hasSentinels: found,
-			capOffset:    totalCaps,
-			maxCap:       mc,
-		})
-		totalCaps += mc
 	}
+	top = append(top, inst{op: opCap, arg: 1})
+	top = append(top, inst{op: opMatch})
 
 	var wildAST *syntax.Regexp
-	if len(branches) == 1 {
-		wildAST = branches[0].wildAST
+	if len(wildSubs) == 1 {
+		wildAST = wildSubs[0]
 	} else {
-		subs := make([]*syntax.Regexp, len(branches))
-		for i, b := range branches {
-			subs[i] = b.wildAST
-		}
-		wildAST = &syntax.Regexp{Op: syntax.OpAlternate, Sub: subs}
+		wildAST = &syntax.Regexp{Op: syntax.OpAlternate, Sub: wildSubs}
 	}
 
-	c := &compiler{}
-	c.emit(inst{op: opCap, arg: 0})
-	if len(branches) == 1 {
-		b := branches[0]
-		c.sentinelBase = b.sentinelBase
-		c.hasSentinels = b.hasSentinels
-		c.capOffset = b.capOffset
-		c.compileNode(b.simplified)
-	} else {
-		jmps := make([]int, 0, len(branches)-1)
-		for i, b := range branches {
-			c.sentinelBase = b.sentinelBase
-			c.hasSentinels = b.hasSentinels
-			c.capOffset = b.capOffset
-			if i < len(branches)-1 {
-				splitPC := c.emit(inst{op: opSplit})
-				c.prog[splitPC].arg2 = len(c.prog)
-				c.compileNode(b.simplified)
-				jmps = append(jmps, c.emit(inst{op: opJmp}))
-				c.prog[splitPC].arg = len(c.prog)
-			} else {
-				c.compileNode(b.simplified)
-			}
-		}
-		endPC := len(c.prog)
-		for _, j := range jmps {
-			c.prog[j].arg = endPC
-		}
-	}
-	c.emit(inst{op: opCap, arg: 1})
-	c.emit(inst{op: opMatch})
-
+	totalCaps := len(sc.names) - 1
 	re := &Regexp{
-		prog:        c.prog,
+		prog:        top,
 		numCaps:     2 * (totalCaps + 1),
 		maxCap:      totalCaps,
-		numLoops:    c.numLoops,
-		names:       names,
+		numLoops:    sc.numLoops,
+		names:       sc.names,
 		wildcardAST: wildAST,
 	}
 	re.pool.New = func() any {
@@ -307,8 +491,24 @@ func CompileMultiWithFlags(patterns []string, flags syntax.Flags) (*Regexp, erro
 	return re, nil
 }
 
-// WildcardAST returns a conservative regexp/syntax AST where every backreference
-// is replaced by .* (OpStar(OpAnyChar)), safe for SIMD literal prefilter and trigram extraction.
+// appendShifted appends sub instructions to dst, adjusting internal jump/split PCs by offset.
+func appendShifted(dst, sub []inst) []inst {
+	off := len(dst)
+	for _, ins := range sub {
+		switch ins.op {
+		case opJmp:
+			ins.arg += off
+		case opSplit:
+			ins.arg += off
+			ins.arg2 += off
+		}
+		dst = append(dst, ins)
+	}
+	return dst
+}
+
+// WildcardAST returns a conservative regexp/syntax AST where backreferences become .*
+// and lookarounds become empty matches, safe for SIMD prefiltering and trigram pruning.
 func (r *Regexp) WildcardAST() *syntax.Regexp {
 	return r.wildcardAST
 }
@@ -318,39 +518,59 @@ func (r *Regexp) NumSubexp() int {
 	return r.maxCap
 }
 
-func collectCapNames(re *syntax.Regexp, names []string) {
-	if re.Op == syntax.OpCapture && re.Cap > 0 && re.Cap < len(names) && re.Name != "" {
-		names[re.Cap] = re.Name
-	}
-	for _, sub := range re.Sub {
-		collectCapNames(sub, names)
-	}
+type sharedCompile struct {
+	names      []string
+	baseFlags  syntax.Flags
+	curBranch  int
+	branchBase []int
+	branchCaps []int
+	numLoops   int
+	refs       []backrefRef
 }
 
-func validateSentinels(re *syntax.Regexp, base rune, maxCap int) error {
-	if re.Op == syntax.OpLiteral {
-		for _, r := range re.Rune {
-			if r >= base+1 && r <= base+9 {
-				k := int(r - base)
-				if k > maxCap {
-					return fmt.Errorf("invalid backreference \\%d (only %d capture groups)", k, maxCap)
-				}
-			}
-		}
-	}
-	for _, sub := range re.Sub {
-		if err := validateSentinels(sub, base, maxCap); err != nil {
-			return err
-		}
-	}
-	return nil
+type compiler struct {
+	shared       *sharedCompile
+	prog         []inst
+	sentinelBase rune
+	items        []extItem
+	capMap       []int // maps local syntax.Regexp.Cap (1..MaxCap) -> global capture index
 }
 
-func replaceSentinelsWithWildcard(re *syntax.Regexp, base rune) *syntax.Regexp {
-	if re.Op == syntax.OpLiteral {
+func (c *compiler) emit(ins inst) int {
+	idx := len(c.prog)
+	c.prog = append(c.prog, ins)
+	return idx
+}
+
+func (c *compiler) compilePattern(pattern string, flags syntax.Flags) (*syntax.Regexp, error) {
+	rewritten, base, items, err := rewriteExtended(pattern)
+	if err != nil {
+		return nil, err
+	}
+	synRE, err := syntax.Parse(rewritten, flags)
+	if err != nil {
+		return nil, err
+	}
+
+	c.sentinelBase = base
+	c.items = items
+	c.capMap = make([]int, synRE.MaxCap()+1)
+
+	// Build conservative WildcardAST before compiling.
+	wild := c.buildWildcardAST(synRE)
+
+	simplified := synRE.Simplify()
+	if err := c.compileNode(simplified); err != nil {
+		return nil, err
+	}
+	return wild, nil
+}
+
+func (c *compiler) buildWildcardAST(re *syntax.Regexp) *syntax.Regexp {
+	if re.Op == syntax.OpLiteral && len(c.items) > 0 {
 		hasSent := false
 		for _, r := range re.Rune {
-			if r >= base+1 && r <= base+9 {
+			if r >= c.sentinelBase && r < c.sentinelBase+rune(len(c.items)) {
 				hasSent = true
 				break
 			}
@@ -359,7 +579,6 @@ func replaceSentinelsWithWildcard(re *syntax.Regexp, base rune) *syntax.Regexp {
 			cp := *re
 			return &cp
 		}
-		// Split literal into chunks separated by .* wildcards
 		var parts []*syntax.Regexp
 		var cur []rune
 		flush := func() {
@@ -373,12 +592,20 @@ func replaceSentinelsWithWildcard(re *syntax.Regexp, base rune) *syntax.Regexp {
 			}
 		}
 		for _, r := range re.Rune {
-			if r >= base+1 && r <= base+9 {
+			if r >= c.sentinelBase && r < c.sentinelBase+rune(len(c.items)) {
 				flush()
-				parts = append(parts, &syntax.Regexp{
-					Op:  syntax.OpStar,
-					Sub: []*syntax.Regexp{{Op: syntax.OpAnyChar}},
-				})
+				it := c.items[int(r-c.sentinelBase)]
+				switch it.kind {
+				case extPosLookahead, extNegLookahead, extPosLookbehind, extNegLookbehind:
+					// Zero-width assertion: does not consume bytes, safe to omit for literal extraction.
+					parts = append(parts, &syntax.Regexp{Op: syntax.OpEmptyMatch})
+				default:
+					// Backref or atomic group: conservative wildcard .*.
+					parts = append(parts, &syntax.Regexp{
+						Op:  syntax.OpStar,
+						Sub: []*syntax.Regexp{{Op: syntax.OpAnyChar}},
+					})
+				}
 			} else {
 				cur = append(cur, r)
 			}
@@ -394,39 +621,26 @@ func replaceSentinelsWithWildcard(re *syntax.Regexp, base rune) *syntax.Regexp {
 	if len(re.Sub) > 0 {
 		cp.Sub = make([]*syntax.Regexp, len(re.Sub))
 		for i, s := range re.Sub {
-			cp.Sub[i] = replaceSentinelsWithWildcard(s, base)
+			cp.Sub[i] = c.buildWildcardAST(s)
 		}
 	}
 	return &cp
 }
 
-type compiler struct {
-	prog         []inst
-	sentinelBase rune
-	hasSentinels bool
-	capOffset    int
-	numLoops     int
-}
-
-func (c *compiler) emit(ins inst) int {
-	idx := len(c.prog)
-	c.prog = append(c.prog, ins)
-	return idx
-}
-
-func (c *compiler) compileNode(re *syntax.Regexp) {
+func (c *compiler) compileNode(re *syntax.Regexp) error {
 	switch re.Op {
 	case syntax.OpNoMatch:
-		// Unmatchable empty class
 		c.emit(inst{op: opClass, runes: nil})
 	case syntax.OpEmptyMatch:
 		// Nothing to emit
 	case syntax.OpLiteral:
 		fold := re.Flags&syntax.FoldCase != 0
 		for _, r := range re.Rune {
-			if c.hasSentinels && r >= c.sentinelBase+1 && r <= c.sentinelBase+9 {
-				k := int(r-c.sentinelBase) + c.capOffset
-				c.emit(inst{op: opBackref, arg: k, fold: fold})
+			if len(c.items) > 0 && r >= c.sentinelBase && r < c.sentinelBase+rune(len(c.items)) {
+				it := c.items[int(r-c.sentinelBase)]
+				if err := c.compileExtItem(it, re.Flags); err != nil {
+					return err
+				}
 			} else {
 				c.emit(inst{op: opRune, r: r, fold: fold})
 			}
@@ -451,34 +665,50 @@ func (c *compiler) compileNode(re *syntax.Regexp) {
 	case syntax.OpNoWordBoundary:
 		c.emit(inst{op: opEmpty, arg: int(syntax.EmptyNoWordBoundary)})
 	case syntax.OpCapture:
-		capIdx := re.Cap + c.capOffset
+		capIdx := 0
+		if re.Cap > 0 && re.Cap < len(c.capMap) && c.capMap[re.Cap] != 0 {
+			capIdx = c.capMap[re.Cap]
+		} else {
+			capIdx = len(c.shared.names)
+			c.shared.names = append(c.shared.names, re.Name)
+			if re.Cap > 0 && re.Cap < len(c.capMap) {
+				c.capMap[re.Cap] = capIdx
+			}
+		}
 		c.emit(inst{op: opCap, arg: 2 * capIdx})
 		for _, s := range re.Sub {
-			c.compileNode(s)
+			if err := c.compileNode(s); err != nil {
+				return err
+			}
 		}
 		c.emit(inst{op: opCap, arg: 2*capIdx + 1})
 	case syntax.OpConcat:
 		for _, s := range re.Sub {
-			c.compileNode(s)
+			if err := c.compileNode(s); err != nil {
+				return err
+			}
 		}
 	case syntax.OpAlternate:
 		if len(re.Sub) == 0 {
-			return
+			return nil
 		}
 		if len(re.Sub) == 1 {
-			c.compileNode(re.Sub[0])
-			return
+			return c.compileNode(re.Sub[0])
 		}
 		jmps := make([]int, 0, len(re.Sub)-1)
 		for i, s := range re.Sub {
 			if i < len(re.Sub)-1 {
 				splitPC := c.emit(inst{op: opSplit})
 				c.prog[splitPC].arg2 = len(c.prog)
-				c.compileNode(s)
+				if err := c.compileNode(s); err != nil {
+					return err
+				}
 				jmps = append(jmps, c.emit(inst{op: opJmp}))
 				c.prog[splitPC].arg = len(c.prog)
 			} else {
-				c.compileNode(s)
+				if err := c.compileNode(s); err != nil {
+					return err
+				}
 			}
 		}
 		endPC := len(c.prog)
@@ -488,7 +718,9 @@ func (c *compiler) compileNode(re *syntax.Regexp) {
 	case syntax.OpQuest:
 		splitPC := c.emit(inst{op: opSplit})
 		bodyPC := len(c.prog)
-		c.compileNode(re.Sub[0])
+		if err := c.compileNode(re.Sub[0]); err != nil {
+			return err
+		}
 		endPC := len(c.prog)
 		if re.Flags&syntax.NonGreedy != 0 {
 			c.prog[splitPC].arg2 = endPC
@@ -498,12 +730,14 @@ func (c *compiler) compileNode(re *syntax.Regexp) {
 			c.prog[splitPC].arg = endPC
 		}
 	case syntax.OpStar:
-		loopID := c.numLoops
-		c.numLoops++
+		loopID := c.shared.numLoops
+		c.shared.numLoops++
 		splitPC := c.emit(inst{op: opSplit})
 		bodyPC := len(c.prog)
 		c.emit(inst{op: opLoopEnter, arg: loopID})
-		c.compileNode(re.Sub[0])
+		if err := c.compileNode(re.Sub[0]); err != nil {
+			return err
+		}
 		c.emit(inst{op: opLoopCheck, arg: loopID})
 		c.emit(inst{op: opJmp, arg: splitPC})
 		endPC := len(c.prog)
@@ -515,11 +749,13 @@ func (c *compiler) compileNode(re *syntax.Regexp) {
 			c.prog[splitPC].arg = endPC
 		}
 	case syntax.OpPlus:
-		loopID := c.numLoops
-		c.numLoops++
+		loopID := c.shared.numLoops
+		c.shared.numLoops++
 		bodyPC := len(c.prog)
 		c.emit(inst{op: opLoopEnter, arg: loopID})
-		c.compileNode(re.Sub[0])
+		if err := c.compileNode(re.Sub[0]); err != nil {
+			return err
+		}
 		splitPC := c.emit(inst{op: opSplit})
 		checkPC := len(c.prog)
 		c.emit(inst{op: opLoopCheck, arg: loopID})
@@ -533,6 +769,54 @@ func (c *compiler) compileNode(re *syntax.Regexp) {
 			c.prog[splitPC].arg = endPC
 		}
 	}
+	return nil
+}
+
+func (c *compiler) compileExtItem(it extItem, nodeFlags syntax.Flags) error {
+	fold := nodeFlags&syntax.FoldCase != 0
+	switch it.kind {
+	case extBackrefNum:
+		idx := c.emit(inst{op: opBackref, fold: fold})
+		c.shared.refs = append(c.shared.refs, backrefRef{
+			prog:    &c.prog,
+			instIdx: idx,
+			num:     it.num,
+			branch:  c.shared.curBranch,
+		})
+	case extBackrefName:
+		idx := c.emit(inst{op: opBackref, fold: fold})
+		c.shared.refs = append(c.shared.refs, backrefRef{
+			prog:    &c.prog,
+			instIdx: idx,
+			name:    it.name,
+			branch:  c.shared.curBranch,
+		})
+	case extPosLookahead, extNegLookahead, extPosLookbehind, extNegLookbehind, extAtomic:
+		subFlags := c.shared.baseFlags
+		if fold {
+			subFlags |= syntax.FoldCase
+		} else {
+			subFlags &^= syntax.FoldCase
+		}
+		subC := &compiler{shared: c.shared}
+		if _, err := subC.compilePattern(it.sub, subFlags); err != nil {
+			return err
+		}
+		subC.emit(inst{op: opMatch})
+		switch it.kind {
+		case extPosLookahead:
+			c.emit(inst{op: opLookahead, fold: false, sub: subC.prog})
+		case extNegLookahead:
+			c.emit(inst{op: opLookahead, fold: true, sub: subC.prog})
+		case extPosLookbehind:
+			c.emit(inst{op: opLookbehind, fold: false, sub: subC.prog})
+		case extNegLookbehind:
+			c.emit(inst{op: opLookbehind, fold: true, sub: subC.prog})
+		case extAtomic:
+			c.emit(inst{op: opAtomic, sub: subC.prog})
+		}
+	}
+	return nil
 }
 
 type vmFrame struct {
@@ -555,6 +839,19 @@ type vmState struct {
 	lpUndo  []undoEntry
 }
 
+func (st *vmState) unwind(capUndoN, loopUndoN int) {
+	for len(st.capUndo) > capUndoN {
+		u := st.capUndo[len(st.capUndo)-1]
+		st.capUndo = st.capUndo[:len(st.capUndo)-1]
+		st.caps[u.slot] = u.prev
+	}
+	for len(st.lpUndo) > loopUndoN {
+		u := st.lpUndo[len(st.lpUndo)-1]
+		st.lpUndo = st.lpUndo[:len(st.lpUndo)-1]
+		st.loopPos[u.slot] = u.prev
+	}
+}
+
 func (r *Regexp) runAt(b []byte, startPos int, st *vmState) bool {
 	for i := range st.caps {
 		st.caps[i] = -1
@@ -566,41 +863,47 @@ func (r *Regexp) runAt(b []byte, startPos int, st *vmState) bool {
 	st.capUndo = st.capUndo[:0]
 	st.lpUndo = st.lpUndo[:0]
 
-	prog := r.prog
+	steps := 0
+	ok, _ := runProg(b, startPos, r.prog, -1, st, &steps)
+	return ok
+}
+
+// runProg executes prog on b starting at startPos.
+// If requireEnd >= 0, opMatch succeeds only when pos == requireEnd (used for lookbehind).
+func runProg(b []byte, startPos int, prog []inst, requireEnd int, st *vmState, steps *int) (bool, int) {
+	baseFrames := len(st.frames)
 	pc := 0
 	pos := startPos
-	steps := 0
 
 	backtrack := func() bool {
-		if len(st.frames) == 0 {
+		if len(st.frames) <= baseFrames {
 			return false
 		}
 		f := st.frames[len(st.frames)-1]
 		st.frames = st.frames[:len(st.frames)-1]
-		for len(st.capUndo) > f.capUndoN {
-			u := st.capUndo[len(st.capUndo)-1]
-			st.capUndo = st.capUndo[:len(st.capUndo)-1]
-			st.caps[u.slot] = u.prev
-		}
-		for len(st.lpUndo) > f.loopUndoN {
-			u := st.lpUndo[len(st.lpUndo)-1]
-			st.lpUndo = st.lpUndo[:len(st.lpUndo)-1]
-			st.loopPos[u.slot] = u.prev
-		}
+		st.unwind(f.capUndoN, f.loopUndoN)
 		pc = f.pc
 		pos = f.pos
 		return true
 	}
 
 	for {
-		steps++
-		if steps > defaultMaxSteps {
-			return false
+		*steps++
+		if *steps > defaultMaxSteps {
+			st.frames = st.frames[:baseFrames]
+			return false, 0
 		}
 		ins := &prog[pc]
 		switch ins.op {
 		case opMatch:
-			return true
+			if requireEnd >= 0 && pos != requireEnd {
+				if !backtrack() {
+					return false, 0
+				}
+				continue
+			}
+			st.frames = st.frames[:baseFrames]
+			return true, pos
 		case opJmp:
 			pc = ins.arg
 		case opSplit:
@@ -624,7 +927,7 @@ func (r *Regexp) runAt(b []byte, startPos int, st *vmState) bool {
 		case opLoopCheck:
 			if pos == st.loopPos[ins.arg] {
 				if !backtrack() {
-					return false
+					return false, 0
 				}
 				continue
 			}
@@ -632,7 +935,7 @@ func (r *Regexp) runAt(b []byte, startPos int, st *vmState) bool {
 		case opRune:
 			if pos >= len(b) {
 				if !backtrack() {
-					return false
+					return false, 0
 				}
 				continue
 			}
@@ -643,7 +946,7 @@ func (r *Regexp) runAt(b []byte, startPos int, st *vmState) bool {
 			}
 			if !ok {
 				if !backtrack() {
-					return false
+					return false, 0
 				}
 				continue
 			}
@@ -652,14 +955,14 @@ func (r *Regexp) runAt(b []byte, startPos int, st *vmState) bool {
 		case opClass:
 			if pos >= len(b) {
 				if !backtrack() {
-					return false
+					return false, 0
 				}
 				continue
 			}
 			rn, width := utf8.DecodeRune(b[pos:])
 			if !inRuneClass(rn, ins.runes) {
 				if !backtrack() {
-					return false
+					return false, 0
 				}
 				continue
 			}
@@ -668,14 +971,14 @@ func (r *Regexp) runAt(b []byte, startPos int, st *vmState) bool {
 		case opAnyNotNL:
 			if pos >= len(b) {
 				if !backtrack() {
-					return false
+					return false, 0
 				}
 				continue
 			}
 			rn, width := utf8.DecodeRune(b[pos:])
 			if rn == '\n' {
 				if !backtrack() {
-					return false
+					return false, 0
 				}
 				continue
 			}
@@ -684,7 +987,7 @@ func (r *Regexp) runAt(b []byte, startPos int, st *vmState) bool {
 		case opAny:
 			if pos >= len(b) {
 				if !backtrack() {
-					return false
+					return false, 0
 				}
 				continue
 			}
@@ -694,7 +997,7 @@ func (r *Regexp) runAt(b []byte, startPos int, st *vmState) bool {
 		case opEmpty:
 			if !matchEmptyOp(b, pos, syntax.EmptyOp(ins.arg)) {
 				if !backtrack() {
-					return false
+					return false, 0
 				}
 				continue
 			}
@@ -704,7 +1007,7 @@ func (r *Regexp) runAt(b []byte, startPos int, st *vmState) bool {
 			s, e := st.caps[2*k], st.caps[2*k+1]
 			if s < 0 || e < 0 || e < s {
 				if !backtrack() {
-					return false
+					return false, 0
 				}
 				continue
 			}
@@ -712,7 +1015,7 @@ func (r *Regexp) runAt(b []byte, startPos int, st *vmState) bool {
 			if !ins.fold {
 				if !bytes.HasPrefix(b[pos:], captured) {
 					if !backtrack() {
-						return false
+						return false, 0
 					}
 					continue
 				}
@@ -721,12 +1024,83 @@ func (r *Regexp) runAt(b []byte, startPos int, st *vmState) bool {
 				matchedLen, ok := matchFoldPrefix(b[pos:], captured)
 				if !ok {
 					if !backtrack() {
-						return false
+						return false, 0
 					}
 					continue
 				}
 				pos += matchedLen
 			}
+			pc++
+		case opLookahead:
+			savedCap := len(st.capUndo)
+			savedLp := len(st.lpUndo)
+			matched, _ := runProg(b, pos, ins.sub, -1, st, steps)
+			if ins.fold { // negative lookahead (?!...)
+				st.unwind(savedCap, savedLp)
+				if matched {
+					if !backtrack() {
+						return false, 0
+					}
+					continue
+				}
+			} else { // positive lookahead (?=...)
+				if !matched {
+					st.unwind(savedCap, savedLp)
+					if !backtrack() {
+						return false, 0
+					}
+					continue
+				}
+			}
+			pc++
+		case opLookbehind:
+			savedCap := len(st.capUndo)
+			savedLp := len(st.lpUndo)
+			matched := false
+			for scan := pos; ; {
+				subCap := len(st.capUndo)
+				subLp := len(st.lpUndo)
+				if ok, _ := runProg(b, scan, ins.sub, pos, st, steps); ok {
+					matched = true
+					break
+				}
+				st.unwind(subCap, subLp)
+				if scan == 0 || *steps > defaultMaxSteps {
+					break
+				}
+				_, w := utf8.DecodeLastRune(b[:scan])
+				scan -= w
+			}
+			if ins.fold { // negative lookbehind (?<!...)
+				st.unwind(savedCap, savedLp)
+				if matched {
+					if !backtrack() {
+						return false, 0
+					}
+					continue
+				}
+			} else { // positive lookbehind (?<=...)
+				if !matched {
+					st.unwind(savedCap, savedLp)
+					if !backtrack() {
+						return false, 0
+					}
+					continue
+				}
+			}
+			pc++
+		case opAtomic:
+			savedCap := len(st.capUndo)
+			savedLp := len(st.lpUndo)
+			matched, endPos := runProg(b, pos, ins.sub, -1, st, steps)
+			if !matched {
+				st.unwind(savedCap, savedLp)
+				if !backtrack() {
+					return false, 0
+				}
+				continue
+			}
+			pos = endPos
 			pc++
 		}
 	}
@@ -771,7 +1145,6 @@ func matchFoldPrefix(haystack, needle []byte) (int, bool) {
 }
 
 func inRuneClass(r rune, pairs []rune) bool {
-	// Binary search over sorted [lo, hi] inclusive pairs.
 	lo, hi := 0, len(pairs)/2
 	for lo < hi {
 		mid := lo + (hi-lo)/2

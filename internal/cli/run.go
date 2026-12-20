@@ -267,6 +267,14 @@ func runRipgrep(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		binMode = searcher.BinaryAuto
 	}
 
+	if opts.Encoding != "" {
+		if _, ok := searcher.ParseEncoding(opts.Encoding); !ok {
+			fmt.Fprintf(stderr, "gg: unsupported encoding %q (supported: auto, none, utf-8, utf-16, utf-16le, utf-16be, latin1, windows-1252)\n", opts.Encoding)
+			return 2
+		}
+	}
+	enc, _ := searcher.ParseEncoding(opts.Encoding)
+
 	s := searcher.New(searcher.Config{
 		Matcher: m,
 		Printer: pCfg,
@@ -276,6 +284,7 @@ func runRipgrep(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		IntraFileThreads: opts.Threads,
 		UseMmap:          useMmap,
 		Binary:           binMode,
+		Encoding:         enc,
 		InvertMatch:      opts.InvertMatch,
 		Passthru:         opts.Passthru,
 		BeforeContext:    opts.BeforeContext,

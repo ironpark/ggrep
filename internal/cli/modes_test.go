@@ -914,3 +914,161 @@ func TestHomunFindVsSystemFindParity(t *testing.T) {
 		t.Classify("or_expr", useOr)
 	}, homun.WithChecks(80), homun.WithPropID("find_vs_system_find_parity"))
 }
+
+func TestExtendedFindFdGrepAndEncodingParity(t *testing.T) {
+	dir := makeModeFixture(t)
+
+	// 1. find -printf, -ls, -perm, -inum, -samefile, -daystart, -execdir
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--find", dir, "-name", "alpha.go", "-printf", "%f:%y:%d\\n"}, nil, &out, &errBuf)
+		if code != 0 || out.String() != "alpha.go:f:1\n" {
+			t.Fatalf("find -printf: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+
+		out.Reset()
+		errBuf.Reset()
+		code = cli.Run([]string{"--find", dir, "-name", "alpha.go", "-ls"}, nil, &out, &errBuf)
+		if code != 0 || !strings.Contains(out.String(), "alpha.go") {
+			t.Fatalf("find -ls: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+
+		out.Reset()
+		errBuf.Reset()
+		alpha := filepath.Join(dir, "alpha.go")
+		code = cli.Run([]string{"--find", dir, "-samefile", alpha}, nil, &out, &errBuf)
+		if code != 0 || strings.TrimSpace(out.String()) != alpha {
+			t.Fatalf("find -samefile: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+
+		if runtime.GOOS != "windows" {
+			execFile := filepath.Join(dir, "exec_test.sh")
+			if err := os.WriteFile(execFile, []byte("#!/bin/sh\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			out.Reset()
+			errBuf.Reset()
+			code = cli.Run([]string{"--find", dir, "-type", "f", "-perm", "-u+x"}, nil, &out, &errBuf)
+			if code != 0 || strings.TrimSpace(out.String()) != execFile {
+				t.Fatalf("find -perm -u+x: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+			}
+
+			out.Reset()
+			errBuf.Reset()
+			code = cli.Run([]string{"--find", dir, "-name", "leaf.md", "-execdir", "echo", "INDIR:{}", ";"}, nil, &out, &errBuf)
+			if code != 0 || strings.TrimSpace(out.String()) != "INDIR:./leaf.md" {
+				t.Fatalf("find -execdir: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+			}
+		}
+	}
+
+	// 2. fd --base-directory, --format, --prune, --ignore-file, -l, --strip-cwd-prefix=never, --batch-size
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--fd", "--base-directory", dir, "-e", "md"}, nil, &out, &errBuf)
+		if code != 0 || strings.TrimSpace(out.String()) != filepath.Join("sub", "deep", "leaf.md") {
+			t.Fatalf("fd --base-directory: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+
+		out.Reset()
+		errBuf.Reset()
+		code = cli.Run([]string{"--fd", "--base-directory", dir, "--strip-cwd-prefix=never", "-e", "md"}, nil, &out, &errBuf)
+		wantRel := "." + string(filepath.Separator) + filepath.Join("sub", "deep", "leaf.md")
+		if code != 0 || strings.TrimSpace(out.String()) != wantRel {
+			t.Fatalf("fd --strip-cwd-prefix=never: code=%d out=%q want=%q", code, out.String(), wantRel)
+		}
+
+		out.Reset()
+		errBuf.Reset()
+		code = cli.Run([]string{"--fd", "--base-directory", dir, "--format", "{/.}=>{/}", "-e", "md"}, nil, &out, &errBuf)
+		if code != 0 || strings.TrimSpace(out.String()) != "leaf=>leaf.md" {
+			t.Fatalf("fd --format: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+
+		out.Reset()
+		errBuf.Reset()
+		code = cli.Run([]string{"--fd", "--base-directory", dir, "--prune", "sub"}, nil, &out, &errBuf)
+		if code != 0 || strings.TrimSpace(out.String()) != "sub" {
+			t.Fatalf("fd --prune: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+
+		customIg := filepath.Join(t.TempDir(), "custom.ignore")
+		if err := os.WriteFile(customIg, []byte("*.md\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		errBuf.Reset()
+		code = cli.Run([]string{"--fd", "--base-directory", dir, "--ignore-file", customIg, "-e", "md"}, nil, &out, &errBuf)
+		if code != 0 || out.Len() != 0 {
+			t.Fatalf("fd --ignore-file: expected empty, got code=%d out=%q", code, out.String())
+		}
+
+		out.Reset()
+		errBuf.Reset()
+		code = cli.Run([]string{"--fd", "--base-directory", dir, "-l", "alpha.go"}, nil, &out, &errBuf)
+		if code != 0 || !strings.Contains(out.String(), "alpha.go") {
+			t.Fatalf("fd -l: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+
+	// 3. grep -T (--initial-tab) and -P (lookahead + lookbehind)
+	{
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--grep", "-nT", "AlphaHandler", filepath.Join(dir, "alpha.go")}, nil, &out, &errBuf)
+		if code != 0 || out.String() != "3:\tfunc AlphaHandler() {}\n" {
+			t.Fatalf("grep -nT: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+
+		out.Reset()
+		errBuf.Reset()
+		code = cli.Run([]string{"--grep", "-Po", `(?<=func )[A-Za-z]+(?=Handler)`}, strings.NewReader("func AlphaHandler() {}\nfunc BetaOther() {}\n"), &out, &errBuf)
+		if code != 0 || out.String() != "Alpha\n" {
+			t.Fatalf("grep -Po lookaround: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+
+	// 4. gg encoding support: UTF-16LE BOM auto-detection, explicit -E utf-16le, -E latin1, -E windows-1252
+	{
+		encDir := t.TempDir()
+		// UTF-16LE with BOM: "hello utf16\n"
+		utf16BOM := []byte{0xFF, 0xFE}
+		for _, ch := range "hello utf16\n" {
+			utf16BOM = append(utf16BOM, byte(ch), 0x00)
+		}
+		u16Path := filepath.Join(encDir, "bom.txt")
+		if err := os.WriteFile(u16Path, utf16BOM, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Auto-detect UTF-16LE BOM without passing -E!
+		var out, errBuf bytes.Buffer
+		code := cli.Run([]string{"--no-config", "utf16", u16Path}, nil, &out, &errBuf)
+		if code != 0 || out.String() != "hello utf16\n" {
+			t.Fatalf("gg auto UTF-16LE BOM: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+
+		// Latin-1 "caf\xe9\n" -> UTF-8 "café\n"
+		latPath := filepath.Join(encDir, "latin1.txt")
+		if err := os.WriteFile(latPath, []byte("caf\xe9\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		errBuf.Reset()
+		code = cli.Run([]string{"--no-config", "-E", "latin1", "café", latPath}, nil, &out, &errBuf)
+		if code != 0 || out.String() != "café\n" {
+			t.Fatalf("gg -E latin1: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+
+		// Windows-1252 "\x80100\n" -> UTF-8 "€100\n"
+		winPath := filepath.Join(encDir, "cp1252.txt")
+		if err := os.WriteFile(winPath, []byte("\x80100\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		errBuf.Reset()
+		code = cli.Run([]string{"--no-config", "-E", "windows-1252", "€100", winPath}, nil, &out, &errBuf)
+		if code != 0 || out.String() != "€100\n" {
+			t.Fatalf("gg -E windows-1252: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	}
+}

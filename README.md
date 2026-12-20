@@ -264,8 +264,8 @@ gg --fd -e md "" . -x echo "{/.}" "{/}"
 
 `gg` parses all `rg 16.0.0` short (42/42) and long (108/108) flags, including `--pre`/`--pre-glob`, `--hyperlink-format`/`--hostname-bin`, `--line-buffered`, `--generate` (`man` & shell completions), and `--no-*` negations, and is verified by automated byte-for-byte parity tests against `rg 16.0.0`. Known engine differences:
 
-- `-P` / `--pcre2` / `--auto-hybrid-regex`: accepted for CLI compatibility; `gg` uses its linear-time SIMD + Lazy DFA + Go RE2 engine by default, and automatically supports backreferences (`\1`–`\9`) via a built-in pure-Go backtracking VM with SIMD prefiltering (PCRE2 lookarounds are not supported; `--pcre2-version` reports PCRE2 unavailable).
-- `-E` / `--encoding`: accepted for CLI compatibility; files are searched as UTF-8 / raw bytes.
+- `-P` / `--pcre2` / `--auto-hybrid-regex`: accepted for CLI compatibility; `gg` uses its linear-time SIMD + Lazy DFA + Go RE2 engine by default, and automatically runs backreferences (`\1`–`\9`, `\k<name>`, `(?P=name)`), lookahead (`(?=...)`, `(?!...)`), lookbehind (`(?<=...)`, `(?<!...)`), and atomic groups (`(?>...)`) via a built-in zero-dependency pure-Go VM with SIMD prefiltering (`--pcre2-version` reports PCRE2 C library unavailable).
+- `-E` / `--encoding`: supports `auto` (UTF-8 + automatic UTF-16LE/BE BOM detection), `none`, `utf-8`, `utf-16`, `utf-16le`, `utf-16be`, `latin1` (`iso-8859-1`), and `windows-1252` (`cp1252`).
 
 ## Testing & Reproducing Benchmarks
 

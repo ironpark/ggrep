@@ -381,6 +381,72 @@ func TestBackrefMultiPatternGroupOffsets(t *testing.T) {
 	}
 }
 
+func TestLookaroundAtomicAndNamedBackref(t *testing.T) {
+	cases := []struct {
+		pat      string
+		input    string
+		wantHit  bool
+		wantText string
+	}{
+		// Positive & negative lookahead
+		{`foo(?=bar)`, "foobar", true, "foo"},
+		{`foo(?=bar)`, "foobaz", false, ""},
+		{`foo(?!bar)`, "foobaz", true, "foo"},
+		{`foo(?!bar)`, "foobar", false, ""},
+		// Positive & negative lookbehind (fixed & variable length!)
+		{`(?<=foo)bar`, "foobar", true, "bar"},
+		{`(?<=foo)bar`, "bazbar", false, ""},
+		{`(?<=foo|hello)bar`, "hellobar", true, "bar"},
+		{`(?<!foo)bar`, "bazbar", true, "bar"},
+		{`(?<!foo)bar`, "foobar", false, ""},
+		// Multi-lookahead password validation
+		{`^(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9]).{6,}$`, "Abc123", true, "Abc123"},
+		{`^(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9]).{6,}$`, "abcdef", false, ""},
+		// Capture inside positive lookahead referenced by \2
+		{`(a)(?=(b))\2`, "ab", true, "ab"},
+		{`(a)(?=(b))\2`, "ac", false, ""},
+		// Atomic group prevents backtracking into a+
+		{`(?>a+)a`, "aaa", false, ""},
+		{`(?>a+)b`, "aaab", true, "aaab"},
+		// Named backreferences \k<name> and (?P=name)
+		{`(?P<tag>[a-z]+)=\k<tag>`, "key=key", true, "key=key"},
+		{`(?P<tag>[a-z]+)=\k<tag>`, "key=val", false, ""},
+		{`(?P<w>[a-z]+)-(?P=w)`, "go-go", true, "go-go"},
+		// Repeated capture group (Simplify duplicates OpCapture)
+		{`(a|b){2}\1`, "abb", true, "abb"},
+		{`(a|b){2}\1`, "aba", false, ""},
+	}
+	for _, tc := range cases {
+		re, err := backref.Compile(tc.pat)
+		if err != nil {
+			t.Fatalf("Compile(%q) error: %v", tc.pat, err)
+		}
+		loc := re.FindIndex([]byte(tc.input))
+		if tc.wantHit {
+			if loc == nil {
+				t.Fatalf("FindIndex(%q, %q) = nil, want %q", tc.pat, tc.input, tc.wantText)
+			}
+			if got := tc.input[loc[0]:loc[1]]; got != tc.wantText {
+				t.Fatalf("FindIndex(%q, %q) = %q, want %q", tc.pat, tc.input, got, tc.wantText)
+			}
+		} else if loc != nil {
+			t.Fatalf("FindIndex(%q, %q) = %q, want nil", tc.pat, tc.input, tc.input[loc[0]:loc[1]])
+		}
+	}
+
+	// Verify SIMD Memmem prefilter attaches to lookaround pattern with required literal
+	m, err := matcher.Compile(matcher.Config{Patterns: []string{`needle(?=123)`}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(m.StrategyName(), "simd-memmem+backref") {
+		t.Fatalf("expected simd-memmem+backref for lookahead with literal, got %q", m.StrategyName())
+	}
+	if !m.HasAnyMatch([]byte("xx needle123 yy\n")) || m.HasAnyMatch([]byte("xx needle999 yy\n")) {
+		t.Fatal("lookahead matcher prefilter mismatch")
+	}
+}
+
 // Reference oracle PBT: verify backref.Regexp + SIMD-prefiltered matcher against an
 // independent pure-Go oracle for repeated words, paired tags, and nested captures.
 func TestHomunBackrefOracleAndSIMDPrefilterParity(t *testing.T) {

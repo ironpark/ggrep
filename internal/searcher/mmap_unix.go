@@ -104,8 +104,10 @@ func (s *Searcher) searchFileEntryPlatform(w *workerState, ent *walker.FileEntry
 
 	// Fast zero-alloc reject path for non-matching files (99.9%+ of files in code search):
 	// avoids displayPath allocation, time.Now(), and output buffer setup!
+	needsDecode := (s.cfg.Encoding != EncodingAuto && s.cfg.Encoding != EncodingNone && s.cfg.Encoding != EncodingUTF8) ||
+		(s.cfg.Encoding == EncodingAuto && len(data) >= 2 && ((data[0] == 0xFF && data[1] == 0xFE) || (data[0] == 0xFE && data[1] == 0xFF)))
 	mode := s.cfg.Printer.Mode
-	if !s.cfg.InvertMatch && !s.cfg.Passthru && !s.cfg.Printer.IncludeZero && mode != printer.ModeFilesWithoutMatch {
+	if !needsDecode && !s.cfg.InvertMatch && !s.cfg.Passthru && !s.cfg.Printer.IncludeZero && mode != printer.ModeFilesWithoutMatch {
 		if s.cfg.Binary != BinaryText {
 			sniffLen := min(len(data), binarySniff)
 			if simdsearch.ContainsZeroByte(data[:sniffLen]) && s.cfg.Binary == BinarySkip {

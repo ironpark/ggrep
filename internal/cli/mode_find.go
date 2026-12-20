@@ -35,6 +35,7 @@ type findGlobalOpts struct {
 	MinDepth    int  // 0 = include roots
 	DepthFirst  bool // -depth / -delete
 	XDev        bool // -xdev / -mount
+	DayStart    bool // -daystart
 	RegexType   string
 	HasAction   bool
 	ShowHelp    bool
@@ -42,6 +43,7 @@ type findGlobalOpts struct {
 }
 
 type findEntry struct {
+	root    string
 	path    string
 	name    string
 	depth   int
@@ -159,10 +161,11 @@ func (x *findFuncExpr) eval(e *findEntry, st *findEvalState) bool {
 }
 
 type findParser struct {
-	args       []string
-	pos        int
-	opts       *findGlobalOpts
-	batchExecs []*findBatchExec
+	args           []string
+	pos            int
+	opts           *findGlobalOpts
+	batchExecs     []*findBatchExec
+	execDirBatches []*findExecDirBatch
 }
 
 func (p *findParser) peek() (string, bool) {
@@ -336,6 +339,9 @@ func (p *findParser) parsePrimary() (findExpr, error) {
 		}
 		p.opts.RegexType = v
 		return trueExpr, nil
+	case "-daystart":
+		p.opts.DayStart = true
+		return trueExpr, nil
 
 	// Name & path predicates
 	case "-name", "-iname":
@@ -424,7 +430,7 @@ func (p *findParser) parsePrimary() (findExpr, error) {
 		}}, nil
 
 	// Time predicates
-	case "-mtime", "-mmin":
+	case "-mtime", "-mmin", "-atime", "-amin", "-ctime", "-cmin":
 		v, err := p.nextArg(tok)
 		if err != nil {
 			return nil, err
@@ -434,40 +440,164 @@ func (p *findParser) parsePrimary() (findExpr, error) {
 			return nil, fmt.Errorf("invalid %s argument %q", tok, v)
 		}
 		unit := 24 * time.Hour
-		if tok == "-mmin" {
+		if strings.HasSuffix(tok, "min") {
 			unit = time.Minute
 		}
+		kind := tok[1] // 'm', 'a', 'c'
 		return &findFuncExpr{fn: func(e *findEntry, st *findEvalState) bool {
 			fi, err := e.ensureInfo(st.follow)
 			if err != nil || fi == nil {
 				return false
 			}
-			age := st.now.Sub(fi.ModTime())
-			var val int64
-			if age >= 0 {
-				val = int64(age / unit)
-			} else {
-				// Floor toward -infinity so future timestamps (< 0) never truncate to 0 and match -mtime 0.
-				val = -int64((-age + unit - 1) / unit)
+			var tm time.Time
+			switch kind {
+			case 'a':
+				tm = extractExtStat(fi).Atime
+			case 'c':
+				tm = extractExtStat(fi).Ctime
+			default:
+				tm = fi.ModTime()
 			}
+			val := floorDivDuration(st.now.Sub(tm), unit)
 			return compareInt64(val, cmpOp, n)
 		}}, nil
-	case "-newer":
+	case "-newer", "-anewer", "-cnewer":
 		ref, err := p.nextArg(tok)
 		if err != nil {
 			return nil, err
 		}
 		refInfo, err := os.Stat(ref)
 		if err != nil {
-			return nil, fmt.Errorf("-newer %s: %w", ref, err)
+			return nil, fmt.Errorf("%s %s: %w", tok, ref, err)
 		}
 		refMod := refInfo.ModTime()
+		kind := tok[1] // 'n' (mtime), 'a' (atime), 'c' (ctime)
 		return &findFuncExpr{fn: func(e *findEntry, st *findEvalState) bool {
 			fi, err := e.ensureInfo(st.follow)
 			if err != nil || fi == nil {
 				return false
 			}
-			return fi.ModTime().After(refMod)
+			switch kind {
+			case 'a':
+				return extractExtStat(fi).Atime.After(refMod)
+			case 'c':
+				return extractExtStat(fi).Ctime.After(refMod)
+			default:
+				return fi.ModTime().After(refMod)
+			}
+		}}, nil
+
+	// Permission, ownership, inode, link predicates
+	case "-perm":
+		v, err := p.nextArg(tok)
+		if err != nil {
+			return nil, err
+		}
+		pm, target, err := parseFindPerm(v)
+		if err != nil {
+			return nil, err
+		}
+		return &findFuncExpr{fn: func(e *findEntry, st *findEvalState) bool {
+			fi, err := e.ensureInfo(st.follow)
+			if err != nil || fi == nil {
+				return false
+			}
+			return matchFindPerm(fi.Mode(), pm, target)
+		}}, nil
+	case "-user":
+		v, err := p.nextArg(tok)
+		if err != nil {
+			return nil, err
+		}
+		uid, err := resolveUserID(v)
+		if err != nil {
+			return nil, err
+		}
+		return &findFuncExpr{fn: func(e *findEntry, st *findEvalState) bool {
+			fi, err := e.ensureInfo(st.follow)
+			if err != nil || fi == nil {
+				return false
+			}
+			es := extractExtStat(fi)
+			return es.HasSys && es.UID == uid
+		}}, nil
+	case "-group":
+		v, err := p.nextArg(tok)
+		if err != nil {
+			return nil, err
+		}
+		gid, err := resolveGroupID(v)
+		if err != nil {
+			return nil, err
+		}
+		return &findFuncExpr{fn: func(e *findEntry, st *findEvalState) bool {
+			fi, err := e.ensureInfo(st.follow)
+			if err != nil || fi == nil {
+				return false
+			}
+			es := extractExtStat(fi)
+			return es.HasSys && es.GID == gid
+		}}, nil
+	case "-uid", "-gid":
+		v, err := p.nextArg(tok)
+		if err != nil {
+			return nil, err
+		}
+		cmpOp, n, err := parseSignedInt(v)
+		if err != nil {
+			return nil, fmt.Errorf("invalid %s argument %q", tok, v)
+		}
+		isUID := tok == "-uid"
+		return &findFuncExpr{fn: func(e *findEntry, st *findEvalState) bool {
+			fi, err := e.ensureInfo(st.follow)
+			if err != nil || fi == nil {
+				return false
+			}
+			es := extractExtStat(fi)
+			if !es.HasSys {
+				return false
+			}
+			if isUID {
+				return compareInt64(int64(es.UID), cmpOp, n)
+			}
+			return compareInt64(int64(es.GID), cmpOp, n)
+		}}, nil
+	case "-inum", "-links":
+		v, err := p.nextArg(tok)
+		if err != nil {
+			return nil, err
+		}
+		cmpOp, n, err := parseSignedInt(v)
+		if err != nil {
+			return nil, fmt.Errorf("invalid %s argument %q", tok, v)
+		}
+		isInum := tok == "-inum"
+		return &findFuncExpr{fn: func(e *findEntry, st *findEvalState) bool {
+			fi, err := e.ensureInfo(st.follow)
+			if err != nil || fi == nil {
+				return false
+			}
+			es := extractExtStat(fi)
+			if isInum {
+				return es.HasSys && compareInt64(int64(es.Ino), cmpOp, n)
+			}
+			return compareInt64(int64(es.Nlink), cmpOp, n)
+		}}, nil
+	case "-samefile":
+		ref, err := p.nextArg(tok)
+		if err != nil {
+			return nil, err
+		}
+		refInfo, err := os.Stat(ref)
+		if err != nil {
+			return nil, fmt.Errorf("-samefile %s: %w", ref, err)
+		}
+		return &findFuncExpr{fn: func(e *findEntry, st *findEvalState) bool {
+			fi, err := e.ensureInfo(st.follow)
+			if err != nil || fi == nil {
+				return false
+			}
+			return os.SameFile(fi, refInfo)
 		}}, nil
 
 	// Empty & permission predicates
@@ -537,6 +667,32 @@ func (p *findParser) parsePrimary() (findExpr, error) {
 			st.outMu.Unlock()
 			return true
 		}}, nil
+	case "-printf":
+		p.opts.HasAction = true
+		fmtStr, err := p.nextArg(tok)
+		if err != nil {
+			return nil, err
+		}
+		return &findFuncExpr{fn: func(e *findEntry, st *findEvalState) bool {
+			out := formatFindPrintf(fmtStr, e, st)
+			st.outMu.Lock()
+			_, _ = st.stdout.WriteString(out)
+			st.outMu.Unlock()
+			return true
+		}}, nil
+	case "-ls":
+		p.opts.HasAction = true
+		return &findFuncExpr{fn: func(e *findEntry, st *findEvalState) bool {
+			fi, err := e.ensureInfo(st.follow)
+			if err != nil || fi == nil {
+				return false
+			}
+			line := formatFindLsLine(e, fi)
+			st.outMu.Lock()
+			_, _ = st.stdout.WriteString(line)
+			st.outMu.Unlock()
+			return true
+		}}, nil
 	case "-prune":
 		return &findFuncExpr{fn: func(e *findEntry, st *findEvalState) bool {
 			if e.isDir {
@@ -564,8 +720,9 @@ func (p *findParser) parsePrimary() (findExpr, error) {
 			st.quit = true
 			return true
 		}}, nil
-	case "-exec":
+	case "-exec", "-execdir":
 		p.opts.HasAction = true
+		isDirExec := tok == "-execdir"
 		var cmdArgs []string
 		batch := false
 		foundEnd := false
@@ -587,11 +744,19 @@ func (p *findParser) parsePrimary() (findExpr, error) {
 			cmdArgs = append(cmdArgs, t)
 		}
 		if !foundEnd || len(cmdArgs) == 0 {
-			return nil, fmt.Errorf("missing argument or terminator (';' or '+') to -exec")
+			return nil, fmt.Errorf("missing argument or terminator (';' or '+') to %s", tok)
 		}
 		cmdName := cmdArgs[0]
 		tmpl := cmdArgs[1:]
 		if batch {
+			if isDirExec {
+				eb := &findExecDirBatch{cmd: cmdName, args: tmpl}
+				p.execDirBatches = append(p.execDirBatches, eb)
+				return &findFuncExpr{fn: func(e *findEntry, _ *findEvalState) bool {
+					eb.add(e.path)
+					return true
+				}}, nil
+			}
 			be := &findBatchExec{cmd: cmdName, args: tmpl}
 			p.batchExecs = append(p.batchExecs, be)
 			return &findFuncExpr{fn: func(e *findEntry, _ *findEvalState) bool {
@@ -603,11 +768,18 @@ func (p *findParser) parsePrimary() (findExpr, error) {
 			st.outMu.Lock()
 			_ = st.stdout.Flush()
 			st.outMu.Unlock()
+			targetArg := e.path
+			if isDirExec {
+				targetArg = "." + string(filepath.Separator) + filepath.Base(e.path)
+			}
 			argv := make([]string, len(tmpl))
 			for i, a := range tmpl {
-				argv[i] = strings.ReplaceAll(a, "{}", e.path)
+				argv[i] = strings.ReplaceAll(a, "{}", targetArg)
 			}
 			c := exec.Command(cmdName, argv...)
+			if isDirExec {
+				c.Dir = filepath.Dir(e.path)
+			}
 			c.Stdout = st.stdout
 			c.Stderr = st.stderr
 			err := c.Run()
@@ -666,6 +838,7 @@ parsePaths:
 
 	var expr findExpr
 	var batchExecs []*findBatchExec
+	var execDirBatches []*findExecDirBatch
 	if i < len(argv) {
 		p := &findParser{args: argv[i:], opts: &opts}
 		var err error
@@ -679,6 +852,7 @@ parsePaths:
 			return 1
 		}
 		batchExecs = p.batchExecs
+		execDirBatches = p.execDirBatches
 	}
 
 	printAction := &findFuncExpr{fn: func(e *findEntry, st *findEvalState) bool {
@@ -697,8 +871,13 @@ parsePaths:
 
 	bw := bufio.NewWriterSize(stdout, 64*1024)
 	var outMu sync.Mutex
+	refNow := time.Now()
+	if opts.DayStart {
+		y, mo, d := refNow.Date()
+		refNow = time.Date(y, mo, d, 0, 0, 0, 0, refNow.Location()).Add(24 * time.Hour)
+	}
 	st := &findEvalState{
-		now:       time.Now(),
+		now:       refNow,
 		follow:    opts.SymlinkMode == findSymlinkAll,
 		stdout:    bw,
 		outMu:     &outMu,
@@ -730,13 +909,18 @@ parsePaths:
 				visited[real] = struct{}{}
 			}
 		}
-		walkFindNode(root, filepath.Base(root), 0, fi, &opts, expr, st, rootDev, hasRootDev, visited)
+		walkFindNode(root, root, filepath.Base(root), 0, fi, &opts, expr, st, rootDev, hasRootDev, visited)
 	}
 
 	_ = bw.Flush()
 
 	for _, be := range batchExecs {
 		if !be.flush(stdout, stderr) {
+			st.hadError = true
+		}
+	}
+	for _, eb := range execDirBatches {
+		if !eb.flush(stdout, stderr) {
 			st.hadError = true
 		}
 	}
@@ -748,7 +932,7 @@ parsePaths:
 }
 
 func walkFindNode(
-	curPath, name string,
+	root, curPath, name string,
 	depth int,
 	fi os.FileInfo,
 	opts *findGlobalOpts,
@@ -762,6 +946,7 @@ func walkFindNode(
 		return
 	}
 	ent := findEntry{
+		root:   root,
 		path:   curPath,
 		name:   name,
 		depth:  depth,
@@ -829,13 +1014,13 @@ func walkFindNode(
 							continue
 						}
 						visited[real] = struct{}{}
-						walkFindNode(childPath, cname, depth+1, cfi, opts, expr, st, rootDev, hasRootDev, visited)
+						walkFindNode(root, childPath, cname, depth+1, cfi, opts, expr, st, rootDev, hasRootDev, visited)
 						delete(visited, real)
 						continue
 					}
 				}
 
-				walkFindNode(childPath, cname, depth+1, cfi, opts, expr, st, rootDev, hasRootDev, visited)
+				walkFindNode(root, childPath, cname, depth+1, cfi, opts, expr, st, rootDev, hasRootDev, visited)
 			}
 		}
 	}
