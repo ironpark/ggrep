@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 386" width="960" height="386" role="img" aria-label="ggrep Benchmark Summary">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 628" width="960" height="628" role="img" aria-label="ggrep Benchmark Overview">
 <defs>
   <linearGradient id="sBlue" x1="0" y1="0" x2="1" y2="0">
     <stop offset="0%" stop-color="#1d4ed8"/>
@@ -8,10 +8,20 @@
     <stop offset="0%" stop-color="#047857"/>
     <stop offset="100%" stop-color="#10b981"/>
   </linearGradient>
+  <linearGradient id="sHeader" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0%" stop-color="#f8fafc"/>
+    <stop offset="100%" stop-color="#f1f5f9"/>
+  </linearGradient>
 </defs>
 <style>
-  .title { font: 700 16px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #0f172a; }
-  .sub { font: 400 11.5px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #475569; }
+  .title { font: 700 17px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #0f172a; }
+  .sub { font: 400 11px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #475569; }
+  .hw-pill { font: 600 10px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #334155; }
+  .kpi-lbl { font: 600 10px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #475569; }
+  .kpi-num-b { font: 800 22px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1d4ed8; }
+  .kpi-num-g { font: 800 22px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #047857; }
+  .kpi-unit { font: 600 10px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #64748b; }
+  .kpi-sub { font: 400 9.5px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #64748b; }
   .sec { font: 700 13px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #0f172a; }
   .sec-hint { font: 400 10.5px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #64748b; }
   .leg { font: 600 10.5px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #334155; }
@@ -24,114 +34,240 @@
   .pill-b { font: 700 10px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1d4ed8; }
   .pill-g { font: 700 10px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #047857; }
   .axis { font: 500 9.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #94a3b8; }
+  .mc-title { font: 700 11.5px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #0f172a; }
+  .mc-sub { font: 400 9.5px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #64748b; }
+  .mc-lbl { font: 600 10px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #0f172a; }
+  .mc-v-base { font: 500 9px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #64748b; }
+  .mc-v-gg { font: 700 9px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #1d4ed8; }
+  .mc-v-ca { font: 700 9px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #047857; }
+  .mc-sep { font: 400 9px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #94a3b8; }
+  .mc-pill { font: 700 9.5px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #047857; }
   .note { font: 400 10px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #64748b; }
 </style>
-<rect x="0.5" y="0.5" width="959" height="385" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
-<text x="22" y="30" class="title">ggrep Benchmarks — Highlights</text>
-<text x="22" y="48" class="sub">Apple M5 Ultra (darwin/arm64) · Go 1.27.4 GOEXPERIMENT=simd · 100% identical match counts</text>
-<line x1="20" y1="60" x2="940" y2="60" stroke="#e2e8f0" stroke-width="1"/>
-<line x1="480" y1="68" x2="480" y2="352" stroke="#e2e8f0" stroke-width="1"/>
-<text x="22" y="82" class="sec">CLI vs ripgrep 16.0.0</text>
-<text x="462" y="82" text-anchor="end" class="sec-hint">Relative wall time (lower is better)</text>
-<rect x="22" y="93" width="10" height="9" rx="2" fill="#94a3b8"/>
-<text x="36" y="101" class="leg">rg 16.0.0 (100%)</text>
-<rect x="150" y="93" width="10" height="9" rx="2" fill="url(#sBlue)"/>
-<text x="164" y="101" class="leg">ggrep</text>
-<rect x="218" y="93" width="10" height="9" rx="2" fill="url(#sGreen)"/>
-<text x="232" y="101" class="leg">ggrep --cache</text>
-<rect x="16" y="116" width="452" height="52" rx="6" fill="#f8fafc"/>
-<text x="22" y="131" class="lbl">OpenSubtitles EN · literal</text>
-<text x="404" y="131" text-anchor="end" class="pat">1.5 GB · Sherlock Holmes</text>
-<rect x="22" y="138" width="330" height="10" rx="2.5" fill="#cbd5e1"/>
-<text x="358" y="146.5" class="v-muted">0.131s</text>
-<rect x="22" y="151" width="93.2" height="10" rx="2.5" fill="url(#sBlue)"/>
-<text x="121.2" y="159.5" class="v-hero">0.037s</text>
-<rect x="414" y="138" width="48" height="20" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.9"/>
-<text x="438" y="151.5" text-anchor="middle" class="pill-b">3.5×</text>
-<text x="22" y="187" class="lbl">OpenSubtitles EN · no-literal</text>
-<text x="404" y="187" text-anchor="end" class="pat">1.5 GB · (?-u)\w{5}\s+...</text>
-<rect x="22" y="194" width="330" height="10" rx="2.5" fill="#cbd5e1"/>
-<text x="358" y="202.5" class="v-muted">1.962s</text>
-<rect x="22" y="207" width="10.3" height="10" rx="2.5" fill="url(#sBlue)"/>
-<text x="38.3" y="215.5" class="v-hero">0.061s</text>
-<rect x="414" y="194" width="48" height="20" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.9"/>
-<text x="438" y="207.5" text-anchor="middle" class="pill-b">32.2×</text>
-<rect x="16" y="228" width="452" height="52" rx="6" fill="#f8fafc"/>
-<text x="22" y="243" class="lbl">OpenSubtitles RU · -ni 5 alt</text>
-<text x="404" y="243" text-anchor="end" class="pat">1.6 GB · Cyrillic case-i</text>
-<rect x="22" y="250" width="330" height="10" rx="2.5" fill="#cbd5e1"/>
-<text x="358" y="258.5" class="v-muted">0.985s</text>
-<rect x="22" y="263" width="15.7" height="10" rx="2.5" fill="url(#sBlue)"/>
-<text x="43.7" y="271.5" class="v-hero">0.047s</text>
-<rect x="414" y="250" width="48" height="20" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.9"/>
-<text x="438" y="263.5" text-anchor="middle" class="pill-b">21.0×</text>
-<text x="22" y="299" class="lbl">Linux Kernel · -n PM_RESUME</text>
-<text x="404" y="299" text-anchor="end" class="pat">79,353 files · strict index</text>
-<rect x="22" y="306" width="330" height="10" rx="2.5" fill="#cbd5e1"/>
-<text x="358" y="314.5" class="v-muted">0.789s</text>
-<rect x="22" y="319" width="50.2" height="10" rx="2.5" fill="url(#sGreen)"/>
-<text x="78.2" y="327.5" class="v-green">0.120s</text>
-<rect x="414" y="306" width="48" height="20" rx="10" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="0.9"/>
-<text x="438" y="319.5" text-anchor="middle" class="pill-g">6.6×</text>
-<text x="498" y="82" class="sec">ggrep/regexp vs Go Libraries</text>
-<text x="938" y="82" text-anchor="end" class="sec-hint">MB/s, log₁₀ scale (higher is better)</text>
-<rect x="498" y="93" width="10" height="9" rx="2" fill="url(#sBlue)"/>
-<text x="512" y="101" class="leg">ggrep/regexp</text>
-<rect x="606" y="93" width="10" height="9" rx="2" fill="#f59e0b"/>
-<text x="620" y="101" class="leg">best other (coregex / go-re2)</text>
-<rect x="798" y="93" width="10" height="9" rx="2" fill="#64748b"/>
-<text x="812" y="101" class="leg">stdlib</text>
-<line x1="498.0" y1="116" x2="498.0" y2="336" stroke="#e2e8f0" stroke-width="0.9"/>
-<text x="498.0" y="349" text-anchor="middle" class="axis">10</text>
-<line x1="579.0" y1="116" x2="579.0" y2="336" stroke="#e2e8f0" stroke-width="0.9" stroke-dasharray="2.5,2.5"/>
-<text x="579.0" y="349" text-anchor="middle" class="axis">100</text>
-<line x1="660.0" y1="116" x2="660.0" y2="336" stroke="#e2e8f0" stroke-width="0.9" stroke-dasharray="2.5,2.5"/>
-<text x="660.0" y="349" text-anchor="middle" class="axis">1k</text>
-<line x1="741.0" y1="116" x2="741.0" y2="336" stroke="#e2e8f0" stroke-width="0.9" stroke-dasharray="2.5,2.5"/>
-<text x="741.0" y="349" text-anchor="middle" class="axis">10k</text>
-<line x1="822.0" y1="116" x2="822.0" y2="336" stroke="#e2e8f0" stroke-width="0.9" stroke-dasharray="2.5,2.5"/>
-<text x="822.0" y="349" text-anchor="middle" class="axis">100k</text>
-<rect x="492" y="116" width="452" height="52" rx="6" fill="#f8fafc"/>
-<text x="498" y="130" class="lbl">Case-insensitive</text>
-<text x="880" y="130" text-anchor="end" class="pat">(?i)Sherlock Holmes</text>
-<rect x="498" y="135" width="286.7" height="8" rx="2" fill="url(#sBlue)"/>
-<text x="789.7" y="142" class="v-hero">34,591</text>
-<rect x="498" y="145" width="152.8" height="8" rx="2" fill="#f59e0b"/>
-<text x="655.8" y="152" class="v-other">770 (coregex)</text>
-<rect x="498" y="155" width="67.9" height="8" rx="2" fill="#64748b"/>
-<text x="570.9" y="162" class="v-muted">69</text>
-<rect x="890" y="138" width="48" height="20" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.9"/>
-<text x="914" y="151.5" text-anchor="middle" class="pill-b">45×</text>
-<text x="498" y="186" class="lbl">Alternation</text>
-<text x="880" y="186" text-anchor="end" class="pat">PANIC|FATAL|ERROR|CRASH</text>
-<rect x="498" y="191" width="256.3" height="8" rx="2" fill="url(#sBlue)"/>
-<text x="759.3" y="198" class="v-hero">14,577</text>
-<rect x="498" y="201" width="152.3" height="8" rx="2" fill="#f59e0b"/>
-<text x="655.3" y="208" class="v-other">759 (coregex)</text>
-<rect x="498" y="211" width="44.1" height="8" rx="2" fill="#64748b"/>
-<text x="547.1" y="218" class="v-muted">35</text>
-<rect x="890" y="194" width="48" height="20" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.9"/>
-<text x="914" y="207.5" text-anchor="middle" class="pill-b">19×</text>
-<rect x="492" y="228" width="452" height="52" rx="6" fill="#f8fafc"/>
-<text x="498" y="242" class="lbl">FindAll (1,100 hits)</text>
-<text x="880" y="242" text-anchor="end" class="pat">[0-9]+\.[0-9]+ms</text>
-<rect x="498" y="247" width="208.4" height="8" rx="2" fill="url(#sBlue)"/>
-<text x="711.4" y="254" class="v-hero">3,745</text>
-<rect x="498" y="257" width="180.9" height="8" rx="2" fill="#f59e0b"/>
-<text x="683.9" y="264" class="v-other">1,709 (coregex)</text>
-<rect x="498" y="267" width="71.3" height="8" rx="2" fill="#64748b"/>
-<text x="574.3" y="274" class="v-muted">76</text>
-<rect x="890" y="250" width="48" height="20" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.9"/>
-<text x="914" y="263.5" text-anchor="middle" class="pill-b">2.2×</text>
-<text x="498" y="298" class="lbl">Literal-free (\s+)</text>
-<text x="880" y="298" text-anchor="end" class="pat">\w{5}\s+\w{5}\s+\w{5}\s+\w{5}</text>
-<rect x="498" y="303" width="164.4" height="8" rx="2" fill="url(#sBlue)"/>
-<text x="667.4" y="310" class="v-hero">1,071</text>
-<rect x="498" y="313" width="137.1" height="8" rx="2" fill="#f59e0b"/>
-<text x="640.1" y="320" class="v-other">493 (go-re2)</text>
-<rect x="498" y="323" width="47.0" height="8" rx="2" fill="#64748b"/>
-<text x="550.0" y="330" class="v-muted">38</text>
-<rect x="890" y="306" width="48" height="20" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.9"/>
-<text x="914" y="319.5" text-anchor="middle" class="pill-b">2.2×</text>
-<text x="22" y="374" class="note">Right-side pills show speedup vs ripgrep 16.0.0 (left) and vs best competing Go regex library (right). Full 32-corpus &amp; 10-workload tables in docs/benchmarks.md.</text>
+<rect x="0.5" y="0.5" width="959" height="627" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<path d="M 12.5 0.5 H 947.5 A 12 12 0 0 1 959.5 12.5 V 60 H 0.5 V 12.5 A 12 12 0 0 1 12.5 0.5 Z" fill="url(#sHeader)"/>
+<line x1="0.5" y1="60" x2="959.5" y2="60" stroke="#e2e8f0" stroke-width="1"/>
+<text x="22" y="29" class="title">ggrep Benchmarks — Overview</text>
+<text x="22" y="47" class="sub">100% identical match counts across all 5 targets · Go 1.27.4 GOEXPERIMENT=simd</text>
+<rect x="650" y="17" width="288" height="26" rx="13" fill="#ffffff" stroke="#cbd5e1" stroke-width="0.9"/>
+<text x="794" y="33.5" text-anchor="middle" class="hw-pill">Apple M5 Ultra (darwin/arm64 NEON)</text>
+<rect x="22" y="70" width="175" height="70" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="32" y="71" width="155" height="3" rx="1.5" fill="url(#sBlue)"/>
+<text x="33" y="90" class="kpi-lbl">vs ripgrep 16.0.0</text>
+<text x="33" y="116" class="kpi-num-b">32.2×</text>
+<text x="186" y="114" text-anchor="end" class="kpi-unit">up to</text>
+<text x="33" y="131" class="kpi-sub">3.5–32× 1-file · 6.6× --cache</text>
+<rect x="207" y="70" width="175" height="70" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="217" y="71" width="155" height="3" rx="1.5" fill="url(#sBlue)"/>
+<text x="218" y="90" class="kpi-lbl">ggrep / regexp</text>
+<text x="218" y="116" class="kpi-num-b">45×</text>
+<text x="371" y="114" text-anchor="end" class="kpi-unit">up to</text>
+<text x="218" y="131" class="kpi-sub">vs best Go lib · 121 GB/s SIMD</text>
+<rect x="392" y="70" width="175" height="70" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="402" y="71" width="155" height="3" rx="1.5" fill="url(#sGreen)"/>
+<text x="403" y="90" class="kpi-lbl">vs /usr/bin/grep</text>
+<text x="403" y="116" class="kpi-num-g">195×</text>
+<text x="556" y="114" text-anchor="end" class="kpi-unit">cached</text>
+<text x="403" y="131" class="kpi-sub">10–29× raw · 72–195× --cache</text>
+<rect x="577" y="70" width="175" height="70" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="587" y="71" width="155" height="3" rx="1.5" fill="url(#sGreen)"/>
+<text x="588" y="90" class="kpi-lbl">vs /usr/bin/find</text>
+<text x="588" y="116" class="kpi-num-g">23.0×</text>
+<text x="741" y="114" text-anchor="end" class="kpi-unit">cached</text>
+<text x="588" y="131" class="kpi-sub">2.5–3.4× raw · 3.3–23× --cache</text>
+<rect x="762" y="70" width="175" height="70" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="772" y="71" width="155" height="3" rx="1.5" fill="url(#sGreen)"/>
+<text x="773" y="90" class="kpi-lbl">vs fd 10.5.2</text>
+<text x="773" y="116" class="kpi-num-g">5.7×</text>
+<text x="926" y="114" text-anchor="end" class="kpi-unit">cached</text>
+<text x="773" y="131" class="kpi-sub">1.1–1.8× raw · 1.8–5.7× --cache</text>
+<line x1="20" y1="152" x2="940" y2="152" stroke="#e2e8f0" stroke-width="1"/>
+<line x1="480" y1="160" x2="480" y2="416" stroke="#e2e8f0" stroke-width="1"/>
+<text x="22" y="174" class="sec">CLI vs ripgrep 16.0.0</text>
+<text x="462" y="174" text-anchor="end" class="sec-hint">Relative wall time (lower is better)</text>
+<rect x="22" y="184" width="10" height="9" rx="2" fill="#94a3b8"/>
+<text x="36" y="192" class="leg">rg 16.0.0 (100%)</text>
+<rect x="150" y="184" width="10" height="9" rx="2" fill="url(#sBlue)"/>
+<text x="164" y="192" class="leg">gg</text>
+<rect x="200" y="184" width="10" height="9" rx="2" fill="url(#sGreen)"/>
+<text x="214" y="192" class="leg">gg --cache</text>
+<rect x="16" y="204" width="452" height="48" rx="6" fill="#f8fafc"/>
+<text x="22" y="218" class="lbl">OpenSubtitles EN · literal</text>
+<text x="404" y="218" text-anchor="end" class="pat">1.5 GB · Sherlock Holmes</text>
+<rect x="22" y="224" width="330" height="9.5" rx="2.5" fill="#cbd5e1"/>
+<text x="358" y="232" class="v-muted">0.131s</text>
+<rect x="22" y="236.5" width="93.2" height="9.5" rx="2.5" fill="url(#sBlue)"/>
+<text x="121.2" y="244.5" class="v-hero">0.037s</text>
+<rect x="414" y="225" width="48" height="20" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.9"/>
+<text x="438" y="238.5" text-anchor="middle" class="pill-b">3.5×</text>
+<text x="22" y="270" class="lbl">OpenSubtitles EN · no-literal</text>
+<text x="404" y="270" text-anchor="end" class="pat">1.5 GB · (?-u)\w{5}\s+...</text>
+<rect x="22" y="276" width="330" height="9.5" rx="2.5" fill="#cbd5e1"/>
+<text x="358" y="284" class="v-muted">1.962s</text>
+<rect x="22" y="288.5" width="10.3" height="9.5" rx="2.5" fill="url(#sBlue)"/>
+<text x="38.3" y="296.5" class="v-hero">0.061s</text>
+<rect x="414" y="277" width="48" height="20" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.9"/>
+<text x="438" y="290.5" text-anchor="middle" class="pill-b">32.2×</text>
+<rect x="16" y="308" width="452" height="48" rx="6" fill="#f8fafc"/>
+<text x="22" y="322" class="lbl">OpenSubtitles RU · -ni 5 alt</text>
+<text x="404" y="322" text-anchor="end" class="pat">1.6 GB · Cyrillic case-i</text>
+<rect x="22" y="328" width="330" height="9.5" rx="2.5" fill="#cbd5e1"/>
+<text x="358" y="336" class="v-muted">0.985s</text>
+<rect x="22" y="340.5" width="15.7" height="9.5" rx="2.5" fill="url(#sBlue)"/>
+<text x="43.7" y="348.5" class="v-hero">0.047s</text>
+<rect x="414" y="329" width="48" height="20" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.9"/>
+<text x="438" y="342.5" text-anchor="middle" class="pill-b">21.0×</text>
+<text x="22" y="374" class="lbl">Linux Kernel · -n PM_RESUME</text>
+<text x="404" y="374" text-anchor="end" class="pat">79,353 files · strict index</text>
+<rect x="22" y="380" width="330" height="9.5" rx="2.5" fill="#cbd5e1"/>
+<text x="358" y="388" class="v-muted">0.789s</text>
+<rect x="22" y="392.5" width="50.2" height="9.5" rx="2.5" fill="url(#sGreen)"/>
+<text x="78.2" y="400.5" class="v-green">0.120s</text>
+<rect x="414" y="381" width="48" height="20" rx="10" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="0.9"/>
+<text x="438" y="394.5" text-anchor="middle" class="pill-g">6.6×</text>
+<text x="498" y="174" class="sec">ggrep/regexp vs Go Libraries</text>
+<text x="938" y="174" text-anchor="end" class="sec-hint">MB/s, log₁₀ scale (higher is better)</text>
+<rect x="498" y="184" width="10" height="9" rx="2" fill="url(#sBlue)"/>
+<text x="512" y="192" class="leg">ggrep/regexp</text>
+<rect x="606" y="184" width="10" height="9" rx="2" fill="#f59e0b"/>
+<text x="620" y="192" class="leg">best other (coregex / go-re2)</text>
+<rect x="798" y="184" width="10" height="9" rx="2" fill="#64748b"/>
+<text x="812" y="192" class="leg">stdlib</text>
+<line x1="498.0" y1="204" x2="498.0" y2="408" stroke="#e2e8f0" stroke-width="0.9"/>
+<text x="498.0" y="420" text-anchor="middle" class="axis">10</text>
+<line x1="579.0" y1="204" x2="579.0" y2="408" stroke="#e2e8f0" stroke-width="0.9" stroke-dasharray="2.5,2.5"/>
+<text x="579.0" y="420" text-anchor="middle" class="axis">100</text>
+<line x1="660.0" y1="204" x2="660.0" y2="408" stroke="#e2e8f0" stroke-width="0.9" stroke-dasharray="2.5,2.5"/>
+<text x="660.0" y="420" text-anchor="middle" class="axis">1k</text>
+<line x1="741.0" y1="204" x2="741.0" y2="408" stroke="#e2e8f0" stroke-width="0.9" stroke-dasharray="2.5,2.5"/>
+<text x="741.0" y="420" text-anchor="middle" class="axis">10k</text>
+<line x1="822.0" y1="204" x2="822.0" y2="408" stroke="#e2e8f0" stroke-width="0.9" stroke-dasharray="2.5,2.5"/>
+<text x="822.0" y="420" text-anchor="middle" class="axis">100k</text>
+<rect x="492" y="204" width="452" height="48" rx="6" fill="#f8fafc"/>
+<text x="498" y="217" class="lbl">Case-insensitive</text>
+<text x="880" y="217" text-anchor="end" class="pat">(?i)Sherlock Holmes</text>
+<rect x="498" y="222.0" width="286.7" height="7.5" rx="2" fill="url(#sBlue)"/>
+<text x="789.7" y="228.5" class="v-hero">34,591</text>
+<rect x="498" y="231.5" width="152.8" height="7.5" rx="2" fill="#f59e0b"/>
+<text x="655.8" y="238.0" class="v-other">770 (coregex)</text>
+<rect x="498" y="241.0" width="67.9" height="7.5" rx="2" fill="#64748b"/>
+<text x="570.9" y="247.5" class="v-muted">69</text>
+<rect x="890" y="225" width="48" height="20" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.9"/>
+<text x="914" y="238.5" text-anchor="middle" class="pill-b">45×</text>
+<text x="498" y="269" class="lbl">Alternation</text>
+<text x="880" y="269" text-anchor="end" class="pat">PANIC|FATAL|ERROR|CRASH</text>
+<rect x="498" y="274.0" width="256.3" height="7.5" rx="2" fill="url(#sBlue)"/>
+<text x="759.3" y="280.5" class="v-hero">14,577</text>
+<rect x="498" y="283.5" width="152.3" height="7.5" rx="2" fill="#f59e0b"/>
+<text x="655.3" y="290.0" class="v-other">759 (coregex)</text>
+<rect x="498" y="293.0" width="44.1" height="7.5" rx="2" fill="#64748b"/>
+<text x="547.1" y="299.5" class="v-muted">35</text>
+<rect x="890" y="277" width="48" height="20" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.9"/>
+<text x="914" y="290.5" text-anchor="middle" class="pill-b">19×</text>
+<rect x="492" y="308" width="452" height="48" rx="6" fill="#f8fafc"/>
+<text x="498" y="321" class="lbl">FindAll (1,100 hits)</text>
+<text x="880" y="321" text-anchor="end" class="pat">[0-9]+\.[0-9]+ms</text>
+<rect x="498" y="326.0" width="208.4" height="7.5" rx="2" fill="url(#sBlue)"/>
+<text x="711.4" y="332.5" class="v-hero">3,745</text>
+<rect x="498" y="335.5" width="180.9" height="7.5" rx="2" fill="#f59e0b"/>
+<text x="683.9" y="342.0" class="v-other">1,709 (coregex)</text>
+<rect x="498" y="345.0" width="71.3" height="7.5" rx="2" fill="#64748b"/>
+<text x="574.3" y="351.5" class="v-muted">76</text>
+<rect x="890" y="329" width="48" height="20" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.9"/>
+<text x="914" y="342.5" text-anchor="middle" class="pill-b">2.2×</text>
+<text x="498" y="373" class="lbl">Literal-free (\s+)</text>
+<text x="880" y="373" text-anchor="end" class="pat">\w{5}\s+\w{5}\s+\w{5}\s+\w{5}</text>
+<rect x="498" y="378.0" width="164.4" height="7.5" rx="2" fill="url(#sBlue)"/>
+<text x="667.4" y="384.5" class="v-hero">1,071</text>
+<rect x="498" y="387.5" width="137.1" height="7.5" rx="2" fill="#f59e0b"/>
+<text x="640.1" y="394.0" class="v-other">493 (go-re2)</text>
+<rect x="498" y="397.0" width="47.0" height="7.5" rx="2" fill="#64748b"/>
+<text x="550.0" y="403.5" class="v-muted">38</text>
+<rect x="890" y="381" width="48" height="20" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.9"/>
+<text x="914" y="394.5" text-anchor="middle" class="pill-b">2.2×</text>
+<line x1="20" y1="426" x2="940" y2="426" stroke="#e2e8f0" stroke-width="1"/>
+<text x="22" y="447" class="sec">Multi-Call Modes — Linux Kernel Tree</text>
+<text x="266" y="447" class="sec-hint">(79,353 files · lower is better)</text>
+<rect x="694" y="438" width="10" height="9" rx="2" fill="#cbd5e1"/>
+<text x="708" y="446" class="leg">baseline</text>
+<rect x="768" y="438" width="10" height="9" rx="2" fill="url(#sBlue)"/>
+<text x="782" y="446" class="leg">gg uncached</text>
+<rect x="862" y="438" width="10" height="9" rx="2" fill="url(#sGreen)"/>
+<text x="876" y="446" class="leg">gg --cache</text>
+<rect x="22" y="456" width="298" height="140" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+<text x="34" y="475" class="mc-title">gg --grep vs /usr/bin/grep</text>
+<text x="308" y="475" text-anchor="end" class="mc-sub">PM_RESUME</text>
+<line x1="32" y1="482" x2="310" y2="482" stroke="#e2e8f0" stroke-width="0.9"/>
+<text x="34" y="499" class="mc-lbl">Literal (-rn)</text>
+<text x="308" y="499" text-anchor="end"><tspan class="mc-v-base">7.49s</tspan><tspan class="mc-sep"> / </tspan><tspan class="mc-v-gg">0.71s</tspan><tspan class="mc-sep"> / </tspan><tspan class="mc-v-ca">0.10s</tspan></text>
+<rect x="34" y="504.0" width="216.0" height="4" rx="1.5" fill="#cbd5e1"/>
+<rect x="34" y="509.5" width="20.5" height="4" rx="1.5" fill="url(#sBlue)"/>
+<rect x="34" y="515.0" width="5.0" height="4" rx="1.5" fill="url(#sGreen)"/>
+<rect x="262" y="504" width="46" height="16" rx="8" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="0.8"/>
+<text x="285" y="515" text-anchor="middle" class="mc-pill">72.3×</text>
+<text x="34" y="533" class="mc-lbl">Case-i (-rni)</text>
+<text x="308" y="533" text-anchor="end"><tspan class="mc-v-base">20.5s</tspan><tspan class="mc-sep"> / </tspan><tspan class="mc-v-gg">0.72s</tspan><tspan class="mc-sep"> / </tspan><tspan class="mc-v-ca">0.10s</tspan></text>
+<rect x="34" y="538.0" width="216.0" height="4" rx="1.5" fill="#cbd5e1"/>
+<rect x="34" y="543.5" width="7.6" height="4" rx="1.5" fill="url(#sBlue)"/>
+<rect x="34" y="549.0" width="5.0" height="4" rx="1.5" fill="url(#sGreen)"/>
+<rect x="262" y="538" width="46" height="16" rx="8" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="0.8"/>
+<text x="285" y="549" text-anchor="middle" class="mc-pill">195×</text>
+<text x="34" y="567" class="mc-lbl">ERE (-rnE)</text>
+<text x="308" y="567" text-anchor="end"><tspan class="mc-v-base">18.1s</tspan><tspan class="mc-sep"> / </tspan><tspan class="mc-v-gg">0.72s</tspan><tspan class="mc-sep"> / </tspan><tspan class="mc-v-ca">0.12s</tspan></text>
+<rect x="34" y="572.0" width="216.0" height="4" rx="1.5" fill="#cbd5e1"/>
+<rect x="34" y="577.5" width="8.6" height="4" rx="1.5" fill="url(#sBlue)"/>
+<rect x="34" y="583.0" width="5.0" height="4" rx="1.5" fill="url(#sGreen)"/>
+<rect x="262" y="572" width="46" height="16" rx="8" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="0.8"/>
+<text x="285" y="583" text-anchor="middle" class="mc-pill">151×</text>
+<rect x="331" y="456" width="298" height="140" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+<text x="343" y="475" class="mc-title">gg --find vs /usr/bin/find</text>
+<text x="617" y="475" text-anchor="end" class="mc-sub">84,600 entries</text>
+<line x1="341" y1="482" x2="619" y2="482" stroke="#e2e8f0" stroke-width="0.9"/>
+<text x="343" y="499" class="mc-lbl">C files (-name)</text>
+<text x="617" y="499" text-anchor="end"><tspan class="mc-v-base">265ms</tspan><tspan class="mc-sep"> / </tspan><tspan class="mc-v-gg">78ms</tspan><tspan class="mc-sep"> / </tspan><tspan class="mc-v-ca">12.9ms</tspan></text>
+<rect x="343" y="504.0" width="216.0" height="4" rx="1.5" fill="#cbd5e1"/>
+<rect x="343" y="509.5" width="63.5" height="4" rx="1.5" fill="url(#sBlue)"/>
+<rect x="343" y="515.0" width="10.5" height="4" rx="1.5" fill="url(#sGreen)"/>
+<rect x="571" y="504" width="46" height="16" rx="8" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="0.8"/>
+<text x="594" y="515" text-anchor="middle" class="mc-pill">20.5×</text>
+<text x="343" y="533" class="mc-lbl">Dirs (-type d)</text>
+<text x="617" y="533" text-anchor="end"><tspan class="mc-v-base">228ms</tspan><tspan class="mc-sep"> / </tspan><tspan class="mc-v-gg">77ms</tspan><tspan class="mc-sep"> / </tspan><tspan class="mc-v-ca">11.3ms</tspan></text>
+<rect x="343" y="538.0" width="216.0" height="4" rx="1.5" fill="#cbd5e1"/>
+<rect x="343" y="543.5" width="72.6" height="4" rx="1.5" fill="url(#sBlue)"/>
+<rect x="343" y="549.0" width="10.7" height="4" rx="1.5" fill="url(#sGreen)"/>
+<rect x="571" y="538" width="46" height="16" rx="8" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="0.8"/>
+<text x="594" y="549" text-anchor="middle" class="mc-pill">20.1×</text>
+<text x="343" y="567" class="mc-lbl">Symlinks (-type l)</text>
+<text x="617" y="567" text-anchor="end"><tspan class="mc-v-base">245ms</tspan><tspan class="mc-sep"> / </tspan><tspan class="mc-v-gg">76ms</tspan><tspan class="mc-sep"> / </tspan><tspan class="mc-v-ca">10.6ms</tspan></text>
+<rect x="343" y="572.0" width="216.0" height="4" rx="1.5" fill="#cbd5e1"/>
+<rect x="343" y="577.5" width="67.2" height="4" rx="1.5" fill="url(#sBlue)"/>
+<rect x="343" y="583.0" width="9.4" height="4" rx="1.5" fill="url(#sGreen)"/>
+<rect x="571" y="572" width="46" height="16" rx="8" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="0.8"/>
+<text x="594" y="583" text-anchor="middle" class="mc-pill">23.0×</text>
+<rect x="640" y="456" width="298" height="140" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+<text x="652" y="475" class="mc-title">gg --fd vs fd 10.5.2</text>
+<text x="926" y="475" text-anchor="end" class="mc-sub">84,538 entries</text>
+<line x1="650" y1="482" x2="928" y2="482" stroke="#e2e8f0" stroke-width="0.9"/>
+<text x="652" y="499" class="mc-lbl">Full tree (.)</text>
+<text x="926" y="499" text-anchor="end"><tspan class="mc-v-base">73.7ms</tspan><tspan class="mc-sep"> / </tspan><tspan class="mc-v-gg">80.6ms</tspan><tspan class="mc-sep"> / </tspan><tspan class="mc-v-ca">16.7ms</tspan></text>
+<rect x="652" y="504.0" width="197.5" height="4" rx="1.5" fill="#cbd5e1"/>
+<rect x="652" y="509.5" width="216.0" height="4" rx="1.5" fill="url(#sBlue)"/>
+<rect x="652" y="515.0" width="44.8" height="4" rx="1.5" fill="url(#sGreen)"/>
+<rect x="880" y="504" width="46" height="16" rx="8" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="0.8"/>
+<text x="903" y="515" text-anchor="middle" class="mc-pill">4.4×</text>
+<text x="652" y="533" class="mc-lbl">Regex (-s Kconfig)</text>
+<text x="926" y="533" text-anchor="end"><tspan class="mc-v-base">72.3ms</tspan><tspan class="mc-sep"> / </tspan><tspan class="mc-v-gg">79.5ms</tspan><tspan class="mc-sep"> / </tspan><tspan class="mc-v-ca">12.8ms</tspan></text>
+<rect x="652" y="538.0" width="196.4" height="4" rx="1.5" fill="#cbd5e1"/>
+<rect x="652" y="543.5" width="216.0" height="4" rx="1.5" fill="url(#sBlue)"/>
+<rect x="652" y="549.0" width="34.8" height="4" rx="1.5" fill="url(#sGreen)"/>
+<rect x="880" y="538" width="46" height="16" rx="8" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="0.8"/>
+<text x="903" y="549" text-anchor="middle" class="mc-pill">5.7×</text>
+<text x="652" y="567" class="mc-lbl">Size (-S +100k)</text>
+<text x="926" y="567" text-anchor="end"><tspan class="mc-v-base">177ms</tspan><tspan class="mc-sep"> / </tspan><tspan class="mc-v-gg">97.3ms</tspan><tspan class="mc-sep"> / </tspan><tspan class="mc-v-ca">57.0ms</tspan></text>
+<rect x="652" y="572.0" width="216.0" height="4" rx="1.5" fill="#cbd5e1"/>
+<rect x="652" y="577.5" width="119.0" height="4" rx="1.5" fill="url(#sBlue)"/>
+<rect x="652" y="583.0" width="69.7" height="4" rx="1.5" fill="url(#sGreen)"/>
+<rect x="880" y="572" width="46" height="16" rx="8" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="0.8"/>
+<text x="903" y="583" text-anchor="middle" class="mc-pill">3.1×</text>
+<text x="22" y="616" class="note">Badges show speedup vs ripgrep 16.0.0, best competing Go regex library, /usr/bin/grep, /usr/bin/find, and fd 10.5.2 (--cache). Full reports &amp; methodology: docs/benchmarks.md.</text>
 </svg>
