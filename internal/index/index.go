@@ -340,7 +340,7 @@ func (idx *Index) loadExisting() error {
 	var snap *liveSnapshot
 	err = withFaultGuard(func() error {
 		var serr error
-		snap, serr = newLiveSnapshot(idx.gen+1, mref, parsed, nil)
+		snap, serr = newLiveSnapshot(0, mref, parsed, nil)
 		return serr
 	})
 	if err != nil {

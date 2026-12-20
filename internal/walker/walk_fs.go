@@ -252,7 +252,7 @@ func processFSDir(
 		}
 		name := ent.Name()
 		isHidden := len(name) > 0 && name[0] == '.'
-		if isHidden && !cfg.Hidden && cfg.GlobFilter == nil {
+		if isHidden && !cfg.Hidden && cfg.GlobFilter == nil && !scope.HasHiddenWhitelist() {
 			continue
 		}
 
@@ -272,14 +272,16 @@ func processFSDir(
 			}
 		}
 
-		if isHidden && !cfg.Hidden && globDecision != ignore.Whitelisted {
-			continue
-		}
-
+		ignoreDecision := ignore.NoMatch
 		if !cfg.NoIgnore && scope != nil && globDecision != ignore.Whitelisted {
-			if scope.Match(childFS, name, isDir) == ignore.Ignored {
+			ignoreDecision = scope.Match(childFS, name, isDir)
+			if ignoreDecision == ignore.Ignored {
 				continue
 			}
+		}
+
+		if isHidden && !cfg.Hidden && globDecision != ignore.Whitelisted && ignoreDecision != ignore.Whitelisted {
+			continue
 		}
 
 		if isDir {
