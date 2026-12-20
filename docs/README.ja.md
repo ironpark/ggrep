@@ -15,14 +15,14 @@
 
 ## 主な特徴
 
-- **ハードウェア SIMD 検索**: Go 1.27 `GOEXPERIMENT=simd` による ARM64 NEON、AMD64 AVX-512/AVX2/SSE、ポータブル SIMD（自動ピュア Go フォールバック付き）— 2 希少バイト `Memmem`、Slim Teddy マルチパターン検索、ベクトル化バイト検索を搭載。
-- **AST 正規表現オプティマイザ・Lazy DFA・PCRE VM**: リテラルや選択パターンでは Go 標準 `regexp` をバイパスし SIMD プリフィルタを自動抽出。リテラルを含まない正規表現はピュア Go UTF-8 Lazy DFA（標準 `regexp` 比 約 55× 高速）で実行し、さらに外部依存ゼロで後方参照、O(1) 固定長後読み、先読み、アトミックグループにも対応。
-- **ファイル内並列・ディレクトリ並列処理**: 大容量ファイル（≥ 8 MB）をコアごとに分割処理しつつ逐次実行と同一の出力順を維持。並列ディレクトリウォーカーと低オーバーヘッド Unix I/O（`mmap` / `read-first`）を組み合わせています。
+- **ハードウェア SIMD 検索**: Go 1.27 `GOEXPERIMENT=simd` による ARM64 NEON、AMD64 AVX-512/AVX2/SSE、ポータブル SIMD（自動ピュア Go フォールバック付き）— 出現頻度の低い 2 バイトを使う `Memmem`、Slim Teddy マルチパターン検索、ベクトル化バイト検索を搭載。
+- **AST 正規表現オプティマイザ・Lazy DFA・PCRE VM** — パターンに応じてリテラルの直接検索、必須バイトによる候補行の絞り込み、バイト単位の Lazy DFA を使い分けます。後方参照、先読み・後読み、アトミックグループは Go VM が処理します。
+- **ファイル内並列・ディレクトリ並列処理**: 大容量ファイル（≥ 8 MiB）をコアごとに分割処理しつつ逐次実行と同一の出力順を維持。並列ディレクトリウォーカーと低オーバーヘッド Unix I/O（`mmap` / `read-first`）を組み合わせています。
 - **`ripgrep` ドロップイン + マルチコール `grep`/`find`/`fd`**: `rg 16.0.0` の全短縮フラグ（42/42）・ロングフラグ（108/108）をサポートし、組み込み `--grep`、並列 zero-stat `--find`、`--fd` モード、および `argv[0]` シンボリックリンクディスパッチを提供。
 - **永続 `mmap` トライグラムインデックス**: CLI ではデフォルト有効（`--no-cache` / `GGREP_CACHE=0` で無効化）で、`ggrep.OpenIndex` Go API と増分 `RefreshStrict` / `RefreshManual`（`Invalidate`）により繰り返し検索や AI エージェントによるコードベース探索を高速化。
 - **Go ライブラリ・`io/fs.FS`・標準 `regexp` ドロップイン**: インポート可能な `package ggrep`（`Engine`、`SearchFS`、`OpenIndex`）に加え、Go 標準 `regexp` パッケージを 1 行で置き換えられる `github.com/ironpark/ggrep/regexp` を提供。
 
-[エンジン構成](architecture.md) · [キャッシュの使い方と無効化](cache.md) · [v3 インデックスの設計とアルゴリズム](trigram-index-design.md) · [ベンチマーク](benchmarks.md)
+[エンジン構成](architecture.md) · [検索の最適化](optimizations.md) · [SIMD と DFA の設計](simd-design.md) · [キャッシュの使い方と無効化](cache.md) · [v3 インデックスの設計とアルゴリズム](trigram-index-design.md) · [ベンチマーク](benchmarks.md)
 
 ## インストール
 
@@ -65,7 +65,7 @@ $env:GG_VERSION = "v0.9.0"; $env:GG_INSTALL_DIR = "$env:USERPROFILE\bin"; irm ht
 <summary><strong>ソースからビルド / <code>go install</code>（Go 1.27+）</strong></summary>
 
 - 標準の `go build` / `go get` でそのままビルドできます（ピュア Go フォールバック）。
-- **`GOEXPERIMENT=simd`** を指定すると、ハードウェア **ARM64 NEON** / **AMD64 AVX2** SIMD アクセラレーションが有効になります。
+- **`GOEXPERIMENT=simd`** を指定すると、ハードウェア **ARM64 NEON** / **AMD64 AVX2 / AVX-512** SIMD アクセラレーションが有効になります。
 
 ```bash
 # $GOPATH/bin にインストール
@@ -307,9 +307,13 @@ gg --fd -e md "" . -x echo "{/.}" "{/}"
 
 `gg` は macOS/Linux では `~/.config/ggrep/config`（`$XDG_CONFIG_HOME/ggrep/config` 設定時はそちら）、Windows では `%APPDATA%\ggrep\config` の任意の INI/TOML-lite 設定ファイルを読み込みます（`GGREP_CONFIG_PATH` で変更可能）。優先順位は `CLI フラグ > 環境変数 > 設定ファイル > デフォルト` です。
 
-ripgrep モードの `--no-config` は `[rg]`、`RIPGREP_CONFIG_PATH`、`[cache].enabled` を無視します。インデックスは `dir` と `max_size` を引き続き参照できます。キャッシュを無効にするには `--no-cache` を指定します。
+`gg` のデフォルトモード（既定: `rg`）を変更するには、設定ファイルの `mode`（`rg`, `grep`, `egrep`, `fgrep`, `find`, `fd`）または環境変数 `GGREP_MODE` を設定します。先頭モードフラグ（`--rg`, `--grep`, `--egrep`, `--fgrep`, `--find`, `--fd`）、マルチコールシンボリックリンク（`rg`/`grep`/`find`/`fd`）、管理コマンド（`--cache-clear`, `--link*`, `--unlink*`, `--generate`）は常にデフォルトモードより優先されます。`--no-config` は設定ファイルの `mode`、`[rg]`、`RIPGREP_CONFIG_PATH`、`[cache].enabled` を無視します（インデックスは `dir` と `max_size` を引き続き参照でき、キャッシュ無効化は `--no-cache` を使用します）。
 
 ```ini
+# `gg` のデフォルト CLI モード: rg (既定), grep, egrep, fgrep, find, fd
+# GGREP_MODE=grep でも設定可能。都度上書きする場合は `gg --rg ...` を使用
+mode = "rg"
+
 [cache]
 enabled = true
 dir = ~/.cache/ggrep/v1

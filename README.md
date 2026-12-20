@@ -16,13 +16,13 @@
 ## Highlights
 
 - **Hardware SIMD Search**: ARM64 NEON, AMD64 AVX-512/AVX2/SSE, and portable SIMD via Go 1.27 `GOEXPERIMENT=simd` (with automatic pure-Go fallback) — two-rare-bytes `Memmem`, Slim Teddy multi-pattern matching, and vectorized byte search.
-- **AST Regex Optimizer, Lazy DFA & PCRE VM**: Bypasses Go's `regexp` for literals/alternations, auto-extracts SIMD prefilters, runs literal-free regexes on a pure-Go UTF-8 Lazy DFA (~55× faster than stdlib `regexp`), and supports backreferences, O(1) fixed-length lookbehind, lookahead, and atomic groups with zero external dependencies.
-- **Intra-File & Directory Parallelism**: Splits large files (≥ 8 MB) across cores with identical sequential output, paired with a parallel directory walker and low-overhead Unix I/O (`mmap` / `read-first`).
+- **AST Regex Optimizer, Lazy DFA & PCRE VM** — The matcher can search literals directly, extract required bytes for regex verification or run a byte-level lazy DFA. A Go VM handles backreferences, lookaround and atomic groups.
+- **Intra-File & Directory Parallelism**: Splits large files (≥ 8 MiB) across cores with identical sequential output, paired with a parallel directory walker and low-overhead Unix I/O (`mmap` / `read-first`).
 - **Drop-In `ripgrep` + Multi-Call `grep`/`find`/`fd`**: Parses all `rg 16.0.0` short (42/42) and long (108/108) flags, plus built-in `--grep`, parallel zero-stat `--find`, `--fd` modes, and `argv[0]` symlink dispatch.
 - **Persistent `mmap` Trigram Index**: Enabled by default in the CLI (opt out via `--no-cache` / `GGREP_CACHE=0`) and available via `ggrep.OpenIndex` Go API with incremental `RefreshStrict` / `RefreshManual` (`Invalidate`) for fast repeated & AI-agent codebase searches.
 - **Go Library, `io/fs.FS` & Stdlib `regexp` Drop-In**: Importable `package ggrep` (`Engine`, `SearchFS`, `OpenIndex`) plus `github.com/ironpark/ggrep/regexp` as a 1-line drop-in replacement for Go's standard `regexp` package.
 
-[Architecture](docs/architecture.md) · [Cache guide](docs/cache.md) · [Index v3 algorithms](docs/trigram-index-design.md) · [Benchmarks](docs/benchmarks.md)
+[Architecture](docs/architecture.md) · [Search optimizations](docs/optimizations.md) · [SIMD and DFA design](docs/simd-design.md) · [Cache guide](docs/cache.md) · [Index v3 algorithms](docs/trigram-index-design.md) · [Benchmarks](docs/benchmarks.md)
 
 ## Install
 
@@ -65,7 +65,7 @@ $env:GG_VERSION = "v0.9.0"; $env:GG_INSTALL_DIR = "$env:USERPROFILE\bin"; irm ht
 <summary><strong>Build from Source / <code>go install</code> (Go 1.27+)</strong></summary>
 
 - Builds out-of-the-box with standard `go build` / `go get` (pure-Go fallback).
-- Pass **`GOEXPERIMENT=simd`** to unlock hardware **ARM64 NEON** / **AMD64 AVX2** SIMD acceleration.
+- Pass **`GOEXPERIMENT=simd`** to unlock hardware **ARM64 NEON** / **AMD64 AVX2 / AVX-512** SIMD acceleration.
 
 ```bash
 # Install into $GOPATH/bin
@@ -307,9 +307,13 @@ gg --fd -e md "" . -x echo "{/.}" "{/}"
 
 `gg` reads an optional zero-dependency INI/TOML-lite config file from `~/.config/ggrep/config` on macOS/Linux (`$XDG_CONFIG_HOME/ggrep/config` if set) or `%APPDATA%\ggrep\config` on Windows (override with `GGREP_CONFIG_PATH`). Precedence: `CLI flags > env vars > config file > defaults`.
 
-In ripgrep mode, `--no-config` skips `[rg]`, `RIPGREP_CONFIG_PATH` and `[cache].enabled`. The index can still read `dir` and `max_size`. Use `--no-cache` to disable caching.
+To change the default mode of `gg` (default: `rg`), set `mode` (`rg`, `grep`, `egrep`, `fgrep`, `find`, or `fd`) in the config file or `GGREP_MODE` in the environment. Leading flags (`--rg`, `--grep`, `--egrep`, `--fgrep`, `--find`, `--fd`), multi-call symlinks (`rg`/`grep`/`find`/`fd`), and management flags (`--cache-clear`, `--link*`, `--unlink*`, `--generate`) always override the default mode. `--no-config` ignores config `mode`, `[rg]`, `RIPGREP_CONFIG_PATH`, and `[cache].enabled` (the index can still read `dir` and `max_size`; use `--no-cache` to disable caching).
 
 ```ini
+# Default CLI mode for `gg`: rg (default), grep, egrep, fgrep, find, fd
+# Also configurable via GGREP_MODE=grep; override per call with `gg --rg ...`
+mode = "rg"
+
 [cache]
 enabled = true
 dir = ~/.cache/ggrep/v1

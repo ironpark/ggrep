@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="319" viewBox="0 0 880 319" role="img" aria-labelledby="title desc">
+  <title id="title">Which lines reach the regex engine?</title>
+  <desc id="desc">For cache followed by digits, the literal scan skips buffer, sends cacheX to the regex for rejection and accepts cache42 after verification.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif }
+    .title { font-size: 24px; font-weight: 700; letter-spacing: -0.4px }
+    .label { font-size: 13px; font-weight: 700; letter-spacing: 1.3px }
+    .body { font-size: 16px }
+    .strong { font-size: 16px; font-weight: 600 }
+    .number, .key, .byte { font-family: "SFMono-Regular", Menlo, Consolas, monospace; font-size: 16px }
+    .key { font-weight: 600 }
+    .byte { font-size: 15px }
+  </style>
+  <rect x="1" y="1" width="878" height="317" rx="12" fill="#ffffff" stroke="#dae3ec"/>
+  <text x="32" y="46" class="title" fill="#12243b" text-anchor="start">Which lines reach the regex engine?</text>
+  <text x="848" y="45" class="number" fill="#50637a" text-anchor="end">cache[0-9]+</text>
+  <path d="M32 67H848" fill="none" stroke="#dae3ec" stroke-width="1"/>
+  <text x="32" y="102" class="label" fill="#50637a" text-anchor="start">INPUT LINE</text>
+  <text x="304" y="102" class="label" fill="#50637a" text-anchor="start">LITERAL SCAN</text>
+  <text x="569" y="102" class="label" fill="#50637a" text-anchor="start">REGEX CHECK</text>
+  <rect x="32" y="121" width="199" height="39" rx="5" fill="#f4f7fb" stroke="none"/>
+  <text x="49" y="146" class="number" fill="#12243b" text-anchor="start">buffer</text>
+  <path d="M251 141h30m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
+  <rect x="304" y="121" width="192" height="39" rx="5" fill="#f4f7fb" stroke="none"/>
+  <text x="321" y="146" class="strong" fill="#50637a" text-anchor="start">No hit</text>
+  <path d="M517 141h27m0-6v12" fill="none" stroke="#dae3ec" stroke-width="2"/>
+  <rect x="569" y="121" width="279" height="39" rx="5" fill="#f4f7fb" stroke="none"/>
+  <text x="586" y="146" class="strong" fill="#50637a" text-anchor="start">Skipped</text>
+  <rect x="32" y="170" width="199" height="39" rx="5" fill="#f4f7fb" stroke="none"/>
+  <text x="49" y="195" class="key" fill="#225bc4" text-anchor="start">cache</text>
+  <text x="97" y="195" class="number" fill="#12243b" text-anchor="start">X</text>
+  <path d="M251 190h30m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
+  <rect x="304" y="170" width="192" height="39" rx="5" fill="#e8f0fe" stroke="none"/>
+  <text x="321" y="195" class="strong" fill="#225bc4" text-anchor="start">Found cache</text>
+  <path d="M517 190h30m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
+  <rect x="569" y="170" width="279" height="39" rx="5" fill="#fff0e8" stroke="none"/>
+  <text x="586" y="195" class="strong" fill="#a34320" text-anchor="start">Missing digit</text>
+  <rect x="32" y="219" width="199" height="39" rx="5" fill="#f4f7fb" stroke="none"/>
+  <text x="49" y="244" class="key" fill="#225bc4" text-anchor="start">cache</text>
+  <text x="97" y="244" class="number" fill="#12243b" text-anchor="start">42</text>
+  <path d="M251 239h30m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
+  <rect x="304" y="219" width="192" height="39" rx="5" fill="#e8f0fe" stroke="none"/>
+  <text x="321" y="244" class="strong" fill="#225bc4" text-anchor="start">Found cache</text>
+  <path d="M517 239h30m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
+  <rect x="569" y="219" width="279" height="39" rx="5" fill="#e4f6f2" stroke="none"/>
+  <text x="586" y="244" class="strong" fill="#08766f" text-anchor="start">Match</text>
+  <text x="32" y="295" class="body" fill="#50637a" text-anchor="start">A literal hit selects a line. The regex can then find a match anywhere on that line.</text>
+</svg>

@@ -15,14 +15,14 @@
 
 ## 주요 특징
 
-- **하드웨어 SIMD 검색**: Go 1.27 `GOEXPERIMENT=simd` 기반 ARM64 NEON, AMD64 AVX-512/AVX2/SSE 및 포터블 SIMD(자동 순수 Go 폴백 지원) — 2-희귀-바이트 `Memmem`, Slim Teddy 멀티 패턴 매칭, 벡터화 바이트 검색을 제공합니다.
-- **AST 정규식 옵티마이저, Lazy DFA & PCRE VM**: 리터럴·대안 패턴에서는 Go 표준 `regexp`를 우회하고 SIMD 프리필터를 자동 추출하며, 리터럴 없는 정규식은 순수 Go UTF-8 Lazy DFA(표준 `regexp` 대비 ~55× 빠름)로 실행합니다. 또한 외부 의존성 없이 역참조(backreference), O(1) 고정 길이 후방탐색(lookbehind), 전방탐색(lookahead), 아토믹 그룹을 지원합니다.
-- **파일 내부 & 디렉터리 병렬 처리**: 대용량 파일(≥ 8 MB)을 코어별로 분할 검색하면서도 순차 실행과 동일한 출력 순서를 보장하며, 병렬 디렉터리 워커와 저오버헤드 Unix I/O(`mmap` / `read-first`)를 결합했습니다.
+- **하드웨어 SIMD 검색**: Go 1.27 `GOEXPERIMENT=simd` 기반 ARM64 NEON, AMD64 AVX-512/AVX2/SSE 및 포터블 SIMD(자동 순수 Go 폴백 지원) — 등장 빈도가 낮은 두 바이트를 이용하는 `Memmem`, Slim Teddy 멀티 패턴 매칭, 벡터화 바이트 검색을 제공합니다.
+- **AST 정규식 옵티마이저, Lazy DFA & PCRE VM** — 패턴에 따라 리터럴을 직접 검색하거나, 필수 바이트로 후보 줄을 추리거나, 바이트 단위 Lazy DFA를 실행합니다. 역참조, 전후방 탐색, 아토믹 그룹은 Go VM이 처리합니다.
+- **파일 내부 & 디렉터리 병렬 처리**: 대용량 파일(≥ 8 MiB)을 코어별로 분할 검색하면서도 순차 실행과 동일한 출력 순서를 보장하며, 병렬 디렉터리 워커와 저오버헤드 Unix I/O(`mmap` / `read-first`)를 결합했습니다.
 - **`ripgrep` 드롭인 + 멀티콜 `grep`/`find`/`fd`**: `rg 16.0.0`의 모든 단축 플래그(42/42)와 롱 플래그(108/108)를 지원하며, 내장 `--grep`, 병렬 zero-stat `--find`, `--fd` 모드 및 `argv[0]` 심링크 디스패치를 제공합니다.
 - **영속 `mmap` 트라이그램 인덱스**: CLI에서 기본 활성화(`--no-cache` / `GGREP_CACHE=0`으로 비활성화)되며 `ggrep.OpenIndex` Go API와 함께 증분 `RefreshStrict` / `RefreshManual` (`Invalidate`) 모드로 반복 검색 및 AI 에이전트 코드베이스 탐색을 가속합니다.
 - **Go 라이브러리, `io/fs.FS` & 표준 `regexp` 드롭인**: 임포트 가능한 `package ggrep`(`Engine`, `SearchFS`, `OpenIndex`)과 Go 표준 `regexp` 패키지를 1줄 교체로 대체하는 `github.com/ironpark/ggrep/regexp`를 제공합니다.
 
-[엔진 아키텍처](architecture.md) · [캐시 사용법과 무효화](cache.md) · [v3 인덱스 설계와 알고리즘](trigram-index-design.md) · [벤치마크](benchmarks.md)
+[엔진 아키텍처](architecture.md) · [검색 최적화](optimizations.md) · [SIMD와 DFA 설계](simd-design.md) · [캐시 사용법과 무효화](cache.md) · [v3 인덱스 설계와 알고리즘](trigram-index-design.md) · [벤치마크](benchmarks.md)
 
 ## 설치
 
@@ -65,7 +65,7 @@ $env:GG_VERSION = "v0.9.0"; $env:GG_INSTALL_DIR = "$env:USERPROFILE\bin"; irm ht
 <summary><strong>소스에서 빌드 / <code>go install</code> (Go 1.27+)</strong></summary>
 
 - 표준 `go build` / `go get`만으로 바로 빌드됩니다(순수 Go 폴백).
-- **`GOEXPERIMENT=simd`**를 지정하면 하드웨어 **ARM64 NEON** / **AMD64 AVX2** SIMD 가속이 활성화됩니다.
+- **`GOEXPERIMENT=simd`**를 지정하면 하드웨어 **ARM64 NEON** / **AMD64 AVX2 / AVX-512** SIMD 가속이 활성화됩니다.
 
 ```bash
 # $GOPATH/bin에 설치
@@ -307,9 +307,13 @@ gg --fd -e md "" . -x echo "{/.}" "{/}"
 
 `gg`는 macOS·Linux의 `~/.config/ggrep/config`(`$XDG_CONFIG_HOME/ggrep/config` 설정 시 해당 경로) 또는 Windows의 `%APPDATA%\ggrep\config`에서 선택적 INI/TOML-lite 설정 파일을 읽습니다(`GGREP_CONFIG_PATH`로 경로 변경 가능). 우선순위는 `CLI 플래그 > 환경변수 > 설정 파일 > 기본값`입니다.
 
-ripgrep 모드에서 `--no-config`는 `[rg]`, `RIPGREP_CONFIG_PATH`, `[cache].enabled`를 건너뜁니다. 인덱스는 `dir`과 `max_size`를 계속 읽을 수 있습니다. 캐시를 끄려면 `--no-cache`를 사용하세요.
+`gg`의 기본 모드(기본값: `rg`)를 바꾸려면 설정 파일의 `mode`(`rg`, `grep`, `egrep`, `fgrep`, `find`, `fd`) 또는 `GGREP_MODE` 환경변수를 설정하세요. 선두 모드 플래그(`--rg`, `--grep`, `--egrep`, `--fgrep`, `--find`, `--fd`), 멀티콜 심링크(`rg`/`grep`/`find`/`fd`), 관리 명령(`--cache-clear`, `--link*`, `--unlink*`, `--generate`)은 항상 기본 모드보다 우선합니다. `--no-config`는 설정 파일의 `mode`, `[rg]`, `RIPGREP_CONFIG_PATH`, `[cache].enabled`를 건너뜁니다(인덱스는 `dir`과 `max_size`를 계속 읽을 수 있으며, 캐시를 끄려면 `--no-cache`를 사용하세요).
 
 ```ini
+# `gg` 기본 CLI 모드: rg (기본값), grep, egrep, fgrep, find, fd
+# GGREP_MODE=grep 환경변수로도 설정 가능하며, 1회성 전환은 `gg --rg ...` 사용
+mode = "rg"
+
 [cache]
 enabled = true
 dir = ~/.cache/ggrep/v1

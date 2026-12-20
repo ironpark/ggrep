@@ -1,0 +1,144 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="370" viewBox="0 0 880 370" role="img" aria-labelledby="title desc">
+  <title id="title">Two anchors, sixteen possible starts</title>
+  <desc id="desc">For cache the anchors c and h are three bytes apart. Starts zero and seven pass both comparisons. Only seven matches the complete needle.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif }
+    .title { font-size: 24px; font-weight: 700; letter-spacing: -0.4px }
+    .label { font-size: 13px; font-weight: 700; letter-spacing: 1.3px }
+    .body { font-size: 16px }
+    .strong { font-size: 16px; font-weight: 600 }
+    .number, .key, .byte { font-family: "SFMono-Regular", Menlo, Consolas, monospace; font-size: 16px }
+    .key { font-weight: 600 }
+    .byte { font-size: 15px }
+  </style>
+  <rect x="1" y="1" width="878" height="368" rx="12" fill="#ffffff" stroke="#dae3ec"/>
+  <text x="32" y="46" class="title" fill="#12243b" text-anchor="start">Two anchors, sixteen possible starts</text>
+  <text x="848" y="45" class="number" fill="#50637a" text-anchor="end">Memmem  /  NEON</text>
+  <path d="M32 67H848" fill="none" stroke="#dae3ec" stroke-width="1"/>
+  <text x="32" y="101" class="label" fill="#50637a" text-anchor="start">INPUT</text>
+  <text x="190" y="101" class="key" fill="#12243b" text-anchor="start">caxhe..cache...h....</text>
+  <text x="848" y="101" class="key" fill="#225bc4" text-anchor="end">Needle   cache</text>
+  <text x="32" y="143" class="body" fill="#50637a" text-anchor="start">Start i</text>
+  <text x="207.0" y="143" class="byte" fill="#50637a" text-anchor="middle">0</text>
+  <text x="248.5" y="143" class="byte" fill="#50637a" text-anchor="middle">1</text>
+  <text x="290.0" y="143" class="byte" fill="#50637a" text-anchor="middle">2</text>
+  <text x="331.5" y="143" class="byte" fill="#50637a" text-anchor="middle">3</text>
+  <text x="373.0" y="143" class="byte" fill="#50637a" text-anchor="middle">4</text>
+  <text x="414.5" y="143" class="byte" fill="#50637a" text-anchor="middle">5</text>
+  <text x="456.0" y="143" class="byte" fill="#50637a" text-anchor="middle">6</text>
+  <text x="497.5" y="143" class="byte" fill="#50637a" text-anchor="middle">7</text>
+  <text x="539.0" y="143" class="byte" fill="#50637a" text-anchor="middle">8</text>
+  <text x="580.5" y="143" class="byte" fill="#50637a" text-anchor="middle">9</text>
+  <text x="622.0" y="143" class="byte" fill="#50637a" text-anchor="middle">10</text>
+  <text x="663.5" y="143" class="byte" fill="#50637a" text-anchor="middle">11</text>
+  <text x="705.0" y="143" class="byte" fill="#50637a" text-anchor="middle">12</text>
+  <text x="746.5" y="143" class="byte" fill="#50637a" text-anchor="middle">13</text>
+  <text x="788.0" y="143" class="byte" fill="#50637a" text-anchor="middle">14</text>
+  <text x="829.5" y="143" class="byte" fill="#50637a" text-anchor="middle">15</text>
+  <text x="32" y="183" class="key" fill="#12243b" text-anchor="start">buf[i] = c</text>
+  <rect x="188.0" y="160" width="38" height="33" rx="4" fill="#e8f0fe" stroke="none"/>
+  <text x="207.0" y="183" class="key" fill="#225bc4" text-anchor="middle">c</text>
+  <rect x="229.5" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="248.5" y="183" class="byte" fill="#50637a" text-anchor="middle">a</text>
+  <rect x="271.0" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="290.0" y="183" class="byte" fill="#50637a" text-anchor="middle">x</text>
+  <rect x="312.5" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="331.5" y="183" class="byte" fill="#50637a" text-anchor="middle">h</text>
+  <rect x="354.0" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="373.0" y="183" class="byte" fill="#50637a" text-anchor="middle">e</text>
+  <rect x="395.5" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="414.5" y="183" class="byte" fill="#50637a" text-anchor="middle">.</text>
+  <rect x="437.0" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="456.0" y="183" class="byte" fill="#50637a" text-anchor="middle">.</text>
+  <rect x="478.5" y="160" width="38" height="33" rx="4" fill="#e8f0fe" stroke="none"/>
+  <text x="497.5" y="183" class="key" fill="#225bc4" text-anchor="middle">c</text>
+  <rect x="520.0" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="539.0" y="183" class="byte" fill="#50637a" text-anchor="middle">a</text>
+  <rect x="561.5" y="160" width="38" height="33" rx="4" fill="#e8f0fe" stroke="none"/>
+  <text x="580.5" y="183" class="key" fill="#225bc4" text-anchor="middle">c</text>
+  <rect x="603.0" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="622.0" y="183" class="byte" fill="#50637a" text-anchor="middle">h</text>
+  <rect x="644.5" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="663.5" y="183" class="byte" fill="#50637a" text-anchor="middle">e</text>
+  <rect x="686.0" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="705.0" y="183" class="byte" fill="#50637a" text-anchor="middle">.</text>
+  <rect x="727.5" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="746.5" y="183" class="byte" fill="#50637a" text-anchor="middle">.</text>
+  <rect x="769.0" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="788.0" y="183" class="byte" fill="#50637a" text-anchor="middle">.</text>
+  <rect x="810.5" y="160" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="829.5" y="183" class="byte" fill="#50637a" text-anchor="middle">h</text>
+  <text x="32" y="224" class="key" fill="#12243b" text-anchor="start">buf[i+3] = h</text>
+  <rect x="188.0" y="201" width="38" height="33" rx="4" fill="#e8f0fe" stroke="none"/>
+  <text x="207.0" y="224" class="key" fill="#225bc4" text-anchor="middle">h</text>
+  <rect x="229.5" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="248.5" y="224" class="byte" fill="#50637a" text-anchor="middle">e</text>
+  <rect x="271.0" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="290.0" y="224" class="byte" fill="#50637a" text-anchor="middle">.</text>
+  <rect x="312.5" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="331.5" y="224" class="byte" fill="#50637a" text-anchor="middle">.</text>
+  <rect x="354.0" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="373.0" y="224" class="byte" fill="#50637a" text-anchor="middle">c</text>
+  <rect x="395.5" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="414.5" y="224" class="byte" fill="#50637a" text-anchor="middle">a</text>
+  <rect x="437.0" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="456.0" y="224" class="byte" fill="#50637a" text-anchor="middle">c</text>
+  <rect x="478.5" y="201" width="38" height="33" rx="4" fill="#e8f0fe" stroke="none"/>
+  <text x="497.5" y="224" class="key" fill="#225bc4" text-anchor="middle">h</text>
+  <rect x="520.0" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="539.0" y="224" class="byte" fill="#50637a" text-anchor="middle">e</text>
+  <rect x="561.5" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="580.5" y="224" class="byte" fill="#50637a" text-anchor="middle">.</text>
+  <rect x="603.0" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="622.0" y="224" class="byte" fill="#50637a" text-anchor="middle">.</text>
+  <rect x="644.5" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="663.5" y="224" class="byte" fill="#50637a" text-anchor="middle">.</text>
+  <rect x="686.0" y="201" width="38" height="33" rx="4" fill="#e8f0fe" stroke="none"/>
+  <text x="705.0" y="224" class="key" fill="#225bc4" text-anchor="middle">h</text>
+  <rect x="727.5" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="746.5" y="224" class="byte" fill="#50637a" text-anchor="middle">.</text>
+  <rect x="769.0" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="788.0" y="224" class="byte" fill="#50637a" text-anchor="middle">.</text>
+  <rect x="810.5" y="201" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="829.5" y="224" class="byte" fill="#50637a" text-anchor="middle">.</text>
+  <text x="32" y="265" class="key" fill="#12243b" text-anchor="start">Both pass</text>
+  <rect x="188.0" y="242" width="38" height="33" rx="4" fill="#225bc4" stroke="none"/>
+  <text x="207.0" y="265" class="key" fill="#ffffff" text-anchor="middle">1</text>
+  <rect x="229.5" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="248.5" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
+  <rect x="271.0" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="290.0" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
+  <rect x="312.5" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="331.5" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
+  <rect x="354.0" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="373.0" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
+  <rect x="395.5" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="414.5" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
+  <rect x="437.0" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="456.0" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
+  <rect x="478.5" y="242" width="38" height="33" rx="4" fill="#225bc4" stroke="none"/>
+  <text x="497.5" y="265" class="key" fill="#ffffff" text-anchor="middle">1</text>
+  <rect x="520.0" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="539.0" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
+  <rect x="561.5" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="580.5" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
+  <rect x="603.0" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="622.0" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
+  <rect x="644.5" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="663.5" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
+  <rect x="686.0" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="705.0" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
+  <rect x="727.5" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="746.5" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
+  <rect x="769.0" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="788.0" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
+  <rect x="810.5" y="242" width="38" height="33" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="829.5" y="265" class="byte" fill="#50637a" text-anchor="middle">0</text>
+  <path d="M32 297H848" fill="none" stroke="#dae3ec" stroke-width="1"/>
+  <text x="32" y="339" class="key" fill="#12243b" text-anchor="start">0   caxhe</text>
+  <path d="M160 333h30m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
+  <text x="213" y="339" class="strong" fill="#a34320" text-anchor="start">Reject at byte 2</text>
+  <text x="456" y="339" class="key" fill="#12243b" text-anchor="start">7   cache</text>
+  <path d="M584 333h30m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
+  <text x="637" y="339" class="strong" fill="#08766f" text-anchor="start">Return offset 7</text>
+</svg>

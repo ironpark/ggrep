@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="392" viewBox="0 0 880 392" role="img" aria-labelledby="title desc">
+  <title id="title">Time to search one subtitle file</title>
+  <desc id="desc">Median of five runs. SIMD reduces literal search time at one worker. The DFA query gains primarily from more workers.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif }
+    .title { font-size: 24px; font-weight: 700; letter-spacing: -0.4px }
+    .label { font-size: 13px; font-weight: 700; letter-spacing: 1.3px }
+    .body { font-size: 16px }
+    .strong { font-size: 16px; font-weight: 600 }
+    .number, .key, .byte { font-family: "SFMono-Regular", Menlo, Consolas, monospace; font-size: 16px }
+    .key { font-weight: 600 }
+    .byte { font-size: 15px }
+  </style>
+  <rect x="1" y="1" width="878" height="390" rx="12" fill="#ffffff" stroke="#dae3ec"/>
+  <text x="32" y="46" class="title" fill="#12243b" text-anchor="start">Time to search one subtitle file</text>
+  <text x="848" y="45" class="number" fill="#50637a" text-anchor="end">Apple M5 Ultra  /  ms</text>
+  <path d="M32 67H848" fill="none" stroke="#dae3ec" stroke-width="1"/>
+  <text x="32" y="100" class="label" fill="#50637a" text-anchor="start">BUILD</text>
+  <text x="207" y="100" class="label" fill="#50637a" text-anchor="start">MEDIAN ELAPSED TIME</text>
+  <text x="848" y="100" class="body" fill="#50637a" text-anchor="end">Lower is better</text>
+  <text x="32" y="129" class="strong" fill="#12243b" text-anchor="start">Sherlock Holmes</text>
+  <text x="32" y="152" class="byte" fill="#50637a" text-anchor="start">nosimd  -j1</text>
+  <rect x="207" y="141" width="164.76" height="12" rx="3" fill="#304966" stroke="none"/>
+  <text x="848" y="152" class="number" fill="#12243b" text-anchor="end">189.38</text>
+  <text x="32" y="175" class="byte" fill="#50637a" text-anchor="start">simd    -j1</text>
+  <rect x="207" y="164" width="116.68" height="12" rx="3" fill="#225bc4" stroke="none"/>
+  <text x="848" y="175" class="number" fill="#12243b" text-anchor="end">134.12</text>
+  <text x="32" y="198" class="byte" fill="#50637a" text-anchor="start">simd    -j4</text>
+  <rect x="207" y="187" width="75.77" height="12" rx="3" fill="#327eaa" stroke="none"/>
+  <text x="848" y="198" class="number" fill="#12243b" text-anchor="end">87.09</text>
+  <text x="32" y="221" class="byte" fill="#50637a" text-anchor="start">simd    -j8</text>
+  <rect x="207" y="210" width="54.44" height="12" rx="3" fill="#08766f" stroke="none"/>
+  <text x="848" y="221" class="number" fill="#12243b" text-anchor="end">62.58</text>
+  <path d="M32 232H848" fill="none" stroke="#dae3ec" stroke-width="1"/>
+  <text x="32" y="255" class="strong" fill="#12243b" text-anchor="start">Seven runs of five word characters</text>
+  <text x="32" y="278" class="byte" fill="#50637a" text-anchor="start">nosimd  -j1</text>
+  <rect x="207" y="267" width="524.27" height="12" rx="3" fill="#304966" stroke="none"/>
+  <text x="848" y="278" class="number" fill="#12243b" text-anchor="end">602.61</text>
+  <text x="32" y="301" class="byte" fill="#50637a" text-anchor="start">simd    -j1</text>
+  <rect x="207" y="290" width="526.49" height="12" rx="3" fill="#225bc4" stroke="none"/>
+  <text x="848" y="301" class="number" fill="#12243b" text-anchor="end">605.16</text>
+  <text x="32" y="324" class="byte" fill="#50637a" text-anchor="start">simd    -j4</text>
+  <rect x="207" y="313" width="189.0" height="12" rx="3" fill="#327eaa" stroke="none"/>
+  <text x="848" y="324" class="number" fill="#12243b" text-anchor="end">217.24</text>
+  <text x="32" y="347" class="byte" fill="#50637a" text-anchor="start">simd    -j8</text>
+  <rect x="207" y="336" width="124.23" height="12" rx="3" fill="#08766f" stroke="none"/>
+  <text x="848" y="347" class="number" fill="#12243b" text-anchor="end">142.79</text>
+</svg>

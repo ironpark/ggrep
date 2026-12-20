@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="337" viewBox="0 0 880 337" role="img" aria-labelledby="title desc">
+  <title id="title">Independent scans, ordered output</title>
+  <desc id="desc">Line-aligned chunks contain three, two and four terminators. A prefix sum gives start lines one, four and six. Workers finish out of order and the writer emits A B C.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif }
+    .title { font-size: 24px; font-weight: 700; letter-spacing: -0.4px }
+    .label { font-size: 13px; font-weight: 700; letter-spacing: 1.3px }
+    .body { font-size: 16px }
+    .strong { font-size: 16px; font-weight: 600 }
+    .number, .key, .byte { font-family: "SFMono-Regular", Menlo, Consolas, monospace; font-size: 16px }
+    .key { font-weight: 600 }
+    .byte { font-size: 15px }
+  </style>
+  <rect x="1" y="1" width="878" height="335" rx="12" fill="#ffffff" stroke="#dae3ec"/>
+  <text x="32" y="46" class="title" fill="#12243b" text-anchor="start">Independent scans, ordered output</text>
+  <text x="848" y="45" class="number" fill="#50637a" text-anchor="end">Example  /  -n</text>
+  <path d="M32 67H848" fill="none" stroke="#dae3ec" stroke-width="1"/>
+  <rect x="32" y="90" width="264" height="43" rx="4" fill="#12243b" stroke="none"/>
+  <text x="164" y="117" class="strong" fill="#ffffff" text-anchor="middle">Chunk A   /   3 newlines</text>
+  <path d="M164 137v18m-5-5 5 5 5-5" fill="none" stroke="#50637a" stroke-width="1.5"/>
+  <rect x="32" y="163" width="264" height="39" rx="4" fill="#e8f0fe" stroke="none"/>
+  <text x="164" y="188" class="key" fill="#225bc4" text-anchor="middle">First line  1</text>
+  <rect x="308" y="90" width="264" height="43" rx="4" fill="#304966" stroke="none"/>
+  <text x="440" y="117" class="strong" fill="#ffffff" text-anchor="middle">Chunk B   /   2 newlines</text>
+  <path d="M440 137v18m-5-5 5 5 5-5" fill="none" stroke="#50637a" stroke-width="1.5"/>
+  <rect x="308" y="163" width="264" height="39" rx="4" fill="#e8f0fe" stroke="none"/>
+  <text x="440" y="188" class="key" fill="#225bc4" text-anchor="middle">First line  4</text>
+  <rect x="584" y="90" width="264" height="43" rx="4" fill="#12243b" stroke="none"/>
+  <text x="716" y="117" class="strong" fill="#ffffff" text-anchor="middle">Chunk C   /   4 newlines</text>
+  <path d="M716 137v18m-5-5 5 5 5-5" fill="none" stroke="#50637a" stroke-width="1.5"/>
+  <rect x="584" y="163" width="264" height="39" rx="4" fill="#e8f0fe" stroke="none"/>
+  <text x="716" y="188" class="key" fill="#225bc4" text-anchor="middle">First line  6</text>
+  <text x="32" y="243" class="label" fill="#50637a" text-anchor="start">WORKERS FINISH</text>
+  <text x="32" y="299" class="label" fill="#50637a" text-anchor="start">WRITER EMITS</text>
+  <rect x="232" y="219" width="189" height="37" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="326" y="243" class="key" fill="#304966" text-anchor="middle">B</text>
+  <path d="M424 238h15m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
+  <rect x="443" y="219" width="189" height="37" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="537" y="243" class="key" fill="#304966" text-anchor="middle">C</text>
+  <path d="M635 238h15m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
+  <rect x="654" y="219" width="189" height="37" rx="4" fill="#f4f7fb" stroke="none"/>
+  <text x="748" y="243" class="key" fill="#304966" text-anchor="middle">A</text>
+  <rect x="232" y="274" width="189" height="37" rx="4" fill="#e4f6f2" stroke="none"/>
+  <text x="326" y="298" class="key" fill="#08766f" text-anchor="middle">A</text>
+  <path d="M424 293h15m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
+  <rect x="443" y="274" width="189" height="37" rx="4" fill="#e4f6f2" stroke="none"/>
+  <text x="537" y="298" class="key" fill="#08766f" text-anchor="middle">B</text>
+  <path d="M635 293h15m-6-5 6 5-6 5" fill="none" stroke="#50637a" stroke-width="1.6"/>
+  <rect x="654" y="274" width="189" height="37" rx="4" fill="#e4f6f2" stroke="none"/>
+  <text x="748" y="298" class="key" fill="#08766f" text-anchor="middle">C</text>
+</svg>

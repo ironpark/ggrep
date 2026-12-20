@@ -2,6 +2,8 @@
 
 Eligible directory searches use the v3 index by default. The [current cache measurements](cache.md#benchmarks) compare `--cache` with `--no-cache` on the same binary. The ripgrep comparison and its chart retain the original v2 Linux-tree results. The grep, find and fd reports use v3.
 
+For a direct comparison of builds with and without the SIMD experiment, see the [kernel benchmarks](simd-design.md#kernel-benchmarks) and [single-file CLI measurements](optimizations.md#measurements).
+
 | Benchmark Report | Target & Scope | Headline Result (Apple M5 Ultra, ARM64 NEON) |
 |---|---|---|
 | **[`gg` vs `ripgrep 16.0.0`](benchmarks/rg.md)** | 32 official `BurntSushi/ripgrep` corpora (OpenSubtitles EN/RU + Linux kernel tree uncached & v2 `--cache`) on macOS ARM64 & Windows AMD64 | **3.4×–32.2×** single-file (all cores); **1.1×** uncached / **4.2×–7.3×** cached on Linux kernel tree |

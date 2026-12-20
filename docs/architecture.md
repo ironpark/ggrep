@@ -2,65 +2,52 @@
 
 This document describes the internal architecture, SIMD search kernels, regex compilation pipeline, parallel execution model, and file I/O optimizations behind `ggrep`.
 
-## 1. Hardware SIMD Search Engine (`internal/simdsearch`)
+## 1. Hardware SIMD search (`internal/simdsearch`)
 
-`ggrep` leverages Go 1.27's experimental `simd` and `simd/archsimd` packages when compiled with `GOEXPERIMENT=simd`, while automatically falling back to pure-Go implementations (`//go:build !goexperiment.simd`) when built without it.
+The [optimization guide](optimizations.md) shows how to inspect a query with `--debug`. The [kernel design](simd-design.md) follows the byte comparisons, mask operations and fallback paths.
 
-### Platform Backends
-- **ARM64 NEON (`simd_arm64.go`)**: Uses `Uint8x16`, `LookupOrZero` (`TBL`), `ReduceMax` (`UMAXV`), and 4× unrolled 64-byte loops.
-- **AMD64 AVX-512 / AVX2 / SSE (`simd_amd64.go`)**: Runtime-dispatched AVX-512 ZMM (`Uint8x64`, 128-byte unrolled `IndexByte`/`CountByte`/`Memmem`/`Teddy`) with automatic fallback to AVX2 (`Uint8x32`, `VPSHUFB`, `VPMOVMSKB`) and SSE2.
-- **Portable SIMD (`simd_generic.go`)**: Uses the portable `simd` package for other architectures compiled with `GOEXPERIMENT=simd`.
-- **Pure-Go Fallback (`simd_nosimd.go`)**: Standard Go / `bytes` implementations used automatically when `GOEXPERIMENT=simd` is not set.
+Go 1.27 builds with `GOEXPERIMENT=simd` select ARM64 NEON, AMD64 runtime dispatch or the portable backend. Building with `GOEXPERIMENT=nosimd` selects the fallback implementation. The [backend table](simd-design.md#backends) explains which operations delegate to the standard library.
 
-### Core Kernels
-- **Vectorized Byte Primitives**: `IndexByte`, `IndexByte2`, `IndexByte3`, `LastIndexByte`, `CountByte`, `IndexRange`, `IndexNonASCII`, and `ASCIISet` (~110+ GB/s single-core on Apple Silicon).
-- **Two-Rarest-Bytes SIMD `Memmem` & `MemmemCaseFold`**: Ranks needle bytes by English/source-code frequency to pick the two rarest anchor bytes for vectorized candidate scanning (36–55 GB/s single-core on Apple Silicon).
-- **Slim Teddy SIMD Multi-Pattern Matcher**:
-  - 1-, 2-, and 3-byte nibble lookup tables supporting up to 64 patterns across 8 buckets.
-  - Automatic UTF-8 continuation-byte offset selection (`pickTeddyOffsets`) to avoid high false-positive rates on multi-byte scripts such as Cyrillic or Greek (whose leading bytes are heavily clustered at `0xD0`/`0xD1`).
-  - Fold-aware Unicode case-insensitive Teddy (`NewTeddyUnicodeFold`): instead of expanding case combinations, every same-length case variant of a rune is ORed into the nibble tables at its byte position, so lanes can sit on rare continuation bytes anywhere in the pattern (Cyrillic continuation bytes are ranked by letter frequency). Candidates are verified by comparing packed UTF-8 encodings. Variants of a different UTF-8 length (e.g. `о`/U+1C82, `s`/`ſ`, `k`/Kelvin sign) go to a reserved escape bucket whose lane 0 matches only their lead bytes, so the same SIMD scan flags them for full fold-aware matching at no extra cost per byte.
-  - Automatic dense-DFA **Aho-Corasick** fallback when matching more than 64 patterns.
+- [Byte scans](simd-design.md#byte-scans) locate line boundaries, count terminators, detect NULs and filter byte classes.
+- [Memmem](simd-design.md#two-anchor-substring-search) tests two offsets of a literal across multiple candidate starts, then verifies each surviving start.
+- [Slim Teddy](simd-design.md#slim-teddy) tests up to three offsets against bucket masks for up to 64 literals. The Unicode variant handles folds that change UTF-8 width through a dedicated escape bucket. Larger eligible fixed-string sets use Aho–Corasick.
 
-## 2. AST-Driven Regex Optimizer & Byte-Level Lazy DFA (`internal/matcher`, `internal/dfa`)
+## 2. Regex optimization and the byte-level lazy DFA (`internal/matcher`, `internal/dfa`)
 
-### AST Analysis & Strategy Selection (`internal/matcher`)
-Every pattern is parsed via `regexp/syntax` and lowered to the fastest matching strategy:
-- **Direct SIMD Bypass**: Pure literals (ASCII & UTF-8), literal alternations (including finite expansion of `regexp/syntax`-factored alternations), and Unicode case-folded literals/alternations bypass Go's `regexp` engine completely (`simd-memmem`, `simd-teddy`, `aho-corasick`).
-- **SIMD Prefilters**: Extracts prefix literals, required inner literals, alternation prefix sets, ASCII byte classes (`simd-asciiset`), or non-ASCII UTF-8 prefilters (e.g., `\p{Greek}` -> `simd-nonascii`) to narrow candidates before running full verification.
-- **ripgrep Semantics**: Supports Rust/ripgrep inline `(?-u)` / `(?u)` Unicode flags and Unicode `\w` / `-w` word boundaries.
-- Use `gg --debug <pattern>` to inspect the selected strategy and prefilter for any pattern.
+### Strategy selection
 
-### Byte-Level Lazy DFA (`internal/dfa`)
-For literal-free regexes (including full Unicode `\w`), `ggrep` compiles the pattern into a pure-Go UTF-8 **Byte-Level Lazy DFA**:
-- **Compressed Byte Equivalence Classes**: Reduces alphabet width before table construction.
-- **DAG Deduplication & Class-Major Transition Table**: Layouts transitions so each per-byte step has a single register-offset load on the critical dependency chain.
-- **Absorbing-Sentinel 4× Unrolled Loop**: Avoids per-byte branch checks during hot scanning.
-- **Two Interleaved Scan Streams**: Advances two line-aligned halves of each 256 KB window in a single loop so their dependent load chains overlap out-of-order, while still reporting matches in strict file order.
-- **Shift-DFA Hot-State Accelerator** (`shift.go`): On inputs of 1 MB or more, a 64 KB sample is profiled and, if the 14 most visited states cover at least 99% of it, they are packed into one `uint64` row per input byte (4-bit slot fields, after Per Vognsen's shift-based DFA), so each byte costs `s = (rows[b] >> s) & 0x3C`: a shift and an AND instead of a dependent load. Three line-aligned streams run in lock step; transitions to any other state go to an absorbing escape slot and are handled by the table DFA until the stream is hot again. The accelerator is skipped when coverage is low (e.g. Unicode `\w` over Cyrillic text) and dropped if escapes exceed 1 per 64 bytes. Only classes present in the sample get precomputed transitions; the rest escape. English `no_literal`: ~2.1 → ~3.2 GB/s single-core.
-- **Per-Worker Pooled State Caches**: Eliminates contention across goroutines (~2.1 GB/s single-core table scan, ~55× faster than Go stdlib `regexp`).
+The [matcher](../internal/matcher/matcher.go) can compile fixed strings directly. For regexes it normalizes case, Unicode and boundary options, then analyzes the syntax tree. Pure literal plans can handle matching directly. Required substrings and selective byte classes can instead narrow the lines sent to a verifier.
+
+![For cache followed by digits, the literal prefilter selects cacheX and cache42. Only cache42 matches the regex.](assets/simd-prefilter.svg)
+
+See the [strategy examples](optimizations.md#strategy-selection) for the corresponding debug labels.
+
+### Lazy DFA
+
+Without a selective prefilter, eligible expressions can use a [lazy DFA](simd-design.md#lazy-dfa). The byte NFA compiler shares repeated instructions and groups equivalent bytes. Each scan borrows a transition cache. A class-major table and interleaved scans overlap independent loads while preserving line order.
+
+The [shift DFA](simd-design.md#shift-dfa) profiles the input and packs frequently visited transitions into 64-bit rows. It switches back to the table when escapes become expensive. Unsupported expressions and excessive cache flushes can fall back to Go regex evaluation.
 
 ### Pure-Go PCRE Backreference & Lookaround VM (`internal/backref`)
 Patterns that use PCRE constructs outside RE2 — numbered/named backreferences (`\1`–`\9`, `\k<name>`, `(?P=name)`), positive/negative lookahead (`(?=...)`, `(?!...)`), lookbehind (`(?<=...)`, `(?<!...)`), and atomic groups (`(?>...)`) — are compiled by a zero-dependency pure-Go bytecode VM:
 - **Collision-Free Sentinel Rewriting**: PCRE constructs are rewritten to dynamically chosen Plane-16 Private Use Area sentinel runes (guaranteeing zero collision with any literal rune in the pattern), parsed via `regexp/syntax`, and lowered to a compact VM program with per-pattern capture slot remapping.
-- **O(1) Fixed-Byte-Length Lookbehind**: At compile time, `fixedUTF8ByteLen` computes the exact UTF-8 byte length of lookbehind sub-expressions (accounting for `SimpleFold` multi-length variants like `k`/`K` and `s`/`ſ`), letting `(?<=...)`/`(?<!...)` verify at `pos - fixedLen` in O(1) instead of scanning backward from `0..pos`.
+- **Fixed-width lookbehind** — When `fixedUTF8ByteLen` proves the byte width, the [VM](../internal/backref/backref.go) computes `pos - fixedLen` in constant time and verifies the subexpression there. Variable-width lookbehinds can require trying earlier UTF-8 boundaries.
 - **SIMD Prefiltering & Trigram Index Compatibility**: `WildcardAST()` replaces PCRE sentinels with wildcards so `internal/matcher` extracts SIMD prefilter literals (`Memmem`/`Teddy`) and `internal/index` extracts trigram queries automatically before running the VM only on candidate lines.
 - **Shared ReDoS Step Budget**: Each `Match`/`Find` call enforces a single shared step budget (`500,000 + 32 × len(input)`) across all starting positions to prevent catastrophic backtracking stalls.
 
-## 3. Intra-File Parallel Search (`internal/searcher`)
+## 3. Intra-file parallel search (`internal/searcher`)
 
-While `ripgrep` parallelizes **across** files (one thread per file), it searches any individual file on a single thread. `ggrep` additionally parallelizes **within** large files:
-- Files **≥ 8 MB** are split into line-aligned chunks and searched concurrently across cores, then stitched back in strict order.
-- Output (line numbers, byte offsets, headings, colors, `-o`, `-r`, `--vimgrep`, `-c`, `-l`, `-q`) is byte-identical to a sequential scan.
-- Stateful or cross-line modes (`-A`/`-B`/`-C` context, `-v`, `--passthru`, `-m`, `-U`, and `--json`) run sequentially.
-- `-j N` caps both directory worker concurrency and per-file chunk concurrency.
+The [parallel searcher](optimizations.md#parallel-search) can split eligible buffers of at least 8 MiB at line boundaries. Workers claim chunks dynamically. When line numbers are needed, a parallel terminator count and prefix sum assign each chunk its first line. Ordered output buffers preserve file order even if workers finish out of order.
+
+Multiline search, a positive match limit, stop-on-nonmatch and JSON output keep a buffer sequential. Standard and vimgrep output also require independent lines without inversion, context or passthrough. Use `-j1` to compare with sequential execution.
 
 ## 4. Zero-Copy File I/O & Parallel Directory Walker (`internal/walker`, `internal/searcher`, `internal/ignore`, `internal/types`)
 
 ### Syscall & Buffer Optimizations
 - **Raw Unix File I/O**: Uses direct `open`/`fstat`/`read`/`mmap`/`close` syscalls with stack-allocated `Stat_t` and per-worker reusable scratch buffers, avoiding per-file `*os.File` and finalizer allocations.
 - **Adaptive `mmap` vs `read-first`**:
-  - Single large files auto-enable zero-copy `mmap` (≥ 64 KB).
-  - Multi-file directory searches auto-disable `mmap` (matching `rg`) and use a **`read-first`** path that skips `fstat()` for `< 128 KB` `DT_REG` files.
+  - The CLI enables mapping for a single explicit regular file. Eligible files of at least 64 KiB can use a read-only mapping.
+  - Directory searches default to reads. The Unix walker can [read known regular files](optimizations.md#file-access) into a reusable 128 KiB buffer before asking for metadata.
 - **Contention-Free Stats**: Per-worker non-atomic counters aggregated at completion instead of shared atomic increments.
 - **OS-Specific Directory Traversal**: Raw `SYS_OPENAT` + `Getdents` on Linux; `os.Open` + `ReadDir(-1)` on macOS (avoiding Go's emulated `Getdirentries` overhead).
 

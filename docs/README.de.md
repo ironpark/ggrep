@@ -16,13 +16,13 @@
 ## Highlights
 
 - **Hardware-SIMD-Suche**: ARM64 NEON, AMD64 AVX-512/AVX2/SSE und portables SIMD über Go 1.27 `GOEXPERIMENT=simd` (mit automatischem Pure-Go-Fallback) — Two-Rare-Bytes-`Memmem`, Slim-Teddy-Multi-Pattern-Suche und vektorisierte Bytesuche.
-- **AST-Regex-Optimierer, Lazy DFA & PCRE-VM**: Umgeht Go's `regexp` bei Literalen/Alternativen, extrahiert automatisch SIMD-Prefilter, führt literalfreie Regexes auf einem Pure-Go-UTF-8-Lazy-DFA aus (~55× schneller als Standard-`regexp`) und unterstützt Backreferences, O(1)-Lookbehind fester Länge, Lookahead und atomare Gruppen ohne externe Abhängigkeiten.
-- **Dateiinterne & Verzeichnis-Parallelität**: Teilt große Dateien (≥ 8 MB) über mehrere Kerne hinweg bei identischer sequenzieller Ausgabe, kombiniert mit einem parallelen Directory-Walker und verlustarmem Unix-I/O (`mmap` / `read-first`).
+- **AST-Regex-Optimierer, Lazy DFA & PCRE-VM** — Je nach Muster sucht der Matcher direkt nach Literalen, filtert Zeilen anhand erforderlicher Bytes oder verwendet einen bytebasierten Lazy DFA. Eine Go-VM verarbeitet Rückverweise, Lookarounds und atomare Gruppen.
+- **Dateiinterne & Verzeichnis-Parallelität**: Teilt große Dateien (≥ 8 MiB) über mehrere Kerne hinweg bei identischer sequenzieller Ausgabe, kombiniert mit einem parallelen Directory-Walker und verlustarmem Unix-I/O (`mmap` / `read-first`).
 - **Drop-in-`ripgrep` + Multi-Call-`grep`/`find`/`fd`**: Parst alle kurzen (42/42) und langen (108/108) Flags von `rg 16.0.0` sowie integrierte `--grep`-, parallele Zero-Stat-`--find`- und `--fd`-Modi inklusive `argv[0]`-Symlink-Dispatch.
 - **Persistenter `mmap`-Trigramm-Index**: In der CLI standardmäßig aktiviert (deaktivierbar über `--no-cache` / `GGREP_CACHE=0`) sowie per `ggrep.OpenIndex`-Go-API mit inkrementellem `RefreshStrict` / `RefreshManual` (`Invalidate`) für schnelle wiederholte Suchen und KI-Agenten.
 - **Go-Bibliothek, `io/fs.FS` & Standard-`regexp`-Drop-in**: Importierbares `package ggrep` (`Engine`, `SearchFS`, `OpenIndex`) sowie `github.com/ironpark/ggrep/regexp` als 1-Zeilen-Drop-in-Ersatz für Go's Standardpaket `regexp`.
 
-[Architektur](architecture.md) · [Cache und Invalidierung](cache.md) · [Aufbau und Algorithmen des v3-Index](trigram-index-design.md) · [Benchmarks](benchmarks.md)
+[Architektur](architecture.md) · [Suchoptimierung](optimizations.md) · [SIMD- und DFA-Design](simd-design.md) · [Cache und Invalidierung](cache.md) · [Aufbau und Algorithmen des v3-Index](trigram-index-design.md) · [Benchmarks](benchmarks.md)
 
 ## Installation
 
@@ -65,7 +65,7 @@ $env:GG_VERSION = "v0.9.0"; $env:GG_INSTALL_DIR = "$env:USERPROFILE\bin"; irm ht
 <summary><strong>Aus dem Quellcode bauen / <code>go install</code> (Go 1.27+)</strong></summary>
 
 - Lässt sich direkt mit normalem `go build` / `go get` kompilieren (Pure-Go-Fallback).
-- Mit **`GOEXPERIMENT=simd`** wird Hardware-SIMD-Beschleunigung für **ARM64 NEON** / **AMD64 AVX2** aktiviert.
+- Mit **`GOEXPERIMENT=simd`** wird Hardware-SIMD-Beschleunigung für **ARM64 NEON** / **AMD64 AVX2 / AVX-512** aktiviert.
 
 ```bash
 # In $GOPATH/bin installieren
@@ -307,9 +307,13 @@ gg --fd -e md "" . -x echo "{/.}" "{/}"
 
 `gg` liest optional eine INI/TOML-lite-Konfigurationsdatei unter `~/.config/ggrep/config` (macOS/Linux, bzw. `$XDG_CONFIG_HOME/ggrep/config`) oder `%APPDATA%\ggrep\config` (Windows; überschreibbar per `GGREP_CONFIG_PATH`). Vorrang: `CLI-Flags > Umgebungsvariablen > Konfigurationsdatei > Standard`.
 
-Im ripgrep-Modus überspringt `--no-config` die Einstellungen aus `[rg]`, `RIPGREP_CONFIG_PATH` und `[cache].enabled`. Der Index kann weiterhin `dir` und `max_size` lesen. Mit `--no-cache` lässt sich der Cache abschalten.
+Um den Standardmodus von `gg` (Standard: `rg`) zu ändern, setzen Sie `mode` (`rg`, `grep`, `egrep`, `fgrep`, `find`, `fd`) in der Konfigurationsdatei oder `GGREP_MODE` als Umgebungsvariable. Führende Modus-Flags (`--rg`, `--grep`, `--egrep`, `--fgrep`, `--find`, `--fd`), Multi-Call-Symlinks (`rg`/`grep`/`find`/`fd`) und Verwaltungsbefehle (`--cache-clear`, `--link*`, `--unlink*`, `--generate`) überschreiben den Standardmodus immer. `--no-config` überspringt `mode`, `[rg]`, `RIPGREP_CONFIG_PATH` und `[cache].enabled` (der Index kann weiterhin `dir` und `max_size` lesen; mit `--no-cache` lässt sich der Cache abschalten).
 
 ```ini
+# Standard-CLI-Modus für `gg`: rg (Standard), grep, egrep, fgrep, find, fd
+# Auch per GGREP_MODE=grep konfigurierbar; einmalig überschreibbar per `gg --rg ...`
+mode = "rg"
+
 [cache]
 enabled = true
 dir = ~/.cache/ggrep/v1

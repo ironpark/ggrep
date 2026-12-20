@@ -4,6 +4,8 @@ Head-to-head comparison of `github.com/ironpark/ggrep/regexp` against Go's stand
 
 ← Back to [Benchmarks Index](../benchmarks.md)
 
+For a direct comparison of builds with and without the SIMD experiment, see the [kernel benchmarks](../simd-design.md#kernel-benchmarks) and [single-file CLI measurements](../optimizations.md#measurements).
+
 ## Libraries Compared
 
 - **`github.com/ironpark/ggrep/regexp`**: Go 1.27 `GOEXPERIMENT=simd` (`Memmem`, Slim Teddy, `fastConcat`, AST prefilter, pure-Go Byte-Level Lazy DFA + Shift-DFA)
