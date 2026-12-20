@@ -49,7 +49,7 @@ Workloads #1–#8 run on a 1.01 MB realistic log buffer (1 match at end); #9–#
 | `MemmemCaseFold` (ASCII `-i` SIMD) | **35.7 GB/s** |
 | `Teddy` (3-byte multi-pattern SIMD) | **14.6 GB/s** |
 | `LazyDFA` (`\w{5}\s+...`, ASCII / Unicode) | **2.14 GB/s / 2.12 GB/s** (~55× Go `regexp`) |
-| `backref` fixed-length lookbehind (`(?<=prefix_)[0-9]+`, 522 B line) | **121.7 MB/s** (`4.29 µs/op`, **126×** vs variable-length `542.6 µs/op`) |
+| `backref` fixed-length lookbehind (`(?<=prefix_)[0-9]+`, 522 B line) | **3.40 GB/s** Match / **3.22 GB/s** FindIndex (`153 ns/op` / `162 ns/op`, **1,114×** vs variable-length `180.4 µs/op`) |
 
 ---
 
