@@ -769,11 +769,20 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 		hasRootDev  bool
 	}
 
-	var jobMu sync.Mutex
-	var queue []fdDirJob
-	cond := sync.NewCond(&jobMu)
-	inFlight := 0
-	waiters := 0
+	type fdWorkerDeque struct {
+		mu   sync.Mutex
+		jobs []fdDirJob
+		_pad [40]byte // avoid false sharing across worker deques
+	}
+	deques := make([]fdWorkerDeque, threads)
+	var pending atomic.Int64
+	var idleWorkers atomic.Int64
+	wakeup := make(chan struct{}, threads)
+	doneCh := make(chan struct{})
+	var closeDoneOnce sync.Once
+	closeDone := func() {
+		closeDoneOnce.Do(func() { close(doneCh) })
+	}
 	var stop atomic.Bool
 	var matchCount atomic.Int64
 	var hadError atomic.Bool
@@ -787,7 +796,16 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 
 	triggerStop := func() {
 		stop.Store(true)
-		cond.Broadcast()
+		closeDone()
+	}
+
+	signalWake := func() {
+		if idleWorkers.Load() > 0 {
+			select {
+			case wakeup <- struct{}{}:
+			default:
+			}
+		}
 	}
 
 	emitMatch := func(diskPath, displayPath string, mode fs.FileMode, fi os.FileInfo) {
@@ -1012,7 +1030,8 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 		} else {
 			display = strings.TrimRight(root, "/\\")
 		}
-		queue = append(queue, fdDirJob{
+		pending.Add(1)
+		deques[0].jobs = append(deques[0].jobs, fdDirJob{
 			diskPath:    absRoot,
 			displayPath: display,
 			depth:       0,
@@ -1023,72 +1042,118 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 		})
 	}
 
+	// stealOne steals the shallowest (FIFO front) job from another worker's deque.
+	stealOne := func(self int) (fdDirJob, bool) {
+		for off := 1; off < threads; off++ {
+			victim := (self + off) % threads
+			d := &deques[victim]
+			d.mu.Lock()
+			if len(d.jobs) > 0 {
+				j := d.jobs[0]
+				// Shift slice head; reset backing array when empty to avoid unbounded growth.
+				copy(d.jobs, d.jobs[1:])
+				d.jobs = d.jobs[:len(d.jobs)-1]
+				d.mu.Unlock()
+				return j, true
+			}
+			d.mu.Unlock()
+		}
+		return fdDirJob{}, false
+	}
+
 	var wg sync.WaitGroup
-	for range threads {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			var localQ []fdDirJob
-			var localOut strings.Builder
-			localOut.Grow(32 * 1024)
-			flushLocal := func() {
-				if localOut.Len() > 0 {
-					outMu.Lock()
-					_, _ = bw.WriteString(localOut.String())
-					outMu.Unlock()
-					localOut.Reset()
-				}
-			}
-			defer flushLocal()
-
-			pushChild := func(j fdDirJob) {
-				if len(localQ) > 0 {
-					jobMu.Lock()
-					if waiters > 0 || len(queue) == 0 {
-						queue = append(queue, j)
-						jobMu.Unlock()
-						cond.Signal()
-						return
+	if pending.Load() > 0 {
+		for wid := range threads {
+			wg.Add(1)
+			go func(id int) {
+				defer wg.Done()
+				myDeque := &deques[id]
+				var localOut strings.Builder
+				localOut.Grow(32 * 1024)
+				flushLocal := func() {
+					if localOut.Len() > 0 {
+						outMu.Lock()
+						_, _ = bw.WriteString(localOut.String())
+						outMu.Unlock()
+						localOut.Reset()
 					}
-					jobMu.Unlock()
 				}
-				localQ = append(localQ, j)
-			}
+				defer flushLocal()
 
-			for {
-				jobMu.Lock()
-				waiters++
-				for len(queue) == 0 && inFlight > 0 && !stop.Load() {
-					cond.Wait()
+				pushChild := func(j fdDirJob) {
+					pending.Add(1)
+					myDeque.mu.Lock()
+					myDeque.jobs = append(myDeque.jobs, j)
+					myDeque.mu.Unlock()
+					signalWake()
 				}
-				waiters--
-				if stop.Load() || (len(queue) == 0 && inFlight == 0) {
-					cond.Broadcast()
-					jobMu.Unlock()
-					return
-				}
-				localQ = append(localQ, queue[len(queue)-1])
-				queue = queue[:len(queue)-1]
-				inFlight++
-				jobMu.Unlock()
 
-				for len(localQ) > 0 && !stop.Load() {
-					job := localQ[len(localQ)-1]
-					localQ = localQ[:len(localQ)-1]
-
-					f, err := os.Open(job.diskPath)
-					if err != nil {
-						fmt.Fprintf(stderr, "gg --fd: %s: %v\n", job.diskPath, err)
-						hadError.Store(true)
-						continue
+				popLocal := func() (fdDirJob, bool) {
+					myDeque.mu.Lock()
+					n := len(myDeque.jobs)
+					if n == 0 {
+						myDeque.mu.Unlock()
+						return fdDirJob{}, false
 					}
-					entries, err := f.ReadDir(-1)
-					_ = f.Close()
-					if err != nil {
-						fmt.Fprintf(stderr, "gg --fd: %s: %v\n", job.diskPath, err)
-						hadError.Store(true)
-						continue
+					j := myDeque.jobs[n-1]
+					myDeque.jobs = myDeque.jobs[:n-1]
+					myDeque.mu.Unlock()
+					return j, true
+				}
+
+				for !stop.Load() {
+					job, ok := popLocal()
+					if !ok {
+						job, ok = stealOne(id)
 					}
+					if !ok {
+						flushLocal()
+						idleWorkers.Add(1)
+						// Double-check after advertising idle state to guarantee zero missed wakeups.
+						if job, ok = popLocal(); !ok {
+							job, ok = stealOne(id)
+						}
+						if ok {
+							idleWorkers.Add(-1)
+						} else if pending.Load() == 0 || stop.Load() {
+							idleWorkers.Add(-1)
+							closeDone()
+							return
+						} else {
+							select {
+							case <-wakeup:
+								idleWorkers.Add(-1)
+								continue
+							case <-doneCh:
+								idleWorkers.Add(-1)
+								return
+							}
+						}
+					}
+
+					func() {
+						defer func() {
+							if pending.Add(-1) == 0 {
+								closeDone()
+							}
+						}()
+						if stop.Load() {
+							return
+						}
+
+						f, err := os.Open(job.diskPath)
+						if err != nil {
+							fmt.Fprintf(stderr, "gg --fd: %s: %v\n", job.diskPath, err)
+							hadError.Store(true)
+							return
+						}
+						entries, err := f.ReadDir(-1)
+						_ = f.Close()
+						if err != nil {
+							fmt.Fprintf(stderr, "gg --fd: %s: %v\n", job.diskPath, err)
+							hadError.Store(true)
+							return
+						}
 
 					diskPrefix := job.diskPath
 					if !strings.HasSuffix(diskPrefix, pathSep) && !strings.HasSuffix(diskPrefix, "/") {
@@ -1328,20 +1393,13 @@ func runFd(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 						}
 					}
 
-					if localOut.Len() >= 24*1024 {
-						flushLocal()
-					}
+						if localOut.Len() >= 24*1024 {
+							flushLocal()
+						}
+					}()
 				}
-
-				flushLocal()
-				jobMu.Lock()
-				inFlight--
-				if inFlight == 0 && len(queue) == 0 {
-					cond.Broadcast()
-				}
-				jobMu.Unlock()
-			}
-		}()
+			}(wid)
+		}
 	}
 
 	wg.Wait()

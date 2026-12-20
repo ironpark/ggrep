@@ -3,7 +3,7 @@ BINARY ?= gg
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS ?= -s -w -X github.com/ironpark/ggrep/internal/cli.Version=$(VERSION)
 
-.PHONY: build test bench bench-regexp-ecosystem bench-charts install clean check-amd64 benchsuite-download benchsuite-linux benchsuite-subtitles benchsuite-all
+.PHONY: build test bench bench-fd bench-regexp-ecosystem bench-charts install clean check-amd64 benchsuite-download benchsuite-linux benchsuite-subtitles benchsuite-all
 
 build:
 	GOEXPERIMENT=$(GOEXPERIMENT) go build -ldflags="$(LDFLAGS)" -o $(BINARY) ./cmd/gg
@@ -14,6 +14,9 @@ test:
 bench:
 	GOEXPERIMENT=$(GOEXPERIMENT) go test -run=^$$ -bench=. -benchmem ./internal/simdsearch ./internal/dfa ./internal/backref ./internal/ignore ./internal/printer ./internal/searcher ./internal/index ./internal/types ./regexp
 	GOEXPERIMENT=$(GOEXPERIMENT) go test -run=^$$ -bench='^Benchmark(Prefilter|MatcherStrategies)' -benchmem ./internal/matcher
+
+bench-fd: build
+	python3 bench/bench_fd.py --gg ./$(BINARY)
 
 bench-regexp-ecosystem:
 	cd bench/regexp && GOEXPERIMENT=$(GOEXPERIMENT) go test -run=^$$ -bench=. -benchmem
