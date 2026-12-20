@@ -1018,11 +1018,11 @@ func runFindParallel(
 	var jobMu sync.Mutex
 	var queue []findDirJob
 	cond := sync.NewCond(&jobMu)
-	var pending atomic.Int64
+	var pending int
 
 	enqueue := func(j findDirJob) {
-		pending.Add(1)
 		jobMu.Lock()
+		pending++
 		queue = append(queue, j)
 		jobMu.Unlock()
 		cond.Signal()
@@ -1084,7 +1084,10 @@ func runFindParallel(
 	if rootState.hadError {
 		hadErr.Store(true)
 	}
-	if pending.Load() == 0 {
+	jobMu.Lock()
+	hasWork := pending > 0
+	jobMu.Unlock()
+	if !hasWork {
 		return
 	}
 
@@ -1110,10 +1113,10 @@ func runFindParallel(
 
 			for {
 				jobMu.Lock()
-				for len(queue) == 0 && pending.Load() > 0 {
+				for len(queue) == 0 && pending > 0 {
 					cond.Wait()
 				}
-				if len(queue) == 0 && pending.Load() == 0 {
+				if len(queue) == 0 && pending == 0 {
 					jobMu.Unlock()
 					return
 				}
@@ -1123,9 +1126,12 @@ func runFindParallel(
 
 				processJob := func() {
 					defer func() {
-						if pending.Add(-1) == 0 {
+						jobMu.Lock()
+						pending--
+						if pending == 0 {
 							cond.Broadcast()
 						}
+						jobMu.Unlock()
 					}()
 					nEntries, err := slab.ReadDir(job.dirPath)
 					if err != nil {

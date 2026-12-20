@@ -876,6 +876,13 @@ func TestHomunFindVsSystemFindParity(t *testing.T) {
 	if err != nil {
 		t.Skip("system find not found in PATH")
 	}
+	if ver, _ := exec.Command(findBin, "--version").CombinedOutput(); strings.Contains(string(ver), "ggrep") {
+		if _, err := os.Stat("/usr/bin/find"); err == nil {
+			findBin = "/usr/bin/find"
+		} else {
+			t.Skip("find in PATH points to ggrep and /usr/bin/find is unavailable")
+		}
+	}
 
 	dir := makeModeFixture(t)
 	termGen := gen.OneOf(
