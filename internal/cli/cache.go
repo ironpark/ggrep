@@ -43,6 +43,62 @@ func cacheEnabled(opts Options) (enabled bool, explicit bool) {
 	return resolveCacheEnabled(opts.UseCache, opts.NoConfig)
 }
 
+func resolveTrustIndex(flag bool, noConfig bool) bool {
+	if flag {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(index.EnvTrustIndex))) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	}
+	if !noConfig {
+		if cfg := index.LoadConfig(); cfg.Cache.Trust != nil {
+			return *cfg.Cache.Trust
+		}
+	}
+	return false
+}
+
+// openCLIIndex opens a v3 index with unified --trust-index and detached one-shot
+// background build support. When cache is implicit (not explicit --cache/--cache-rebuild)
+// and no valid .idx exists on disk, it spawns a detached background builder and returns
+// an error so the current CLI invocation falls back to live walking with zero blocking.
+func openCLIIndex(
+	root, cacheDir string,
+	scope index.Scope,
+	explicit, forceRebuild, trustIndex, allowColdBuild, debug bool,
+	threads int,
+	stderr io.Writer,
+) (*index.Index, error) {
+	refreshMode := index.RefreshStrict
+	if trustIndex {
+		refreshMode = index.RefreshManual
+	}
+	bgMode := !forceRebuild && bgBuildEnabled(explicit)
+	openExistingOnly := !allowColdBuild || bgMode
+
+	idx, err := index.Open(context.Background(), index.OpenConfig{
+		Root:                    root,
+		CacheDir:                cacheDir,
+		Scope:                   scope,
+		RefreshMode:             refreshMode,
+		TrustExistingOnOpen:     trustIndex,
+		OpenExistingOnly:        openExistingOnly,
+		DisableInProcessCompact: true,
+		ForceRebuild:            forceRebuild,
+		Threads:                 threads,
+	})
+	if err != nil {
+		if allowColdBuild && bgMode {
+			spawnBackgroundIndexBuild(root, cacheDir, scope, debug, stderr)
+		}
+		return nil, err
+	}
+	return idx, nil
+}
+
 func canUseCLICache(opts Options, fsPaths []string, explicit bool) (rootArg string, reason string, ok bool) {
 	if opts.FollowSymlinks {
 		return "", "follow-symlinks", false
@@ -124,8 +180,11 @@ func clearCache(cacheDir string) (removed int, bytesFreed int64, dir string, err
 		name := e.Name()
 		isCacheFile := strings.HasSuffix(name, ".idx") ||
 			strings.HasSuffix(name, ".idx.lock") ||
+			strings.HasSuffix(name, ".idx.bg.lock") ||
+			strings.HasSuffix(name, ".idx.delta") ||
 			strings.HasSuffix(name, ".idx.head") ||
-			(strings.HasPrefix(name, ".ggrep-idx-") && strings.HasSuffix(name, ".tmp"))
+			(strings.HasPrefix(name, ".ggrep-idx-") && strings.HasSuffix(name, ".tmp")) ||
+			(strings.HasPrefix(name, ".ggrep-delta-") && strings.HasSuffix(name, ".tmp"))
 		if !isCacheFile {
 			continue
 		}
@@ -181,14 +240,8 @@ func trySearchWithIndex(
 		ExtraIgnoreFiles:     opts.ExtraIgnoreFiles,
 	}
 
-	idx, err := index.Open(context.Background(), index.OpenConfig{
-		Root:         rootArg,
-		CacheDir:     opts.CacheDir,
-		Scope:        scope,
-		RefreshMode:  index.RefreshStrict,
-		ForceRebuild: opts.CacheRebuild,
-		Threads:      threads,
-	})
+	trust := resolveTrustIndex(opts.TrustIndex, opts.NoConfig)
+	idx, err := openCLIIndex(rootArg, opts.CacheDir, scope, explicit, opts.CacheRebuild, trust, true, opts.Debug, threads, stderr)
 	if err != nil {
 		if opts.Debug && stderr != nil {
 			fmt.Fprintf(stderr, "DEBUG: index open failed, falling back (%v)\n", err)
@@ -207,6 +260,9 @@ func trySearchWithIndex(
 			fmt.Fprintf(stderr, "DEBUG: index query failed, falling back (%v)\n", err)
 		}
 		return false
+	}
+	if !trust && idx.NeedsCompaction() && bgBuildEnabled(false) {
+		spawnBackgroundIndexBuild(rootArg, opts.CacheDir, scope, opts.Debug, stderr)
 	}
 
 	absRoot := idx.Root()
@@ -377,15 +433,8 @@ func tryListFilesWithIndex(
 		ExtraIgnoreFiles:     opts.ExtraIgnoreFiles,
 	}
 
-	idx, err := index.Open(context.Background(), index.OpenConfig{
-		Root:             rootArg,
-		CacheDir:         opts.CacheDir,
-		Scope:            scope,
-		RefreshMode:      index.RefreshStrict,
-		OpenExistingOnly: !explicit && !opts.CacheRebuild,
-		ForceRebuild:     opts.CacheRebuild,
-		Threads:          threads,
-	})
+	trust := resolveTrustIndex(opts.TrustIndex, opts.NoConfig)
+	idx, err := openCLIIndex(rootArg, opts.CacheDir, scope, explicit, opts.CacheRebuild, trust, explicit || opts.CacheRebuild, opts.Debug, threads, stderr)
 	if err != nil {
 		return false, false
 	}

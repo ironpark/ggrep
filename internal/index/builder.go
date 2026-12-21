@@ -801,6 +801,7 @@ func buildIndexLocked(ctx context.Context, absRoot string, cfg BuildConfig) erro
 	if err := publishIndexFile(tmpPath, cfg.IndexPath); err != nil {
 		return err
 	}
+	_ = os.Remove(cfg.IndexPath + ".delta")
 	syncDir(idxDir)
 	evictCacheLRU(idxDir, cfg.IndexPath, cfg.MaxCacheBytes)
 	success = true
@@ -870,11 +871,14 @@ func cleanStaleTemps(dir string) {
 	}
 	cutoff := time.Now().Add(-staleTempAge)
 	for _, e := range ents {
-		if !strings.HasPrefix(e.Name(), ".ggrep-idx-") || !strings.HasSuffix(e.Name(), ".tmp") {
+		name := e.Name()
+		isTmp := (strings.HasPrefix(name, ".ggrep-idx-") || strings.HasPrefix(name, ".ggrep-delta-")) &&
+			strings.HasSuffix(name, ".tmp")
+		if !isTmp {
 			continue
 		}
 		if fi, err := e.Info(); err == nil && fi.ModTime().Before(cutoff) {
-			_ = os.Remove(filepath.Join(dir, e.Name()))
+			_ = os.Remove(filepath.Join(dir, name))
 		}
 	}
 }

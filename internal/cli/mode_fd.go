@@ -79,6 +79,7 @@ type fdOptions struct {
 	UseCache       *bool     // --cache / --no-cache (nil = consult GGREP_CACHE)
 	CacheDir       string    // --cache-dir
 	CacheRebuild   bool      // --cache-rebuild
+	TrustIndex     bool      // --trust-index
 	ShowHelp       bool
 	ShowVer        bool
 }
@@ -398,6 +399,8 @@ func applyFdLongFlag(o *fdOptions, name, eqVal string, hasEq bool, nextVal func(
 	case "cache-rebuild":
 		o.CacheRebuild = true
 		o.UseCache = new(true)
+	case "trust-index":
+		o.TrustIndex = true
 	case "base-directory":
 		v, err := nextVal()
 		if err != nil {

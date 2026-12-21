@@ -17,6 +17,7 @@ type batchRefreshResult struct {
 func refreshDirsAndFilesBatch(
 	_ context.Context,
 	_ *parsedIdx,
+	_ *deltaSegment,
 	_ string,
 	_ string,
 	_ map[uint32]struct{},

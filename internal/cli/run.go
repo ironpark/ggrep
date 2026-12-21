@@ -678,6 +678,8 @@ OUTPUT MODES:
       --files                Print each file that would be searched
       --stats                Print search statistics
       --cache / --no-cache   Enable/disable persistent mmap index cache (default: on; env: GGREP_CACHE=0)
+                             (cold starts build in background by default; set GGREP_CACHE_BG=0 for sync)
+      --trust-index          Skip per-run metadata refresh and trust existing index (env: GGREP_TRUST_INDEX=1)
       --cache-dir=PATH       Override index cache directory (env: GGREP_CACHE_DIR)
       --cache-rebuild        Force full index rebuild
       --cache-clear          Delete ggrep index cache files from cache directory

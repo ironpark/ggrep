@@ -269,8 +269,9 @@ gg -F -e "foo" -e "bar" -e "baz"
 gg -t go "archsimd"
 gg -g "*.rs" -g "!**/target/**" "fn main"
 
-# 永続 mmap トライグラムインデックス（デフォルト有効、macOS/Linux は ~/.cache/ggrep/v1 に保存）
+# 永続 mmap トライグラムインデックス（デフォルト有効、初回はバックグラウンド構築、小規模変更は .idx.delta に増分保存）
 gg "PM_RESUME" ./linux
+gg --trust-index "PM_RESUME" ./linux       # 毎回の stat 検証を省略（または GGREP_TRUST_INDEX=1）
 gg --cache-rebuild "PM_RESUME" ./linux
 # gg --cache-clear   # キャッシュディレクトリ内の全ルートのキャッシュを削除
 gg --no-cache "init_task_struct" ./linux   # または GGREP_CACHE=0
@@ -316,6 +317,7 @@ mode = "rg"
 
 [cache]
 enabled = true
+trust = false
 dir = ~/.cache/ggrep/v1
 max_size = 2G
 

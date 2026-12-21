@@ -14,6 +14,7 @@ func TestParseConfig(t *testing.T) {
 # Global comment
 [cache]
 enabled = false # inline comment
+trust = true
 dir = "~/custom-ggrep-cache"
 max_size = "512M"
 
@@ -33,6 +34,9 @@ unknown = "ignored"
 	}
 	if cfg.Cache.Enabled == nil || *cfg.Cache.Enabled {
 		t.Fatalf("Cache.Enabled = %v, want false", cfg.Cache.Enabled)
+	}
+	if cfg.Cache.Trust == nil || !*cfg.Cache.Trust {
+		t.Fatalf("Cache.Trust = %v, want true", cfg.Cache.Trust)
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		wantDir := filepath.Join(home, "custom-ggrep-cache")

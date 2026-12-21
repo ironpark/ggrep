@@ -269,8 +269,9 @@ gg -F -e "foo" -e "bar" -e "baz"
 gg -t go "archsimd"
 gg -g "*.rs" -g "!**/target/**" "fn main"
 
-# Persistent mmap trigram index (enabled by default; ~/.cache/ggrep/v1 on macOS/Linux, zero repo pollution)
+# Persistent mmap trigram index (enabled by default; cold starts build in background, small edits persist to .idx.delta)
 gg "PM_RESUME" ./linux
+gg --trust-index "PM_RESUME" ./linux       # Skip per-run stat refresh (or GGREP_TRUST_INDEX=1)
 gg --cache-rebuild "PM_RESUME" ./linux
 # gg --cache-clear   # Clear all roots in the cache directory
 gg --no-cache "init_task_struct" ./linux   # or GGREP_CACHE=0
@@ -316,6 +317,7 @@ mode = "rg"
 
 [cache]
 enabled = true
+trust = false
 dir = ~/.cache/ggrep/v1
 max_size = 2G
 

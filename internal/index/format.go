@@ -439,6 +439,39 @@ func (p *parsedIdx) lookupFileIDBytes(target []byte) (uint32, bool) {
 	return 0, false
 }
 
+// hasDir checks whether relPath exists in the sorted DirTable (root "." is at index 0).
+func (p *parsedIdx) hasDir(relPath string) bool {
+	if p.hdr.DirCount == 0 {
+		return false
+	}
+	if relPath == "." || relPath == "" {
+		pb, err := p.dirPathBytes(0)
+		return err == nil && len(pb) == 1 && pb[0] == '.'
+	}
+	target := []byte(relPath)
+	lo := uint32(0)
+	if pb, err := p.dirPathBytes(0); err == nil && len(pb) == 1 && pb[0] == '.' {
+		lo = 1
+	}
+	hi := p.hdr.DirCount
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		pb, err := p.dirPathBytes(mid)
+		if err != nil {
+			return false
+		}
+		cmp := bytes.Compare(pb, target)
+		if cmp < 0 {
+			lo = mid + 1
+		} else if cmp > 0 {
+			hi = mid
+		} else {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *parsedIdx) fileMetaRaw(id uint32) (size, mtimeNs, ctimeNs int64, dev, ino uint64, flags uint32) {
 	b := p.fileTable[uint64(id)*FileEntrySize:]
 	size = int64(binary.LittleEndian.Uint64(b[8:16]))

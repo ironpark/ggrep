@@ -16,9 +16,13 @@ const EnvConfigPath = "GGREP_CONFIG_PATH"
 // EnvMode overrides the default CLI mode ("rg", "grep", "egrep", "fgrep", "find", "fd").
 const EnvMode = "GGREP_MODE"
 
+// EnvTrustIndex enables trusted-index mode (skip per-run metadata refresh; 1/true/yes/on).
+const EnvTrustIndex = "GGREP_TRUST_INDEX"
+
 // CacheConfig holds settings from the [cache] section of the ggrep config file.
 type CacheConfig struct {
 	Enabled *bool
+	Trust   *bool
 	Dir     string
 	MaxSize int64 // 0 = unset (use DefaultMaxCacheBytes); < 0 = disabled
 }
@@ -290,6 +294,10 @@ func ParseConfig(r io.Reader) (Config, error) {
 			case "enabled":
 				if b, ok := parseConfigBool(unquoteConfigVal(val)); ok {
 					cfg.Cache.Enabled = &b
+				}
+			case "trust", "trust_index", "trust-index":
+				if b, ok := parseConfigBool(unquoteConfigVal(val)); ok {
+					cfg.Cache.Trust = &b
 				}
 			case "dir":
 				if d := strings.TrimSpace(unquoteConfigVal(val)); d != "" {

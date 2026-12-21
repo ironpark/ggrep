@@ -3,11 +3,13 @@ package cli
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMain(m *testing.M) {
@@ -16,13 +18,19 @@ func TestMain(m *testing.M) {
 		prevCache := os.Getenv("GGREP_CACHE_DIR")
 		prevCfg := os.Getenv("GGREP_CONFIG_PATH")
 		prevMode := os.Getenv("GGREP_MODE")
+		prevTrust := os.Getenv("GGREP_TRUST_INDEX")
+		prevBG := os.Getenv("GGREP_CACHE_BG")
 		_ = os.Setenv("GGREP_CACHE_DIR", dir)
 		_ = os.Setenv("GGREP_CONFIG_PATH", filepath.Join(dir, "nonexistent-config"))
 		_ = os.Setenv("GGREP_MODE", "")
+		_ = os.Setenv("GGREP_TRUST_INDEX", "")
+		_ = os.Setenv("GGREP_CACHE_BG", "0")
 		code := m.Run()
 		_ = os.Setenv("GGREP_CACHE_DIR", prevCache)
 		_ = os.Setenv("GGREP_CONFIG_PATH", prevCfg)
 		_ = os.Setenv("GGREP_MODE", prevMode)
+		_ = os.Setenv("GGREP_TRUST_INDEX", prevTrust)
+		_ = os.Setenv("GGREP_CACHE_BG", prevBG)
 		_ = os.RemoveAll(dir)
 		os.Exit(code)
 	}
@@ -288,5 +296,184 @@ func TestFilesCacheParityAndFreshness(t *testing.T) {
 	}
 	if !strings.Contains(freshOut.String(), "brand_new.go") {
 		t.Fatalf("expected brand_new.go in cached --files output, got:\n%s", freshOut.String())
+	}
+}
+
+func TestTrustIndexAcrossModesAndConfig(t *testing.T) {
+	repo := t.TempDir()
+	cacheDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "alpha.txt"), []byte("initial_trust_token\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build base indexes explicitly for both default (rg/fd) and hidden+no-ignore (grep/find) scopes.
+	var out, errBuf bytes.Buffer
+	if code := Run([]string{"--cache", "--cache-dir", cacheDir, "initial_trust_token", repo}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("initial rg build failed: code=%d err=%s", code, errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"--grep", "--cache", "--cache-dir", cacheDir, "-r", "initial_trust_token", repo}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("initial grep build failed: code=%d err=%s", code, errBuf.String())
+	}
+
+	// Add a brand new file after the indexes were built.
+	time.Sleep(15 * time.Millisecond)
+	if err := os.WriteFile(filepath.Join(repo, "brand_new.txt"), []byte("unseen_under_trust_token\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Default strict mode must immediately find the new file (and persist delta for both scopes).
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"--cache", "--cache-dir", cacheDir, "unseen_under_trust_token", repo}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("strict rg mode failed to find new file: code=%d err=%s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "brand_new.txt") {
+		t.Fatalf("expected brand_new.txt in strict rg search, got: %s", out.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"--grep", "--cache", "--cache-dir", cacheDir, "-r", "unseen_under_trust_token", repo}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("strict grep mode failed to find new file: code=%d err=%s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "brand_new.txt") {
+		t.Fatalf("expected brand_new.txt in strict grep search, got: %s", out.String())
+	}
+
+	// Add another file AFTER the strict run persisted delta.
+	time.Sleep(15 * time.Millisecond)
+	if err := os.WriteFile(filepath.Join(repo, "post_delta.txt"), []byte("skipped_by_trust_mode\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. --trust-index skips refresh, so post_delta.txt is NOT seen yet across gg, --files, --grep, --find, --fd.
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"rg", []string{"--cache", "--trust-index", "--cache-dir", cacheDir, "skipped_by_trust_mode", repo}},
+		{"grep", []string{"--grep", "--cache", "--trust-index", "--cache-dir", cacheDir, "-r", "skipped_by_trust_mode", repo}},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		code := Run(tc.args, nil, &out, &errBuf)
+		if code == 0 || strings.Contains(out.String(), "post_delta.txt") {
+			t.Fatalf("%s --trust-index unexpectedly saw unindexed post_delta.txt (code=%d out=%q)", tc.name, code, out.String())
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"files", []string{"--cache", "--trust-index", "--cache-dir", cacheDir, "--files", repo}},
+		{"fd", []string{"--fd", "--cache", "--trust-index", "--cache-dir", cacheDir, ".", repo}},
+		{"find", []string{"--find", "--cache", "--trust-index", "--cache-dir", cacheDir, repo}},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		code := Run(tc.args, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("%s --trust-index failed: code=%d err=%s", tc.name, code, errBuf.String())
+		}
+		if strings.Contains(out.String(), "post_delta.txt") {
+			t.Fatalf("%s --trust-index unexpectedly listed post_delta.txt: %s", tc.name, out.String())
+		}
+		if !strings.Contains(out.String(), "brand_new.txt") {
+			t.Fatalf("%s --trust-index missed delta entry brand_new.txt: %s", tc.name, out.String())
+		}
+	}
+
+	// 3. GGREP_TRUST_INDEX=1 and [cache].trust = true resolution.
+	t.Setenv("GGREP_TRUST_INDEX", "1")
+	if !resolveTrustIndex(false, false) {
+		t.Fatalf("expected resolveTrustIndex=true for GGREP_TRUST_INDEX=1")
+	}
+	t.Setenv("GGREP_TRUST_INDEX", "")
+	cfgPath := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(cfgPath, []byte("[cache]\ntrust = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GGREP_CONFIG_PATH", cfgPath)
+	if !resolveTrustIndex(false, false) {
+		t.Fatalf("expected resolveTrustIndex=true for [cache].trust=true")
+	}
+	if resolveTrustIndex(false, true) {
+		t.Fatalf("expected resolveTrustIndex=false with --no-config")
+	}
+}
+
+func TestDetachedBackgroundIndexBuildEndToEnd(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping real binary background build test in -short mode")
+	}
+	binName := "gg"
+	if runtime.GOOS == "windows" {
+		binName = "gg.exe"
+	}
+	binPath := filepath.Join(t.TempDir(), binName)
+	buildCmd := exec.Command("go", "build", "-o", binPath, "../../cmd/gg")
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build cmd/gg failed: %v\n%s", err, string(out))
+	}
+
+	repo := t.TempDir()
+	cacheDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "hello.txt"), []byte("detached_bg_magic_needle\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	env := append(os.Environ(),
+		"GGREP_CACHE=1",
+		"GGREP_CACHE_BG=1",
+		"GGREP_CACHE_DIR="+cacheDir,
+		"GGREP_TRUST_INDEX=0",
+		"GGREP_CONFIG_PATH="+filepath.Join(t.TempDir(), "missing-config"),
+	)
+
+	// 1. Cold run: must return match immediately without hanging on stdout/stderr pipe,
+	//    while spawning a detached background builder.
+	cmd := exec.Command(binPath, "-n", "detached_bg_magic_needle", repo)
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("cold bg search failed: %v\n%s", err, string(out))
+	}
+	if !strings.Contains(string(out), "detached_bg_magic_needle") {
+		t.Fatalf("cold bg search missed needle: %s", string(out))
+	}
+
+	// 2. Poll until detached background builder publishes the .idx file.
+	deadline := time.Now().Add(10 * time.Second)
+	foundIdx := false
+	for time.Now().Before(deadline) {
+		ents, _ := os.ReadDir(cacheDir)
+		for _, e := range ents {
+			if strings.HasSuffix(e.Name(), ".idx") {
+				foundIdx = true
+				break
+			}
+		}
+		if foundIdx {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !foundIdx {
+		t.Fatalf("detached background builder did not produce .idx in %s within timeout", cacheDir)
+	}
+
+	// 3. Second run must hit the background-built index cleanly.
+	cmd2 := exec.Command(binPath, "--debug", "-n", "detached_bg_magic_needle", repo)
+	cmd2.Env = env
+	out2, err := cmd2.CombinedOutput()
+	if err != nil {
+		t.Fatalf("warm search failed: %v\n%s", err, string(out2))
+	}
+	if !strings.Contains(string(out2), "detached_bg_magic_needle") {
+		t.Fatalf("warm search missed needle: %s", string(out2))
+	}
+	if strings.Contains(string(out2), "spawned background index builder") {
+		t.Fatalf("warm search should have hit existing .idx without respawning bg builder:\n%s", string(out2))
 	}
 }

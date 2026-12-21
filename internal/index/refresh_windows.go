@@ -34,6 +34,7 @@ type batchRefreshResult struct {
 func refreshDirsAndFilesBatch(
 	ctx context.Context,
 	p *parsedIdx,
+	delta *deltaSegment,
 	absRoot string,
 	rootBase string,
 	deletedOverlay map[uint32]struct{},
@@ -114,19 +115,45 @@ func refreshDirsAndFilesBatch(
 
 					f, oerr := os.Open(disk)
 					if oerr != nil {
+						if delta != nil {
+							if dd, ok := delta.dirByPath[string(pb)]; ok && dd.Deleted {
+								continue
+							}
+						}
 						localDeletedDirs = append(localDeletedDirs, strings.Clone(string(pb)))
 						continue
 					}
 					dm, dok := fstatFast(f)
 					if !dok || !dm.IsDir {
 						_ = f.Close()
+						if delta != nil {
+							if dd, ok := delta.dirByPath[string(pb)]; ok && dd.Deleted {
+								continue
+							}
+						}
 						localDeletedDirs = append(localDeletedDirs, strings.Clone(string(pb)))
 						continue
 					}
-					mtimeNs, ctimeNs, dev, ino := p.dirMetaRaw(uint32(i))
-					racyDir := isRacyTimestamp(mtimeNs, p.hdr.BuiltAtUnixNs)
-					if racyDir || dm.MtimeNs != mtimeNs || dm.CtimeNs != ctimeNs || dm.Ino != ino || dm.Dev != dev {
-						localChangedDirs = append(localChangedDirs, strings.Clone(string(pb)))
+					if delta != nil {
+						if dd, ok := delta.dirByPath[string(pb)]; ok {
+							if dd.Deleted || isRacyTimestamp(dd.Meta.MtimeNs, delta.builtAtNs) ||
+								dm.MtimeNs != dd.Meta.MtimeNs || dm.CtimeNs != dd.Meta.CtimeNs ||
+								dm.Ino != dd.Meta.Ino || dm.Dev != dd.Meta.Dev {
+								localChangedDirs = append(localChangedDirs, strings.Clone(string(pb)))
+							}
+						} else {
+							mtimeNs, ctimeNs, dev, ino := p.dirMetaRaw(uint32(i))
+							racyDir := isRacyTimestamp(mtimeNs, p.hdr.BuiltAtUnixNs)
+							if racyDir || dm.MtimeNs != mtimeNs || dm.CtimeNs != ctimeNs || dm.Ino != ino || dm.Dev != dev {
+								localChangedDirs = append(localChangedDirs, strings.Clone(string(pb)))
+							}
+						}
+					} else {
+						mtimeNs, ctimeNs, dev, ino := p.dirMetaRaw(uint32(i))
+						racyDir := isRacyTimestamp(mtimeNs, p.hdr.BuiltAtUnixNs)
+						if racyDir || dm.MtimeNs != mtimeNs || dm.CtimeNs != ctimeNs || dm.Ino != ino || dm.Dev != dev {
+							localChangedDirs = append(localChangedDirs, strings.Clone(string(pb)))
+						}
 					}
 
 					if fileCount == 0 {

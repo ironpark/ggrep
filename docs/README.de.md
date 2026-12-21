@@ -269,8 +269,9 @@ gg -F -e "foo" -e "bar" -e "baz"
 gg -t go "archsimd"
 gg -g "*.rs" -g "!**/target/**" "fn main"
 
-# Persistenter mmap-Trigramm-Index (standardmäßig aktiv, ~/.cache/ggrep/v1 unter macOS/Linux)
+# Persistenter mmap-Trigramm-Index (standardmäßig aktiv; Kaltstart baut im Hintergrund, kleine Änderungen landen in .idx.delta)
 gg "PM_RESUME" ./linux
+gg --trust-index "PM_RESUME" ./linux       # Stat-Prüfung pro Aufruf überspringen (oder GGREP_TRUST_INDEX=1)
 gg --cache-rebuild "PM_RESUME" ./linux
 # gg --cache-clear   # Cache für alle Suchwurzeln im Cache-Verzeichnis löschen
 gg --no-cache "init_task_struct" ./linux   # oder GGREP_CACHE=0
@@ -316,6 +317,7 @@ mode = "rg"
 
 [cache]
 enabled = true
+trust = false
 dir = ~/.cache/ggrep/v1
 max_size = 2G
 

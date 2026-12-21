@@ -85,14 +85,8 @@ func tryRunFindWithCache(
 		NoIgnore:      true,
 	}
 
-	idx, err := index.Open(context.Background(), index.OpenConfig{
-		Root:         absRoot,
-		CacheDir:     opts.CacheDir,
-		Scope:        scope,
-		RefreshMode:  index.RefreshStrict,
-		ForceRebuild: opts.CacheRebuild,
-		Threads:      threads,
-	})
+	trust := resolveTrustIndex(opts.TrustIndex, false)
+	idx, err := openCLIIndex(absRoot, opts.CacheDir, scope, explicit, opts.CacheRebuild, trust, true, false, threads, stderr)
 	if err != nil {
 		return false
 	}

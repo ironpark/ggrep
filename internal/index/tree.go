@@ -49,7 +49,11 @@ func (idx *Index) WalkCachedTree(
 	}
 	defer snap.release()
 
-	if len(snap.overlay.dirtyPaths) > 0 || len(snap.overlay.deletedIDs) > 0 {
+	if len(snap.overlay.dirtyPaths) > 0 || len(snap.overlay.deletedIDs) > 0 || len(snap.overlay.deletedDeltaIDs) > 0 {
+		return false, nil
+	}
+	hasDelta := snap.delta != nil && !snap.delta.isEmpty()
+	if hasDelta && idx.cfg.RefreshMode == RefreshStrict {
 		return false, nil
 	}
 
@@ -102,6 +106,11 @@ func (idx *Index) WalkCachedTree(
 						return nil
 					}
 					uid := uint32(id)
+					if hasDelta {
+						if _, tomb := snap.delta.tombstones[uid]; tomb {
+							continue
+						}
+					}
 					flags := p.fileFlags(uid)
 					if (flags & FlagDeleted) != 0 {
 						continue
@@ -135,6 +144,11 @@ func (idx *Index) WalkCachedTree(
 					if len(pb) == 0 || (len(pb) == 1 && pb[0] == '.') {
 						continue
 					}
+					if hasDelta {
+						if dd, ok := snap.delta.dirByPath[string(pb)]; ok && dd.Deleted {
+							continue
+						}
+					}
 					rel := unsafe.String(&pb[0], len(pb))
 					if !visit(wid, rel, EntryDir) {
 						stopped.Store(true)
@@ -150,6 +164,38 @@ func (idx *Index) WalkCachedTree(
 		}(w, fStart, fEnd, dStart, dEnd)
 	}
 	wg.Wait()
+
+	// Emit delta entries & newly added delta directories in RefreshManual (--trust-index) mode.
+	if hasDelta && !stopped.Load() && firstErr.Load() == nil && ctx.Err() == nil {
+		for _, e := range snap.delta.entries {
+			if stopped.Load() || ctx.Err() != nil {
+				break
+			}
+			if (e.Flags & FlagDeleted) != 0 {
+				continue
+			}
+			kind := EntryFile
+			if (e.Flags & FlagSymlink) != 0 {
+				kind = EntrySymlink
+			}
+			if !visit(0, e.RelPath, kind) {
+				stopped.Store(true)
+				break
+			}
+		}
+		for _, d := range snap.delta.dirs {
+			if stopped.Load() || ctx.Err() != nil {
+				break
+			}
+			if d.Deleted || d.RelPath == "." || d.RelPath == "" || p.hasDir(d.RelPath) {
+				continue
+			}
+			if !visit(0, d.RelPath, EntryDir) {
+				stopped.Store(true)
+				break
+			}
+		}
+	}
 
 	if ep := firstErr.Load(); ep != nil {
 		return false, *ep

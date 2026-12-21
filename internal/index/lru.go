@@ -88,8 +88,14 @@ func resolveMaxCacheBytes(maxBytes int64) int64 {
 // cacheGroupKey maps any ggrep cache artifact filename to its logical base "<hash>.idx" key.
 // Unrelated files in the directory return ("", false) and are never touched.
 func cacheGroupKey(name string) (string, bool) {
+	if strings.HasSuffix(name, ".idx.bg.lock") {
+		return strings.TrimSuffix(name, ".bg.lock"), true
+	}
 	if strings.HasSuffix(name, ".idx.lock") {
 		return strings.TrimSuffix(name, ".lock"), true
+	}
+	if strings.HasSuffix(name, ".idx.delta") {
+		return strings.TrimSuffix(name, ".delta"), true
 	}
 	if strings.HasSuffix(name, ".idx.head") {
 		return strings.TrimSuffix(name, ".head"), true
@@ -203,6 +209,15 @@ func evictCacheLRU(cacheDir, keepIndexPath string, maxBytes int64) (evicted int,
 		lk, locked, lerr := acquireFileLock(lockPath, true)
 		if lerr != nil || !locked {
 			continue
+		}
+		bgLockPath := filepath.Join(cacheDir, g.key+".bg.lock")
+		if _, statErr := os.Stat(bgLockPath); statErr == nil {
+			bglk, bglocked, bglerr := acquireFileLock(bgLockPath, true)
+			if bglerr != nil || !bglocked {
+				lk.Unlock()
+				continue
+			}
+			bglk.Unlock()
 		}
 
 		allRemoved := true

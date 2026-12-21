@@ -67,6 +67,7 @@ type grepOptions struct {
 	UseCache       *bool
 	CacheDir       string
 	CacheRebuild   bool
+	TrustIndex     bool
 	ShowHelp       bool
 	ShowVer        bool
 }
@@ -514,6 +515,8 @@ func applyGrepLongFlag(o *grepOptions, name, eqVal string, hasEq bool, nextVal f
 	case "cache-rebuild":
 		o.CacheRebuild = true
 		o.UseCache = new(true)
+	case "trust-index":
+		o.TrustIndex = true
 	case "binary", "mmap", "no-mmap":
 		// Accepted for GNU grep compatibility.
 	default:

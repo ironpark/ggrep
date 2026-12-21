@@ -73,14 +73,8 @@ func tryRunGrepWithCache(
 		NoIgnore:      true,
 	}
 
-	idx, err := index.Open(context.Background(), index.OpenConfig{
-		Root:         absRoot,
-		CacheDir:     opts.CacheDir,
-		Scope:        scope,
-		RefreshMode:  index.RefreshStrict,
-		ForceRebuild: opts.CacheRebuild,
-		Threads:      threads,
-	})
+	trust := resolveTrustIndex(opts.TrustIndex, false)
+	idx, err := openCLIIndex(absRoot, opts.CacheDir, scope, explicit, opts.CacheRebuild, trust, true, false, threads, nil)
 	if err != nil {
 		return false
 	}
@@ -93,6 +87,9 @@ func tryRunGrepWithCache(
 	})
 	if err != nil {
 		return false
+	}
+	if !trust && idx.NeedsCompaction() && bgBuildEnabled(false) {
+		spawnBackgroundIndexBuild(absRoot, opts.CacheDir, scope, false, nil)
 	}
 
 	dispRoot := strings.TrimRight(rootArg, "/\\")

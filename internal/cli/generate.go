@@ -39,7 +39,7 @@ var completionLongFlags = []string{
 	"--pcre2-version", "--pre", "--pre-glob", "--pretty", "--quiet", "--regex-size-limit",
 	"--regexp", "--replace", "--rg", "--search-zip", "--set-mode", "--smart-case", "--sort", "--sort-files",
 	"--sortr", "--stats", "--stop-on-nonmatch", "--text", "--threads", "--trace",
-	"--trim", "--type", "--type-add", "--type-clear", "--type-list", "--type-not",
+	"--trim", "--trust-index", "--type", "--type-add", "--type-clear", "--type-list", "--type-not",
 	"--unicode", "--unlink", "--unlink-all", "--unlink-fd", "--unlink-find", "--unlink-grep",
 	"--unlink-rg", "--unrestricted", "--version", "--vimgrep", "--with-filename",
 	"--word-regexp",

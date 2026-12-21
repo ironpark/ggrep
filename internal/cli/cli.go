@@ -129,6 +129,7 @@ type Options struct {
 	CacheDir     string
 	CacheRebuild bool
 	CacheClear   bool
+	TrustIndex   bool
 	SetMode      string
 	LinkRg       bool
 	UnlinkRg     bool
@@ -908,6 +909,8 @@ func applyLongFlag(o *Options, name string, nextVal func() (string, error)) erro
 	case "cache-rebuild":
 		o.CacheRebuild = true
 		o.UseCache = new(true)
+	case "trust-index":
+		o.TrustIndex = true
 	case "cache-clear":
 		o.CacheClear = true
 	case "force-rg":

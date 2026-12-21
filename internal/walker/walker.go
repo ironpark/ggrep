@@ -45,6 +45,7 @@ type Config struct {
 	PathSeparator        string
 	ErrWriter            io.Writer
 	OnDir                func(diskPath string)
+	SkipDir              func(diskPath string) bool
 	OnSymlink            func(diskPath string)
 	OnErr                func(path string, err error)
 }
@@ -529,6 +530,9 @@ func processDirRaw(
 			// Owned strings required because dirJob outlives this directory's dirBuf!
 			ownedName := string(buf[nOff : nOff+nLen])
 			childDisk := joinFast(job.diskPath, ownedName)
+			if cfg.SkipDir != nil && cfg.SkipDir(childDisk) {
+				continue
+			}
 			if cfg.OneFileSystem && job.hasRootDev {
 				if fi, serr := os.Lstat(childDisk); serr == nil {
 					if dev, ok := getDeviceID(childDisk, fi); ok && dev != job.rootDev {

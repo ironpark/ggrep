@@ -45,6 +45,7 @@ type findGlobalOpts struct {
 	UseCache     *bool
 	CacheDir     string
 	CacheRebuild bool
+	TrustIndex   bool
 	ShowHelp     bool
 	ShowVer      bool
 }
@@ -813,6 +814,9 @@ func (p *findParser) parsePrimary() (findExpr, error) {
 		p.opts.CacheRebuild = true
 		p.opts.UseCache = new(true)
 		return &findFuncExpr{fn: func(_ *findEntry, _ *findEvalState) bool { return true }}, nil
+	case "--trust-index":
+		p.opts.TrustIndex = true
+		return &findFuncExpr{fn: func(_ *findEntry, _ *findEvalState) bool { return true }}, nil
 	case "--cache-dir":
 		v, err := p.nextArg(tok)
 		if err != nil {
@@ -853,6 +857,9 @@ func runFind(argv []string, _ io.Reader, stdout, stderr io.Writer) int {
 		case "--cache-rebuild":
 			opts.CacheRebuild = true
 			opts.UseCache = new(true)
+			i++
+		case "--trust-index":
+			opts.TrustIndex = true
 			i++
 		case "--cache-dir":
 			if i+1 >= len(argv) {

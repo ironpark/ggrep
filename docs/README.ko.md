@@ -269,8 +269,9 @@ gg -F -e "foo" -e "bar" -e "baz"
 gg -t go "archsimd"
 gg -g "*.rs" -g "!**/target/**" "fn main"
 
-# 영속 mmap 트라이그램 인덱스 (기본 활성화, macOS·Linux는 ~/.cache/ggrep/v1 저장, 저장소 오염 없음)
+# 영속 mmap 트라이그램 인덱스 (기본 활성화, 콜드 스타트 시 백그라운드 빌드, 소규모 변경은 .idx.delta 증분 유지)
 gg "PM_RESUME" ./linux
+gg --trust-index "PM_RESUME" ./linux       # 매 실행 stat 검증 생략 (또는 GGREP_TRUST_INDEX=1)
 gg --cache-rebuild "PM_RESUME" ./linux
 # gg --cache-clear   # 캐시 디렉터리에 있는 모든 검색 루트의 캐시 삭제
 gg --no-cache "init_task_struct" ./linux   # 또는 GGREP_CACHE=0
@@ -316,6 +317,7 @@ mode = "rg"
 
 [cache]
 enabled = true
+trust = false
 dir = ~/.cache/ggrep/v1
 max_size = 2G
 

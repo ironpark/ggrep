@@ -44,6 +44,8 @@ func dispatchLeadingModeFlag(argv []string, stdin io.Reader, stdout, stderr io.W
 		return 0, false
 	}
 	switch argv[0] {
+	case internalBuildIndexFlag:
+		return runInternalBuildIndex(argv[1:]), true
 	case "--rg":
 		return runRipgrep(argv[1:], stdin, stdout, stderr), true
 	case "--grep":

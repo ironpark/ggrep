@@ -1,6 +1,6 @@
 # How ggrep caches searches (index v3)
 
-Caching is **on by default** for eligible directory searches. The first search builds an index outside the repository. Later searches can use it to skip files that cannot match. The biggest savings come from searching the same tree repeatedly for distinctive strings.
+Caching is **on by default** for eligible directory searches. On a cold repository (no valid index on disk yet), an implicit default-on search returns results immediately via a live walk while spawning a detached one-shot background builder (`gg --internal-build-index`) that builds the index outside the repository and exits. Later searches reuse that index to skip files that cannot match. Explicit `--cache` or `--cache-rebuild` (or `GGREP_CACHE_BG=0`) builds synchronously. The biggest savings come from searching the same tree repeatedly for distinctive strings.
 
 The index stores paths, metadata and short byte sequences. It keeps no copies of source files, matching lines or previous results. **Every content match comes from a live file.**
 
@@ -17,12 +17,14 @@ The index stores paths, metadata and short byte sequences. It keeps no copies of
 Run these from a project directory. Use `--debug` in the default search mode to see how many candidates survive path filtering.
 
 ```sh
-gg --debug 'OpenIndex' .          # Build on first use, reuse on later runs
+gg --debug 'OpenIndex' .          # Cold run serves live + builds in background; later runs reuse index
+gg --cache 'OpenIndex' .          # Build synchronously on cold start (deterministic scripts/benchmarks)
+gg --trust-index 'OpenIndex' .    # Skip per-run metadata stat checks (fastest on static repos)
 gg --no-cache 'OpenIndex' .       # Compare with a live walk
 gg --cache-rebuild 'OpenIndex' .  # Replace the index for this root and scope
 ```
 
-Use `--cache` to override a disabled default. For a one-off search of a large tree, `--no-cache` avoids the initial build cost.
+Use `--cache` to override a disabled default or force a synchronous cold build. Use `--trust-index` (or `GGREP_TRUST_INDEX=1` / `[cache].trust = true`) when searching a static or read-only repository where per-run metadata verification is unnecessary. For a one-off search of a large tree without leaving a background build running, pass `--no-cache`.
 
 > [!WARNING]
 > `gg --cache-clear` removes cache files for **all roots** in the selected cache directory. It matches filenames such as `*.idx`, including unrelated files with that suffix. Use a dedicated directory for `--cache-dir`. To refresh just one project, run a search with `--cache-rebuild`.
@@ -99,17 +101,18 @@ The [v3 design document](trigram-index-design.md) explains each decision in deta
 
 ## Invalidation
 
-The on-disk index is a **base snapshot**. Content searches record ordinary changes in an in-memory **overlay**. The overlay masks stale file IDs (`deletedIDs`) and adds paths that must be searched directly (`dirtyPaths`). An edit needs both operations, as `util.go` shows above.
+The on-disk `.idx` is a **base snapshot**. When a small fraction of files change (`<= max(256, fileCount / 20)`), a full-root strict refresh writes a compact, CRC32C-verified **delta sidecar** (`.idx.delta`) storing tombstoned base IDs, updated/new/deleted directory metadata, and trigram postings for only the modified and added files. Future CLI runs load `.idx.delta` automatically, getting trigram pruning on changed files without rebuilding the base `.idx`. Scoped subpath refreshes, manual `Invalidate` calls, or changes exceeding the delta budget use an in-memory **overlay** (`deletedIDs` + `dirtyPaths`), and trigger compaction once accumulated changes exceed the threshold.
 
 | Event | Content search in strict mode | Cached tree walk |
 | --- | --- | --- |
-| Missing index, invalid header or scope mismatch on open | Build a new index | Build a new index |
-| File edited in place, directory unchanged | Mask the old ID and check the live path | Reuse the path and type if tree checks pass |
-| Directory entries change | Discover in-scope additions and mask removed IDs | Fall back to a live walk |
+| Missing index on implicit default-on search | Serve immediately via live walk + spawn detached background builder | Live walk |
+| Missing index on explicit `--cache` / `--cache-rebuild` | Build a new index synchronously | Build a new index synchronously |
+| File edited in place, directory unchanged | Index changed file into `.idx.delta` (tombstone old base ID) | Reuse the path and type if tree checks pass (or live walk if delta present) |
+| Directory entries change | Scan only changed/new directories (`SkipDir` skips unchanged subtrees) and update `.idx.delta` | Fall back to a live walk |
 | Tracked ignore input changes | Rebuild because the set of eligible files may change | Fall back to a live walk |
-| Overlay already contains changes | Apply the overlay to the candidates | Fall back to a live walk |
+| `--trust-index` / `GGREP_TRUST_INDEX=1` | Skip metadata verification; query base `.idx` + `.idx.delta` directly | Stream base `.idx` + `.idx.delta` directly |
 
-When ignore rules are active, a changed directory containing `.gitignore`, `.ignore`, `.rgignore` or `.git` also triggers a content index rebuild. This conservative check applies even if the ignore file itself stayed the same.
+When ignore rules are active, a changed directory containing a newly created `.gitignore`, `.ignore`, `.rgignore` or `.git` (not already tracked in `IgnoreTable`) triggers a content index rebuild. Existing unchanged `.gitignore` or `.git` entries in the directory do not force a rebuild, so root-level edits still use `.idx.delta`.
 
 <details>
 <summary>How the index detects changes</summary>
@@ -139,11 +142,13 @@ In manual mode, call `idx.Invalidate("util.go", "old.go", "new.go")` after the c
 
 ### Compaction and concurrent readers
 
-A reader pins its snapshot until it finishes. Updates copy the overlay and share the memory mapping. Closing the index or replacing a snapshot releases the mapping once the last reader lets go.
+A reader pins its snapshot until it finishes. Updates copy the overlay (or swap in a freshly built `deltaSegment`) and share the memory mapping. Closing the index or replacing a snapshot releases the mapping once the last reader lets go.
 
-The index starts a background rebuild when `len(dirtyPaths) + len(deletedIDs) > max(64, fileCount / 100)`. An edited indexed file counts twice. Compaction loads the new base and replays invalidations recorded during the build. Call `idx.Compact(ctx)` to rebuild explicitly.
+Changes up to `max(256, fileCount / 20)` are persisted incrementally to `<hash>.idx.delta` without rewriting the base `.idx`. Once accumulated changes exceed `max(256, fileCount / 20)` (or in-memory overlay entries exceed `max(64, fileCount / 100)`):
+- In the Go API (`OpenIndex`), an in-process background compaction rebuilds the base `.idx`, removes `.idx.delta`, and replays any invalidations recorded during the build.
+- In the CLI, a detached one-shot child process (`gg --internal-build-index`, deduplicated via `.idx.bg.lock` with `/dev/null` stdio so pipes never hang) compacts the base `.idx` and removes `.idx.delta` after the current search returns.
 
-The overlay lives only in the current process. A short CLI run can exit before background compaction finishes, so the next run may rediscover the same changes.
+Call `idx.Compact(ctx)` to rebuild explicitly.
 
 ## Configuration
 
@@ -152,6 +157,8 @@ CLI flags take precedence over environment variables, then config values, then d
 | Setting | CLI | Environment | Config key under `[cache]` | Default |
 | --- | --- | --- | --- | --- |
 | Enable caching | `--cache`, `--no-cache` | `GGREP_CACHE` | `enabled` | `true` |
+| Trust index (skip refresh) | `--trust-index` | `GGREP_TRUST_INDEX` | `trust` | `false` |
+| Background cold build / compact | — (`--cache` forces sync) | `GGREP_CACHE_BG` | — | `true` |
 | Cache directory | `--cache-dir` | `GGREP_CACHE_DIR` | `dir` | Platform path below |
 | Total size limit | — | `GGREP_CACHE_MAX_SIZE` | `max_size` | 1 GiB |
 
@@ -165,11 +172,12 @@ On macOS and Linux, `XDG_CACHE_HOME` and `XDG_CONFIG_HOME` replace the respectiv
 ```ini
 [cache]
 enabled = true
+trust = false
 dir = ~/.cache/ggrep/v1
 max_size = 512M
 ```
 
-- `GGREP_CACHE` accepts `1/true/yes/on` and `0/false/no/off`.
+- `GGREP_CACHE`, `GGREP_TRUST_INDEX`, and `GGREP_CACHE_BG` accept `1/true/yes/on` and `0/false/no/off`.
 - Sizes use bytes or powers of 1024, such as `512M` or `2GiB`. Zero leaves the limit unset at that level. Use `-1`, `off`, `none`, `unlimited`, `disable` or `disabled` to turn off eviction.
 - In ripgrep mode, `--no-config` skips `[rg]`, `RIPGREP_CONFIG_PATH` and the configured enable switch. The [index](../internal/index/index.go) and [size resolver](../internal/index/lru.go) can still read `dir` and `max_size`. Use `--no-cache` to disable caching for one run.
 
