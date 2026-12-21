@@ -288,7 +288,8 @@ func TestBuildIndexBackgroundDeduplication(t *testing.T) {
 		lk.Unlock()
 		t.Fatalf("deduplicated BuildIndexBackground returned err: %v", err)
 	}
-	if _, err := os.Stat(idxPath); !os.IsNotExist(err) {
+	if idx, err := Open(ctx, OpenConfig{Root: absRoot, IndexPath: idxPath, OpenExistingOnly: true}); err == nil {
+		_ = idx.Close()
 		lk.Unlock()
 		t.Fatalf("expected deduplicated BuildIndexBackground to skip building .idx")
 	}
@@ -299,9 +300,11 @@ func TestBuildIndexBackgroundDeduplication(t *testing.T) {
 	if err := BuildIndexBackground(ctx, BuildConfig{Root: absRoot, IndexPath: idxPath}); err != nil {
 		t.Fatalf("BuildIndexBackground failed: %v", err)
 	}
-	if _, err := os.Stat(idxPath); err != nil {
-		t.Fatalf("expected .idx to exist after BuildIndexBackground: %v", err)
+	idx, err := Open(ctx, OpenConfig{Root: absRoot, IndexPath: idxPath, OpenExistingOnly: true})
+	if err != nil {
+		t.Fatalf("expected valid published index after BuildIndexBackground: %v", err)
 	}
+	_ = idx.Close()
 	if IsBackgroundBuildActive(idxPath) {
 		t.Fatalf("expected IsBackgroundBuildActive=false after completion")
 	}

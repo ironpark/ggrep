@@ -46,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install
 
 ```sh
 # 특정 버전 고정 또는 설치 디렉터리 변경
-curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.sh | GG_VERSION=v0.9.2 GG_INSTALL_DIR=/usr/local/bin sh
+curl -fsSL https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.sh | GG_VERSION=v0.10.0 GG_INSTALL_DIR=/usr/local/bin sh
 ```
 
 ### Windows (PowerShell — x64 & ARM64)
@@ -58,7 +58,7 @@ irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | 
 `%LOCALAPPDATA%\Programs\gg\bin`에 `gg.exe`를 설치하고 사용자 `PATH`에 추가합니다. 환경 변수로 커스터마이징할 수 있습니다:
 
 ```powershell
-$env:GG_VERSION = "v0.9.2"; $env:GG_INSTALL_DIR = "$env:USERPROFILE\bin"; irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | iex
+$env:GG_VERSION = "v0.10.0"; $env:GG_INSTALL_DIR = "$env:USERPROFILE\bin"; irm https://raw.githubusercontent.com/ironpark/ggrep/main/scripts/install.ps1 | iex
 ```
 
 <details>
